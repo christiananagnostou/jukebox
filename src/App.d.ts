@@ -152,6 +152,11 @@ export interface AlbumSummary {
   visualsPath: string
 }
 
+export interface JellyfinArtistCredit {
+  id: string
+  name: string
+}
+
 export interface Song {
   id: string
   path: string
@@ -160,7 +165,7 @@ export interface Song {
   album: string
   artist: string
   jellyfinAlbumId?: string
-  jellyfinArtists?: import('~/jellyfin/model').JellyfinArtistCredit[]
+  jellyfinArtists?: JellyfinArtistCredit[]
   genre: string
   bpm: number
   compilation: number

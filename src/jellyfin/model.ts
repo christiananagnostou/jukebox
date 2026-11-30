@@ -1,4 +1,4 @@
-import type { Song } from '~/App'
+import type { JellyfinArtistCredit, Song } from '~/App'
 
 export interface JellyfinLibrary {
   id: string
@@ -8,10 +8,6 @@ export interface JellyfinStatus {
   connected: boolean
   mobileEnabled: boolean
   warning?: string | null
-}
-export interface JellyfinArtistCredit {
-  id: string
-  name: string
 }
 export interface JellyfinItem {
   id: string
