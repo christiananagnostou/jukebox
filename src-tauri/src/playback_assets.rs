@@ -1,7 +1,7 @@
 use crate::library::LibraryState;
 use crate::remote_access::{stream_file, ApiError};
 use crate::DiagnosticsState;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header::RANGE;
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -74,8 +74,12 @@ impl PlaybackAssetServer {
         format!("{}/media/{}/{}", self.base_url, self.token, track_id)
     }
 
-    pub fn artwork_url(&self, track_id: &str) -> String {
-        format!("{}/art/{}/{}", self.base_url, self.token, track_id)
+    pub fn artwork_url(&self, track_id: &str, tag: Option<&str>) -> String {
+        let mut url = format!("{}/art/{}/{}", self.base_url, self.token, track_id);
+        if let Some(tag) = tag {
+            let _ = write!(url, "?v={tag}");
+        }
+        url
     }
 
     #[cfg(test)]
@@ -144,17 +148,22 @@ fn playback_router(state: PlaybackHttpState) -> Router {
         .with_state(state)
 }
 
+#[derive(serde::Deserialize)]
+struct ArtworkVersion {
+    v: Option<String>,
+}
+
 async fn jellyfin_artwork(
     State(state): State<PlaybackHttpState>,
     AxumPath((token, id)): AxumPath<(String, String)>,
-    headers: HeaderMap,
+    Query(version): Query<ArtworkVersion>,
 ) -> Result<Response, ApiError> {
     if token != state.token {
         return Err(ApiError::not_found());
     }
     state
         .jellyfin
-        .media(&id, true, &headers, false)
+        .desktop_artwork(&id, version.v.as_deref())
         .await
         .map_err(|_| ApiError::not_found())
 }

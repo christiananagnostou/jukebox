@@ -17,6 +17,7 @@ export interface JellyfinItem {
   artist: string
   duration: string
   trackNumber: number
+  year?: number
   codec?: string
   artwork?: string
 }

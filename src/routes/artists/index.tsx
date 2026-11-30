@@ -11,6 +11,7 @@ import {
 } from '@builder.io/qwik'
 
 import type { ListItemStyle, Song } from '~/App'
+import { BrowseRow, BROWSE_ROW_HEIGHT as ROW_HEIGHT } from '~/components/library/BrowseRow'
 import { SoundBars } from '~/components/Shared/SoundBars'
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
@@ -29,8 +30,6 @@ import {
 } from '~/services/library-client'
 import { albumSummaryTrackQuery } from '~/services/library-destination'
 import { StoreActionsContext, StoreContext } from '../layout'
-
-const ROW_HEIGHT = 30
 
 export default component$(() => {
   const store = useContext(StoreContext)
@@ -200,21 +199,19 @@ export default component$(() => {
               const isCursor = store.artistView.cursorCol === 0 && highlighted
 
               return (
-                <button
+                <BrowseRow
                   key={artist.value}
+                  label={artist.name}
+                  count={artist.trackCount}
+                  selected={highlighted}
+                  cursor={isCursor}
+                  style={style}
                   onDblClick$={() => playSelection({ artist: artist.value, direction: 'asc', q: '', sort: 'default' })}
                   onClick$={() => {
                     store.artistView.artistIdx = index
                     store.artistView.cursorCol = 0
                   }}
-                  style={{ ...style, height: ROW_HEIGHT + 'px' }}
-                  class={`flex items-center justify-between gap-2 px-2 truncate w-full text-sm hover:bg-[rgba(0,0,0,.15)]
-                  ${highlighted && 'bg-gray-800'}
-                  ${isCursor && '!bg-gray-700'}`}
-                >
-                  <span class="truncate">{artist.name}</span>
-                  <span class="text-xs text-slate-500">{artist.trackCount}</span>
-                </button>
+                />
               )
             })}
           />
@@ -233,8 +230,13 @@ export default component$(() => {
               const isCursor = store.artistView.cursorCol === 1 && highlighted
 
               return (
-                <button
+                <BrowseRow
                   key={`${album.artistValue}\0${album.value}`}
+                  label={album.name}
+                  count={album.trackCount}
+                  selected={highlighted}
+                  cursor={isCursor}
+                  style={style}
                   onDblClick$={() => {
                     const query = albumSummaryTrackQuery(album)
                     if (query) playSelection(query)
@@ -243,14 +245,7 @@ export default component$(() => {
                     store.artistView.albumIdx = index
                     store.artistView.cursorCol = 1
                   }}
-                  style={{ ...style, height: ROW_HEIGHT + 'px' }}
-                  class={`flex items-center justify-between gap-2 px-2 truncate w-full text-sm hover:bg-[rgba(0,0,0,.15)]
-                  ${highlighted && 'bg-gray-800'}
-                  ${isCursor && '!bg-gray-700'}`}
-                >
-                  <span class="truncate">{album.name}</span>
-                  <span class="text-xs text-slate-500">{album.trackCount}</span>
-                </button>
+                />
               )
             })}
           />
@@ -270,8 +265,12 @@ export default component$(() => {
               const album = aggregateItemAt(store.artistView.albums, store.artistView.albumIdx)
 
               return (
-                <button
+                <BrowseRow
                   key={song.id}
+                  label={song.title || '-'}
+                  selected={highlighted}
+                  cursor={isCursor}
+                  style={style}
                   onDblClick$={() => {
                     const query = album && albumSummaryTrackQuery(album)
                     if (query) playSelection(query, song)
@@ -280,14 +279,9 @@ export default component$(() => {
                     store.artistView.trackIdx = index
                     store.artistView.cursorCol = 2
                   }}
-                  style={{ ...style, height: ROW_HEIGHT + 'px' }}
-                  class={`flex items-center justify-between px-2 truncate w-full text-sm hover:bg-[rgba(0,0,0,.15)]
-                  ${highlighted && 'bg-gray-800'}
-                  ${isCursor && '!bg-gray-700'}`}
                 >
-                  {song.title || '-'}
                   <SoundBars show={store.playback.current?.id === song.id} />
-                </button>
+                </BrowseRow>
               )
             })}
           />

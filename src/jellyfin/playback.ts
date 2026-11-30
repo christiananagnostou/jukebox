@@ -30,7 +30,7 @@ export async function loadJellyfinAlbum(
     for (const item of page.items) {
       if (item.kind !== 'tracks' || seen.has(item.id)) throw new Error('The album changed while loading. Try again.')
       seen.add(item.id)
-      songs.push(jellyfinSong(item, artwork))
+      songs.push(jellyfinSong(item, artwork || item.artwork))
     }
     if (songs.length >= page.total) return songs
   }

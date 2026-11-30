@@ -1,5 +1,3 @@
-import { createContextId } from '@builder.io/qwik'
-
 export const SONG_COLUMNS = [
   { id: 'title', label: 'Title', width: 260, min: 140, visible: true },
   { id: 'artist', label: 'Artist', width: 180, min: 100, visible: true },
@@ -14,7 +12,6 @@ export const SONG_COLUMNS = [
 
 export type SongColumnId = (typeof SONG_COLUMNS)[number]['id']
 export type ColumnPreferences = Record<SongColumnId, { width: number; visible: boolean }>
-export const SongColumnsContext = createContextId<ColumnPreferences>('jukebox.song-columns')
 export const COLUMN_STORAGE_KEY = 'jukebox.song-columns.v1'
 export const MAX_COLUMN_WIDTH = 800
 

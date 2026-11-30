@@ -8,6 +8,20 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
+    const playback = {
+      canUndoQueueEdit: false,
+      context: { order: [], trackIds: [] },
+      durationMs: 0,
+      history: [],
+      muted: false,
+      queue: [] as { entryId: string; trackId: string }[],
+      repeatMode: 'off',
+      revision: 0,
+      schemaVersion: 1,
+      shuffle: { enabled: false, seed: 0 },
+      status: 'stopped',
+      volumePercent: 100,
+    }
     const invoke = async (command: string, args: Record<string, unknown> = {}) => {
       const call: RecordedCall = { command, args, bytes: 0, started: performance.now() }
       calls.push(call)
@@ -21,26 +35,38 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
           case 'resolve_playback_tracks':
             return []
           case 'get_playback_snapshot':
-            return {
-              canUndoQueueEdit: false,
-              context: { order: [], trackIds: [] },
-              durationMs: 0,
-              history: [],
-              muted: false,
-              queue: [],
-              repeatMode: 'off',
-              revision: 0,
-              schemaVersion: 1,
-              shuffle: { enabled: false, seed: 0 },
-              status: 'stopped',
-              volumePercent: 100,
-            }
+            return { ...playback }
+          case 'dispatch_playback_command': {
+            const { command } = args.request as { command: { type: string; entries?: typeof playback.queue } }
+            if (command.type === 'enqueue') playback.queue = [...playback.queue, ...(command.entries || [])]
+            playback.revision += 1
+            return { ...playback }
+          }
           case 'query_tracks':
-          case 'query_albums':
           case 'query_artists':
           case 'list_playlists':
           case 'query_built_in_collection':
             return emptyPage
+          case 'query_albums': {
+            const { offset, limit } = args.query as { offset: number; limit: number }
+            return {
+              total: 120,
+              revision: 1,
+              items: Array.from({ length: Math.max(0, Math.min(limit, 120 - offset)) }, (_, index) => {
+                const name = `Local Album ${offset + index + 1}`
+                return {
+                  name,
+                  value: name,
+                  artist: 'Local artist',
+                  artistValue: 'Local artist',
+                  date: '2001',
+                  isCompilation: false,
+                  trackCount: 12,
+                  visualsPath: '/favicon.svg',
+                }
+              }),
+            }
+          }
           case 'query_storage': {
             const { rootId, parent, offset, limit } = args.query as {
               rootId?: number
@@ -85,14 +111,15 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
             return [{ id: 'a1', name: 'Fixture music' }]
           case 'jellyfin_query': {
             await wait(160)
-            const { kind, search, offset, limit } = args.query as {
+            const { kind, search, offset, limit, album } = args.query as {
               kind: string
               search: string
               offset: number
               limit: number
+              album: string
             }
             const label = kind === 'albums' ? 'Album' : kind === 'artists' ? 'Artist' : 'Track'
-            const total = search ? 3 : 8000
+            const total = search ? 3 : album ? 12 : 8000
             return {
               total,
               items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => {
@@ -102,10 +129,11 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
                   kind,
                   name: `${search ? search + ' ' : ''}${label} ${offset + index + 1}`,
                   artist: 'Fixture artist',
-                  album: 'Fixture album',
+                  album: 'Album 1',
                   duration: '2:00',
                   trackNumber: index + 1,
                   codec: 'flac',
+                  ...(kind === 'albums' ? { year: 2001 } : {}),
                   artwork: kind === 'artists' ? undefined : `/favicon.svg?art=${id}`,
                 }
               }),
