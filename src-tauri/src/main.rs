@@ -109,10 +109,14 @@ fn main() {
             app.manage(library.clone());
             app.manage(M3uState::default());
             let jellyfin = jellyfin::JellyfinState::persistent(&app.config().identifier);
-            if let Err(error) = tauri::async_runtime::block_on(jellyfin.restore()) {
-                diagnostics.record_error("jellyfin", error.code, "phase=credential_restore");
-            }
+            let restore_jellyfin = jellyfin.restore();
             app.manage(jellyfin.clone());
+            let jellyfin_diagnostics = diagnostics.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = restore_jellyfin.await {
+                    jellyfin_diagnostics.record_error("jellyfin", error.code, "phase=startup");
+                }
+            });
             let playback_server = tauri::async_runtime::block_on(PlaybackAssetServer::start(
                 library.pool(),
                 diagnostics.clone(),

@@ -215,6 +215,104 @@ fn malformed_saved_sessions_report_a_warning_without_connecting() {
     });
 }
 
+struct DelayedCredentials {
+    entered: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    result: Result<Option<String>, ()>,
+}
+
+impl CredentialStore for DelayedCredentials {
+    fn load(&self) -> Result<Option<String>, ()> {
+        if let Some(entered) = self.entered.lock().map_err(|_| ())?.take() {
+            let _ = entered.send(());
+        }
+        self.release
+            .lock()
+            .map_err(|_| ())?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| ())?;
+        self.result.clone()
+    }
+
+    fn save(&self, _: &str) -> Result<(), ()> {
+        Err(())
+    }
+
+    fn clear(&self) -> Result<(), ()> {
+        Err(())
+    }
+}
+
+#[test]
+fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
+    tauri::async_runtime::block_on(async {
+        let saved = serde_json::to_string(&SavedSession {
+            base: "http://127.0.0.1:8096/".to_owned(),
+            allow_http: true,
+            mobile: true,
+            namespace: "aa10aa10aa10aa10".to_owned(),
+            token: "synthetic-token".to_owned(),
+            user: "a0".to_owned(),
+        })
+        .unwrap();
+
+        for (read, connected, warned) in [
+            (Ok(Some(saved)), true, false),
+            (Ok(None), false, false),
+            (Err(()), false, true),
+        ] {
+            let (entered, loading) = tokio::sync::oneshot::channel();
+            let (release, waiting) = std::sync::mpsc::channel();
+            let state = JellyfinState(
+                Arc::default(),
+                Arc::new(DelayedCredentials {
+                    entered: std::sync::Mutex::new(Some(entered)),
+                    release: std::sync::Mutex::new(waiting),
+                    result: read,
+                }),
+            );
+            let restore = state.restore();
+            assert!(
+                state.0.try_read().is_err(),
+                "Jellyfin must reserve the connection before spawning"
+            );
+            let restore = tokio::spawn(restore);
+            tokio::time::timeout(Duration::from_secs(1), loading)
+                .await
+                .unwrap()
+                .unwrap();
+            let observing = state.clone();
+            let mut status = tokio::spawn(async move { observing.status().await });
+            assert!(tokio::time::timeout(Duration::from_millis(30), &mut status)
+                .await
+                .is_err());
+
+            let local = async {
+                let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                    .connect("sqlite::memory:")
+                    .await
+                    .unwrap();
+                sqlx::query_scalar::<_, i64>("SELECT 1")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), local)
+                    .await
+                    .unwrap(),
+                1
+            );
+            release.send(()).unwrap();
+            assert_eq!(restore.await.unwrap().is_err(), warned);
+            let status = status.await.unwrap();
+            assert_eq!(status.connected, connected);
+            assert_eq!(status.mobile_enabled, connected);
+            assert_eq!(status.warning.is_some(), warned);
+        }
+    });
+}
+
 struct FailingCredentials;
 impl CredentialStore for FailingCredentials {
     fn load(&self) -> Result<Option<String>, ()> {

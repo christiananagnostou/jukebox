@@ -10,6 +10,12 @@ The baseline is [`e72ce92`](https://github.com/christiananagnostou/jukebox/commi
 4. **Make the private server and installed PWA lifecycle verifiable.** Serialize enable and disable through one owner. Test stale start acknowledgments, active connections during shutdown, and the shell update and offline sequences that can strand an installed phone. Keep the existing player sheet and test ownership of its in-flight gestures.
 5. **Measure a cache change when an outstanding request has a clear cost.** The desktop shell is statically generated and its SQLite and Jellyfin data arrive through Tauri IPC after launch. The embedded mobile shell is statically generated and reads authenticated local HTTP endpoints. A shared request library can simplify request scheduling and cache lifetime, but it cannot infer occurrence, source, or catalog identity. Revisit TanStack Query after stages 1–3, using request counts, cold and warm detail timings, and stale-response tests to compare alternatives.
 
+## Follow-up results
+
+- Desktop playback now reserves an intent before preparing a collection or authorizing media. An uncommitted native change can be cancelled while restoring the previous occurrence and its queue. Generated tests cover all six completion orders for three requests, 512 local restore cases, and the full-queue Previous boundary. Explicit seeks update the restart position without adding listening time.
+- Native discovery now queues independent roots and publishes one terminal refresh result after releasing the run. One SQLite transaction enrolls discovery and refresh records. Renderer tests permute start, hydration, progress, and terminal messages against the same acceptance rule used by Library settings.
+- The application schedules Jellyfin credential restore outside its window setup. Jellyfin readers wait for the reserved restore, and local work can continue during the OS credential prompt. Tests cover an approved lookup, an app with no saved session, and a rejected lookup.
+
 ## State ownership and counterexamples
 
 “Reproduced” denotes a test or a synthetic execution of the affected path. “Trace” denotes steps derived from source that still need a regression assertion. The proofs below cover stated premises and properties, with hardware, OS, and network behavior covered separately by tests.

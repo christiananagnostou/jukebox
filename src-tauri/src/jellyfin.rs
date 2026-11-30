@@ -7,7 +7,7 @@ use axum::{
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -400,53 +400,58 @@ impl JellyfinState {
         )
     }
 
-    pub async fn restore(&self) -> Result<(), JellyfinError> {
-        let mut inner = self.0.write().await;
-        // Serialize restoration with sign-in/disconnect. A removed sign-in cannot return.
-        let result = async {
-            let Some(value) = access(self.1.clone(), |store| store.load()).await? else {
-                return Ok(None);
-            };
-            let saved: SavedSession = if value.len() <= 16_384 {
-                serde_json::from_str(&value).map_err(|_| JellyfinError::invalid())?
-            } else {
-                return Err(JellyfinError::invalid());
-            };
-            let base = server_url(&saved.base, saved.allow_http)?;
-            if !valid_id(&saved.user)
-                || !valid_token(&saved.token)
-                || saved.namespace.len() != 16
-                || !saved
-                    .namespace
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            {
-                return Err(JellyfinError::invalid());
+    pub fn restore(&self) -> impl Future<Output = Result<(), JellyfinError>> + Send + 'static {
+        // Claim startup before scheduling the lookup. Jellyfin commands then observe its result
+        // instead of racing the empty initial connection.
+        let connection = self.0.clone().try_write_owned();
+        let credentials = self.1.clone();
+        async move {
+            let mut inner = connection.map_err(|_| JellyfinError::unavailable())?;
+            let result = async {
+                let Some(value) = access(credentials, |store| store.load()).await? else {
+                    return Ok(None);
+                };
+                let saved: SavedSession = if value.len() <= 16_384 {
+                    serde_json::from_str(&value).map_err(|_| JellyfinError::invalid())?
+                } else {
+                    return Err(JellyfinError::invalid());
+                };
+                let base = server_url(&saved.base, saved.allow_http)?;
+                if !valid_id(&saved.user)
+                    || !valid_token(&saved.token)
+                    || saved.namespace.len() != 16
+                    || !saved
+                        .namespace
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                {
+                    return Err(JellyfinError::invalid());
+                }
+                let authorization =
+                    AUTH.replace("jukebox-music", &format!("jukebox-{}", saved.namespace));
+                Ok(Some(Session {
+                    base,
+                    token: saved.token,
+                    user: saved.user,
+                    namespace: saved.namespace,
+                    mobile: saved.mobile,
+                    client: http_client()?,
+                    cancel: CancellationToken::new(),
+                    authorization,
+                    artwork: Arc::default(),
+                }))
             }
-            let authorization =
-                AUTH.replace("jukebox-music", &format!("jukebox-{}", saved.namespace));
-            Ok(Some(Session {
-                base,
-                token: saved.token,
-                user: saved.user,
-                namespace: saved.namespace,
-                mobile: saved.mobile,
-                client: http_client()?,
-                cancel: CancellationToken::new(),
-                authorization,
-                artwork: Arc::default(),
-            }))
-        }
-        .await;
-        match result {
-            Ok(session) => {
-                inner.session = session;
-                inner.warning = None;
-                Ok(())
-            }
-            Err(error) => {
-                inner.warning = Some(error.message);
-                Err(error)
+            .await;
+            match result {
+                Ok(session) => {
+                    inner.session = session;
+                    inner.warning = None;
+                    Ok(())
+                }
+                Err(error) => {
+                    inner.warning = Some(error.message);
+                    Err(error)
+                }
             }
         }
     }
