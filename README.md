@@ -121,9 +121,11 @@ npm run tauri build
 
 Jukebox stores its SQLite catalog, settings, and cached album art in the platform-specific application data directory. The Settings page controls close-on-X behavior and the default music folder, and provides scan and cleanup actions.
 
-In **Folders**, click a folder to expand it in place. Focus the tree to move with
-the arrow keys, or use `h`, `j`, `k`, and `l`. Press Enter to play the selection.
-The shared search field filters folders while you stay on the page.
+In **Folders**, a sole library root opens automatically, following single-folder
+branches until there are tracks or several choices. Jukebox remembers folders you
+collapse. Click a folder to expand it in place. Focus the tree to move with the
+arrow keys, or use `h`, `j`, `k`, and `l`. Press Enter to play the selection. The
+shared search field filters folders while you stay on the page.
 
 ## License
 

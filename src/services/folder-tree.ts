@@ -16,6 +16,7 @@ interface Branch {
 export const createFolderTree = () => ({
   branches: {} as Record<string, Branch>,
   expanded: {} as Record<string, true>,
+  collapsed: {} as Record<string, true>,
   revision: null as number | null,
 })
 
@@ -69,37 +70,73 @@ export function moveFolderSelection(rows: FolderRow[], current: number, step: -1
 
 export class FolderTree {
   private generation = 0
+  private collapseGeneration = 0
   private scope?: FolderScope
 
   constructor(
     readonly state: FolderTreeState,
-    private readonly fetchPage: StoragePageFetcher = queryStorage
+    private readonly fetchPage: StoragePageFetcher = queryStorage,
+    private readonly rememberCollapses?: () => void
   ) {}
 
-  reset(scope: FolderScope, force = false): Promise<void> {
+  async reset(scope: FolderScope, force = false): Promise<void> {
     const sameScope = scope.direction === this.scope?.direction && scope.q === this.scope.q
-    if (sameScope && !force) return Promise.resolve()
+    if (sameScope && !force) return
+    this.resetBranches(scope, sameScope)
+    const generation = this.generation
+    const collapseGeneration = this.collapseGeneration
+    await this.load(null)
+    if (scope.q.trim()) return
+
+    const visited = new Set<string>()
+    let branch = this.state.branches[ROOT]
+    while (
+      generation === this.generation &&
+      collapseGeneration === this.collapseGeneration &&
+      branch?.total === 1 &&
+      branch.items.length === 1
+    ) {
+      const node = branch.items[0]
+      const key = folderKey(node)
+      if (node.kind === 'track' || this.state.collapsed[key] || visited.has(key)) return
+      visited.add(key)
+      await this.expand(node)
+      branch = this.state.branches[key]
+    }
+  }
+
+  private resetBranches(scope: FolderScope, keepExpanded: boolean): void {
     this.generation += 1
     this.scope = scope
     this.state.branches = {}
     this.state.revision = null
-    if (!sameScope) this.state.expanded = {}
-    return this.load(null)
+    if (!keepExpanded) this.state.expanded = {}
   }
 
   expand(node: StorageNode): Promise<void> {
     if (node.kind === 'track') return Promise.resolve()
     const key = folderKey(node)
+    if (this.state.collapsed[key]) {
+      delete this.state.collapsed[key]
+      this.rememberCollapses?.()
+    }
     this.state.expanded[key] = true
     return this.state.branches[key] ? Promise.resolve() : this.load(node)
   }
 
   collapse(node: StorageNode): void {
-    delete this.state.expanded[folderKey(node)]
+    const key = folderKey(node)
+    this.collapseGeneration += 1
+    delete this.state.expanded[key]
+    this.state.collapsed[key] = true
+    this.rememberCollapses?.()
   }
 
   collapseAll(): void {
+    this.collapseGeneration += 1
+    for (const key of Object.keys(this.state.expanded)) this.state.collapsed[key] = true
     this.state.expanded = {}
+    this.rememberCollapses?.()
   }
 
   async load(parent: StorageNode | null): Promise<void> {
@@ -123,7 +160,8 @@ export class FolderTree {
       })
       if (generation !== this.generation) return
       if (this.state.revision !== null && page.revision !== this.state.revision) {
-        await this.reset(scope, true)
+        this.resetBranches(scope, true)
+        await this.load(null)
         return
       }
       this.state.revision = page.revision

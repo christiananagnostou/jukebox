@@ -25,9 +25,11 @@ import {
   moveFolderSelection,
   visibleFolderRows,
 } from '~/services/folder-tree'
+import { queryStorage } from '~/services/library-client'
 import { StoreActionsContext, StoreContext } from '../layout'
 
 const ROW_HEIGHT = 34
+const COLLAPSED_FOLDERS_KEY = 'jukebox.collapsed-folders.v1'
 const rowId = (key: string) => `folder-${encodeURIComponent(key)}`
 const keys = {
   ArrowDown: 'down',
@@ -58,7 +60,23 @@ export default component$(() => {
   })
 
   useVisibleTask$(({ cleanup }) => {
-    const folders = new FolderTree(tree)
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_FOLDERS_KEY) || 'null')
+      if (Array.isArray(saved)) {
+        for (const key of saved) {
+          if (typeof key === 'string' && key.startsWith('[')) tree.collapsed[key] = true
+        }
+      }
+    } catch {
+      // The tree remains usable when storage is unavailable.
+    }
+    const folders = new FolderTree(tree, queryStorage, () => {
+      try {
+        localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify(Object.keys(tree.collapsed)))
+      } catch {
+        // Keep the collapse in the current tree when it cannot be saved.
+      }
+    })
     controller.value = noSerialize(folders)
     void folders.reset({
       direction: store.sorting.endsWith('-desc') ? 'desc' : 'asc',
