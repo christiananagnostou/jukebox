@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   addLibraryRoot,
-  applyLibraryRefreshEvent,
+  createLibraryRefreshProjection,
+  recordLibraryRefresh,
   cancelLibraryRefresh,
   isLibraryRefreshActive,
   libraryRefreshProgress,
@@ -84,14 +85,14 @@ describe('library refresh presentation', () => {
       libraryCatalog: { refreshKey: 4 },
       sync: { lastRunAt: '', message: '', processed: 0, status: 'scanning', total: 1 },
     } as unknown as Store
-    const terminalScanIds = new Set<number>()
+    const apply = createLibraryRefreshProjection(store)
     const completed = refresh('completed')
 
-    expect(applyLibraryRefreshEvent(store, completed, terminalScanIds)).toBe(true)
+    expect(apply(completed)).toBe(true)
     expect(store.libraryCatalog.refreshKey).toBe(5)
     expect(store.sync.status).toBe('idle')
 
-    expect(applyLibraryRefreshEvent(store, completed, terminalScanIds)).toBe(false)
+    expect(apply(completed)).toBe(false)
     expect(store.libraryCatalog.refreshKey).toBe(5)
   })
 
@@ -101,8 +102,62 @@ describe('library refresh presentation', () => {
       sync: { lastRunAt: '', message: '', processed: 0, status: 'idle', total: 0 },
     } as unknown as Store
 
-    expect(applyLibraryRefreshEvent(store, refresh('preparing', true), new Set())).toBe(false)
+    expect(createLibraryRefreshProjection(store)(refresh('preparing', true))).toBe(false)
     expect(store.sync).toMatchObject({ message: 'Reading metadata', processed: 7, status: 'scanning', total: 10 })
+    expect(store.libraryCatalog.refreshKey).toBe(2)
+  })
+
+  it('keeps terminal ownership regardless of start, hydrate, and progress reply order', () => {
+    const permutations = <T>(items: T[]): T[][] =>
+      items.length
+        ? items.flatMap((item, index) =>
+            permutations(items.filter((_, i) => i !== index)).map((tail) => [item, ...tail])
+          )
+        : [[]]
+
+    for (const status of ['completed', 'cancelled', 'failed']) {
+      const terminal = refresh(status)
+      const earlier = { ...refresh('failed'), scan: { ...terminal.scan, id: terminal.scan.id - 1 } }
+      for (const order of permutations([
+        { update: refresh('pending'), live: false },
+        { update: refresh('running'), live: true },
+        { update: terminal, live: true },
+        { update: earlier, live: true },
+      ])) {
+        const latest: Record<string, LibraryRefresh> = {}
+        const store = {
+          libraryCatalog: { refreshKey: 0 },
+          sync: { lastRunAt: '', message: '', processed: 0, status: 'idle', total: 0 },
+        } as unknown as Store
+        const apply = createLibraryRefreshProjection(store)
+        for (const { update, live } of order) {
+          recordLibraryRefresh(latest, update)
+          apply(update, live)
+        }
+        expect(latest['3']).toBe(terminal)
+        expect(store.libraryCatalog.refreshKey).toBe(status === 'completed' ? 1 : 0)
+        expect(store.sync.status).toBe(status === 'failed' ? 'error' : 'idle')
+        expect(apply(terminal)).toBe(false)
+      }
+    }
+  })
+
+  it('keeps reporting another active root and invalidates a late, completed hydration event once', () => {
+    const store = {
+      libraryCatalog: { refreshKey: 0 },
+      sync: { lastRunAt: '', message: '', processed: 0, status: 'idle', total: 0 },
+    } as unknown as Store
+    const apply = createLibraryRefreshProjection(store)
+    const other = refresh('running')
+    other.scan = { ...other.scan, id: 10, rootId: 4 }
+    apply(other)
+    const completed = refresh('completed')
+    apply(completed, false)
+    expect(apply(completed)).toBe(true)
+    expect(apply(completed)).toBe(false)
+    expect(store.sync.status).toBe('scanning')
+    apply({ ...other, status: 'completed' })
+    expect(store.sync.status).toBe('idle')
     expect(store.libraryCatalog.refreshKey).toBe(2)
   })
 

@@ -257,6 +257,10 @@ impl ReconciliationService {
         self.finish_unsuccessful(scan_id, "cancelled").await
     }
 
+    pub(super) async fn settle_failed(&self, scan_id: i64) -> Result<(), LibraryError> {
+        self.finish_unsuccessful(scan_id, "failed").await
+    }
+
     pub async fn apply(&self, scan_id: i64) -> Result<LibraryReconciliation, LibraryError> {
         if let Err(error) = self.load_scan_context(scan_id).await {
             let _ = self.finish_apply_failure(scan_id).await;
