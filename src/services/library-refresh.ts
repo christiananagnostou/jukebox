@@ -104,37 +104,76 @@ function refreshMessage(status: string): string {
   return messages[status] || 'Refreshing library'
 }
 
-export function applyLibraryRefreshEvent(store: Store, refresh: LibraryRefresh, terminalScanIds: Set<number>): boolean {
-  if (isLibraryRefreshActive(refresh)) {
-    const progress = libraryRefreshProgress(refresh)
-    store.sync.status = 'scanning'
-    store.sync.processed = progress.processed
-    store.sync.total = progress.total
-    store.sync.message = refreshMessage(refresh.status)
-    return false
+function refreshPhase(refresh: LibraryRefresh): number {
+  if (refresh.reconciliation?.status === 'pending') return 2
+  return ['pending', 'running', 'preparing', 'ready', 'applying'].indexOf(refresh.status)
+}
+
+export function recordLibraryRefresh(latest: Record<string, LibraryRefresh>, refresh: LibraryRefresh): boolean {
+  const root = String(refresh.scan.rootId)
+  const previous = latest[root]
+  if (previous) {
+    if (refresh.scan.id < previous.scan.id) return false
+    if (refresh.scan.id === previous.scan.id) {
+      if (!isLibraryRefreshActive(previous)) return false
+      if (isLibraryRefreshActive(refresh)) {
+        const phaseChange = refreshPhase(refresh) - refreshPhase(previous)
+        if (
+          phaseChange < 0 ||
+          (phaseChange === 0 && libraryRefreshProgress(refresh).processed <= libraryRefreshProgress(previous).processed)
+        ) {
+          return false
+        }
+      }
+    }
   }
-
-  const isNewTerminalEvent = !terminalScanIds.has(refresh.scan.id)
-  terminalScanIds.add(refresh.scan.id)
-  store.sync.lastRunAt = refresh.scan.completedAt || new Date().toISOString()
-  if (refresh.status === 'failed' || refresh.status === 'interrupted') {
-    store.sync.status = 'error'
-    store.sync.message = refresh.reconciliation?.errorSummary || refresh.scan.errorSummary || 'Library refresh failed'
-    return false
-  }
-
-  store.sync.status = 'idle'
-  store.sync.message = refresh.status === 'cancelled' ? 'Library refresh cancelled' : ''
-  if (refresh.status !== 'completed' || !isNewTerminalEvent) return false
-
-  store.libraryCatalog.refreshKey += 1
+  latest[root] = refresh
   return true
+}
+
+export function createLibraryRefreshProjection(store: Store) {
+  const latest: Record<string, LibraryRefresh> = {}
+  const completedByRoot = new Map<number, number>()
+  return (refresh: LibraryRefresh, live = true): boolean => {
+    const { id, rootId } = refresh.scan
+    const invalidated = live && refresh.status === 'completed' && id > (completedByRoot.get(rootId) ?? 0)
+    if (invalidated) {
+      completedByRoot.set(rootId, id)
+      store.libraryCatalog.refreshKey += 1
+    }
+
+    const previous = latest[String(rootId)]
+    if (!recordLibraryRefresh(latest, refresh)) return invalidated
+    if (!live && !previous && !isLibraryRefreshActive(refresh)) return invalidated
+
+    if (!isLibraryRefreshActive(refresh)) {
+      store.sync.lastRunAt = refresh.reconciliation?.completedAt || refresh.scan.completedAt || new Date().toISOString()
+    }
+    const active = Object.values(latest)
+      .filter(isLibraryRefreshActive)
+      .reduce<LibraryRefresh | undefined>(
+        (selected, item) => (!selected || refreshPhase(item) > refreshPhase(selected) ? item : selected),
+        undefined
+      )
+    if (active) {
+      const { processed, total } = libraryRefreshProgress(active)
+      Object.assign(store.sync, { status: 'scanning', message: refreshMessage(active.status), processed, total })
+    } else {
+      const failed = refresh.status === 'failed' || refresh.status === 'interrupted'
+      const message = failed
+        ? refresh.reconciliation?.errorSummary || refresh.scan.errorSummary || 'Library refresh failed'
+        : refresh.status === 'cancelled'
+          ? 'Library refresh cancelled'
+          : ''
+      Object.assign(store.sync, { status: failed ? 'error' : 'idle', message, processed: 0, total: 0 })
+    }
+    return invalidated
+  }
 }
 
 export function useLibraryRefreshEvents(store: Store): void {
   useVisibleTask$(({ cleanup }) => {
-    const latestByRoot = new Map<number, LibraryRefresh>()
-    const terminalScanIds = new Set<number>()
+    const applyRefresh = createLibraryRefreshProjection(store)
     let disposed = false
     let unlisten: (() => void) | undefined
 
@@ -142,33 +181,12 @@ export function useLibraryRefreshEvents(store: Store): void {
       listLibraryRefreshes()
         .then((refreshes) => {
           if (disposed) return
-          for (const refresh of refreshes) {
-            const current = latestByRoot.get(refresh.scan.rootId)
-            if (
-              current &&
-              (current.scan.id > refresh.scan.id ||
-                (current.scan.id === refresh.scan.id &&
-                  !isLibraryRefreshActive(current) &&
-                  isLibraryRefreshActive(refresh)))
-            ) {
-              continue
-            }
-            latestByRoot.set(refresh.scan.rootId, refresh)
-            if (isLibraryRefreshActive(refresh) && !terminalScanIds.has(refresh.scan.id)) {
-              applyLibraryRefreshEvent(store, refresh, terminalScanIds)
-            } else terminalScanIds.add(refresh.scan.id)
-          }
+          for (const refresh of refreshes) applyRefresh(refresh, false)
         })
         .catch(() => undefined)
 
     void listen<LibraryRefresh>(LIBRARY_REFRESH_EVENT, ({ payload }) => {
-      if (disposed) return
-      latestByRoot.set(payload.scan.rootId, payload)
-      applyLibraryRefreshEvent(store, payload, terminalScanIds)
-      if (!isLibraryRefreshActive(payload)) {
-        const remaining = [...latestByRoot.values()].find(isLibraryRefreshActive)
-        if (remaining) applyLibraryRefreshEvent(store, remaining, terminalScanIds)
-      }
+      if (!disposed) applyRefresh(payload)
     })
       .then((stop) => {
         if (disposed) {

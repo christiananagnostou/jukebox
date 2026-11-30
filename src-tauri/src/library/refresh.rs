@@ -66,7 +66,6 @@ impl LibraryState {
         let cancelled = Arc::new(AtomicBool::new(false));
         let task = self.scanner.begin(root_id, cancelled.clone()).await?;
         let scan_id = task.scan.id;
-        self.mark_library_refresh(scan_id).await?;
         let refresh = LibraryRefresh::new(task.scan.clone(), None, true);
         self.active_refreshes
             .0
@@ -80,6 +79,7 @@ impl LibraryState {
                 },
             );
 
+        let _ = app.emit(REFRESH_PROGRESS_EVENT, &refresh);
         let library = self.clone();
         let diagnostics = app
             .try_state::<DiagnosticsState>()
@@ -93,60 +93,72 @@ impl LibraryState {
         }
         tauri::async_runtime::spawn(async move {
             let started = Instant::now();
-            let result = library
-                .complete_refresh(task, cancelled, Some(app.clone()))
+            let (terminal, error) = library
+                .run_refresh(task, cancelled, Some(app.clone()))
                 .await;
-            match &result {
-                Ok(refresh) => {
-                    let detail = format!(
-                        "scan_id={scan_id} root_id={root_id} status={} discovered={} updated={} unavailable={} failed={} elapsed_ms={}",
-                        refresh.status,
-                        refresh.scan.discovered,
-                        refresh.scan.updated,
-                        refresh.scan.unavailable,
-                        refresh.scan.failed,
-                        started.elapsed().as_millis()
-                    );
-                    if let Some(diagnostics) = &diagnostics {
-                        if refresh.scan.failed > 0 || refresh.scan.error_summary.is_some() {
-                            diagnostics.record_error(
-                                "library_refresh",
-                                "completed_with_errors",
-                                &detail,
-                            );
-                        } else {
-                            diagnostics.record_info("library_refresh", "completed", &detail);
-                        }
-                    }
-                    let _ = app.emit(REFRESH_PROGRESS_EVENT, refresh);
-                }
-                Err(error) => {
-                    if let Some(diagnostics) = &diagnostics {
-                        diagnostics.record_error(
-                            "library_refresh",
-                            &error.code,
-                            &format!(
-                                "scan_id={scan_id} root_id={root_id} elapsed_ms={}",
-                                started.elapsed().as_millis()
-                            ),
-                        );
-                    }
+            if let Some(diagnostics) = &diagnostics {
+                let detail = format!(
+                    "scan_id={scan_id} root_id={root_id} status={} discovered={} updated={} unavailable={} failed={} elapsed_ms={}",
+                    terminal.status, terminal.scan.discovered, terminal.scan.updated,
+                    terminal.scan.unavailable, terminal.scan.failed, started.elapsed().as_millis()
+                );
+                if let Some(error) = error {
+                    diagnostics.record_error("library_refresh", &error.code, &detail);
+                } else if terminal.status == "failed" || terminal.scan.error_summary.is_some() {
+                    diagnostics.record_error("library_refresh", "completed_with_errors", &detail);
+                } else {
+                    diagnostics.record_info("library_refresh", "completed", &detail);
                 }
             }
-            if let Ok(mut active) = library.active_refreshes.0.lock() {
-                active.remove(&scan_id);
+            let completed = terminal.status == "completed";
+            let _ = app.emit(REFRESH_PROGRESS_EVENT, terminal);
+            if completed {
+                library.collect_artwork_cache().await;
             }
         });
         Ok(refresh)
     }
 
-    async fn mark_library_refresh(&self, scan_id: i64) -> Result<(), LibraryError> {
-        sqlx::query("INSERT INTO library_refresh_runs (scan_id) VALUES (?)")
-            .bind(scan_id)
-            .execute(&self.repository.pool())
+    async fn run_refresh(
+        &self,
+        task: scanner::ScanTask,
+        cancelled: Arc<AtomicBool>,
+        app: Option<tauri::AppHandle>,
+    ) -> (LibraryRefresh, Option<LibraryError>) {
+        let initial_scan = task.scan.clone();
+        let scan_id = initial_scan.id;
+        let result = self
+            .complete_refresh(task, cancelled, app)
             .await
-            .map_err(|_| LibraryError::database())?;
-        Ok(())
+            .and_then(|refresh| {
+                if refresh.is_terminal() {
+                    Ok(refresh)
+                } else {
+                    Err(LibraryError::database())
+                }
+            });
+        if result.is_err() {
+            let _ = self.scanner.settle_failed(scan_id).await;
+            let _ = self.reconciliation.settle_failed(scan_id).await;
+        }
+        if let Ok(mut active) = self.active_refreshes.0.lock() {
+            active.remove(&scan_id);
+        }
+        match result {
+            Ok(refresh) => (refresh, None),
+            Err(error) => {
+                let mut refresh = self
+                    .get_library_refresh(scan_id)
+                    .await
+                    .unwrap_or_else(|_| LibraryRefresh::new(initial_scan, None, false));
+                if !refresh.is_terminal() || refresh.status == "interrupted" {
+                    refresh.status = "failed".to_owned();
+                    refresh.scan.error_summary =
+                        Some("Jukebox could not finish this library refresh.".to_owned());
+                }
+                (refresh, Some(error))
+            }
+        }
     }
 
     pub async fn cancel_library_refresh(
@@ -194,10 +206,10 @@ impl LibraryState {
     ) -> Result<LibraryRefresh, LibraryError> {
         let scan_id = task.scan.id;
         let scan = self.scanner.complete(task, app.clone()).await?;
-        self.emit_refresh(&app, scan_id).await;
         if scan.status != "completed" {
             return Ok(LibraryRefresh::new(scan, None, false));
         }
+        self.emit_refresh(&app, scan_id).await;
 
         let preparation = self
             .reconciliation
@@ -211,37 +223,44 @@ impl LibraryState {
             .reconciliation
             .complete(preparation, app.clone())
             .await?;
-        self.emit_refresh(&app, scan_id).await;
         if reconciliation.status != "ready" {
             return Ok(LibraryRefresh::new(scan, Some(reconciliation), false));
         }
+        self.emit_refresh(&app, scan_id).await;
         if cancelled.load(Ordering::Acquire) {
             self.reconciliation.settle_cancelled(scan_id).await?;
         } else {
             self.reconciliation.apply(scan_id).await?;
-            self.collect_artwork_cache().await;
         }
-        self.emit_refresh(&app, scan_id).await;
         self.get_library_refresh(scan_id).await
     }
 
     async fn emit_refresh(&self, app: &Option<tauri::AppHandle>, scan_id: i64) {
         if let Some(app) = app {
             if let Ok(refresh) = self.get_library_refresh(scan_id).await {
-                let _ = app.emit(REFRESH_PROGRESS_EVENT, refresh);
+                if !refresh.is_terminal() {
+                    let _ = app.emit(REFRESH_PROGRESS_EVENT, refresh);
+                }
             }
         }
     }
 }
 
 impl LibraryRefresh {
+    fn is_terminal(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "completed" | "cancelled" | "failed" | "interrupted"
+        )
+    }
+
     fn new(scan: LibraryScan, reconciliation: Option<LibraryReconciliation>, active: bool) -> Self {
         let status = reconciliation
             .as_ref()
             .map(|reconciliation| reconciliation.status.clone())
             .unwrap_or_else(|| match scan.status.as_str() {
                 "completed" if active => "preparing".to_owned(),
-                "completed" => "awaiting_preparation".to_owned(),
+                "completed" => "interrupted".to_owned(),
                 status => status.to_owned(),
             });
         Self {
@@ -355,14 +374,7 @@ mod tests {
             .begin(root_id, cancelled.clone())
             .await
             .expect("begin refresh scan");
-        state
-            .mark_library_refresh(task.scan.id)
-            .await
-            .expect("mark refresh scan");
-        state
-            .complete_refresh(task, cancelled, None)
-            .await
-            .expect("complete refresh")
+        state.run_refresh(task, cancelled, None).await.0
     }
 
     #[test]
@@ -460,6 +472,83 @@ mod tests {
     }
 
     #[test]
+    fn refresh_enrollment_is_atomic_and_failed_publish_settles_the_root() {
+        tauri::async_runtime::block_on(async {
+            let (pool, state, directory, root_id) = refresh_fixture().await;
+            sqlx::raw_sql(
+                "CREATE TRIGGER fail_enrollment BEFORE INSERT ON library_refresh_runs
+                    BEGIN SELECT RAISE(ABORT, 'fixture enrollment'); END;",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(state
+                .scanner
+                .begin(root_id, Arc::new(AtomicBool::new(false)))
+                .await
+                .is_err());
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM library_scans")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+            sqlx::raw_sql(
+                "DROP TRIGGER fail_enrollment;
+                 CREATE TRIGGER fail_publish BEFORE INSERT ON songs
+                    BEGIN SELECT RAISE(ABORT, 'fixture publish'); END;",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            write_wav(&directory.path().join("track.wav"), 1, 64);
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let task = state
+                .scanner
+                .begin(root_id, cancelled.clone())
+                .await
+                .unwrap();
+            let scan_id = task.scan.id;
+            state.active_refreshes.0.lock().unwrap().insert(
+                scan_id,
+                ActiveRefresh {
+                    cancelled: cancelled.clone(),
+                    root_id,
+                },
+            );
+            let (failed, error) = state.run_refresh(task, cancelled, None).await;
+            assert!(error.is_some());
+            assert_eq!(failed.status, "failed");
+            assert_eq!(state.get_library_refresh(scan_id).await.unwrap(), failed);
+            assert!(!state
+                .active_refreshes
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&scan_id));
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM songs")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+
+            sqlx::query("DROP TRIGGER fail_publish")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(
+                run_refresh(&state, root_id, Arc::new(AtomicBool::new(false)))
+                    .await
+                    .status,
+                "completed"
+            );
+        });
+    }
+
+    #[test]
     fn refresh_contract_serializes_stable_nested_status() {
         let refresh = LibraryRefresh::new(
             LibraryScan {
@@ -486,39 +575,30 @@ mod tests {
     #[test]
     fn latest_refresh_listing_returns_persisted_root_state() {
         tauri::async_runtime::block_on(async {
-            let (_pool, state, directory, root_id) = refresh_fixture().await;
+            let (pool, state, directory, root_id) = refresh_fixture().await;
             assert!(state
                 .list_library_refreshes()
                 .await
                 .expect("list empty refresh state")
                 .is_empty());
             write_wav(&directory.path().join("track.wav"), 1, 64);
-            let standalone = state
-                .scanner
-                .begin(root_id, Arc::new(AtomicBool::new(false)))
+            let insert_legacy_scan = || {
+                sqlx::query("INSERT INTO library_scans (root_id, status) VALUES (?, 'completed')")
+                    .bind(root_id)
+                    .execute(&pool)
+            };
+            insert_legacy_scan()
                 .await
-                .expect("begin standalone scan");
-            state
-                .scanner
-                .complete(standalone, None)
-                .await
-                .expect("complete standalone scan");
+                .expect("insert legacy standalone scan");
             assert!(state
                 .list_library_refreshes()
                 .await
                 .expect("ignore standalone scan")
                 .is_empty());
             let completed = run_refresh(&state, root_id, Arc::new(AtomicBool::new(false))).await;
-            let newer_standalone = state
-                .scanner
-                .begin(root_id, Arc::new(AtomicBool::new(false)))
+            insert_legacy_scan()
                 .await
-                .expect("begin newer standalone scan");
-            state
-                .scanner
-                .complete(newer_standalone, None)
-                .await
-                .expect("complete newer standalone scan");
+                .expect("insert newer legacy standalone scan");
 
             assert_eq!(
                 state

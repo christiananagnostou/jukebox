@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::sync::mpsc;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::time::Instant as TokioInstant;
 
 const DISCOVERY_BUFFER: usize = 256;
@@ -83,6 +83,7 @@ struct ScanCancellation {
 pub struct ScannerService {
     active: Arc<Mutex<HashMap<i64, ScanCancellation>>>,
     discovery: Arc<dyn DiscoverySource>,
+    discovery_queue: Arc<AsyncMutex<()>>,
     discovery_worker_available: Arc<AtomicBool>,
     stall_timeout: Duration,
     pool: SqlitePool,
@@ -100,6 +101,7 @@ impl ScannerService {
         Self {
             active: Arc::new(Mutex::new(HashMap::new())),
             discovery: Arc::new(FilesystemDiscovery),
+            discovery_queue: Arc::default(),
             discovery_worker_available: Arc::new(AtomicBool::new(true)),
             stall_timeout: DISCOVERY_STALL_TIMEOUT,
             pool,
@@ -115,6 +117,7 @@ impl ScannerService {
         Self {
             active: Arc::new(Mutex::new(HashMap::new())),
             discovery,
+            discovery_queue: Arc::default(),
             discovery_worker_available: Arc::new(AtomicBool::new(true)),
             stall_timeout,
             pool,
@@ -218,13 +221,18 @@ impl ScannerService {
     }
 
     async fn create_scan(&self, root_id: i64) -> Result<LibraryScan, LibraryError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| LibraryError::database())?;
         let row = sqlx::query(
             "INSERT INTO library_scans (root_id, status) VALUES (?, 'pending')
              RETURNING id, root_id, status, started_at, completed_at, discovered,
                        updated, unavailable, failed, error_summary",
         )
         .bind(root_id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|error| {
             if error
@@ -236,7 +244,17 @@ impl ScannerService {
                 LibraryError::database()
             }
         })?;
-        scan_from_row(&row)
+        let scan = scan_from_row(&row)?;
+        sqlx::query("INSERT INTO library_refresh_runs (scan_id) VALUES (?)")
+            .bind(scan.id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+        transaction
+            .commit()
+            .await
+            .map_err(|_| LibraryError::database())?;
+        Ok(scan)
     }
 
     async fn run(
@@ -247,7 +265,19 @@ impl ScannerService {
         cancellation_wake: Arc<Notify>,
         app: Option<tauri::AppHandle>,
     ) {
-        if self.mark_running(scan_id).await.is_err() {
+        let _turn = tokio::select! {
+            biased;
+            _ = cancellation_wake.notified() => {
+                let _ = self.finish(scan_id, "cancelled", 0).await;
+                return;
+            }
+            turn = self.discovery_queue.lock() => turn,
+        };
+        if cancelled.load(Ordering::Acquire) {
+            let _ = self.finish(scan_id, "cancelled", 0).await;
+            return;
+        }
+        if !matches!(self.mark_running(scan_id).await, Ok(true)) {
             return;
         }
         if self
@@ -268,8 +298,8 @@ impl ScannerService {
             .name("jukebox-library-discovery".to_owned())
             .spawn(move || {
                 let outcome = discovery.discover(&producer_root, &sender, &producer_cancelled);
-                let _ = sender.blocking_send(DiscoveryMessage::Complete(outcome));
                 worker_available.store(true, Ordering::Release);
+                let _ = sender.blocking_send(DiscoveryMessage::Complete(outcome));
             });
         if spawn_result.is_err() {
             self.discovery_worker_available
@@ -351,15 +381,15 @@ impl ScannerService {
         }
     }
 
-    async fn mark_running(&self, scan_id: i64) -> Result<(), LibraryError> {
-        sqlx::query(
+    async fn mark_running(&self, scan_id: i64) -> Result<bool, LibraryError> {
+        let result = sqlx::query(
             "UPDATE library_scans SET status = 'running' WHERE id = ? AND status = 'pending'",
         )
         .bind(scan_id)
         .execute(&self.pool)
         .await
         .map_err(|_| LibraryError::database())?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
     }
 
     async fn write_batch(
@@ -414,6 +444,10 @@ impl ScannerService {
             .await
             .map_err(|_| LibraryError::database())?;
         Ok(())
+    }
+
+    pub(super) async fn settle_failed(&self, scan_id: i64) -> Result<(), LibraryError> {
+        self.finish(scan_id, "failed", 1).await
     }
 
     async fn finish(&self, scan_id: i64, status: &str, failed: i64) -> Result<(), LibraryError> {
@@ -1011,6 +1045,79 @@ mod tests {
                 0
             );
             drop(directory);
+        });
+    }
+
+    #[test]
+    fn healthy_discovery_queues_other_roots_and_a_queued_cancel_needs_no_worker() {
+        tauri::async_runtime::block_on(async {
+            for cancel_queued in [false, true] {
+                let (pool, _, _, root_id) = fixture().await;
+                let other_root = tempfile::tempdir().unwrap();
+                let path = other_root.path().to_string_lossy().into_owned();
+                let other_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO library_roots (path, canonical_path) VALUES (?, ?) RETURNING id",
+                )
+                .bind(&path)
+                .bind(&path)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let (started, first_started) = std_mpsc::sync_channel(2);
+                let release = Arc::new((Mutex::new(false), Condvar::new()));
+                let calls = Arc::new(AtomicUsize::new(0));
+                let service = ScannerService::with_discovery(
+                    pool,
+                    Arc::new(BlockingDiscovery {
+                        calls: calls.clone(),
+                        release: release.clone(),
+                        started,
+                    }),
+                    Duration::from_secs(5),
+                );
+                let first = service
+                    .begin(root_id, Arc::new(AtomicBool::new(false)))
+                    .await
+                    .unwrap();
+                let second = service
+                    .begin(other_id, Arc::new(AtomicBool::new(false)))
+                    .await
+                    .unwrap();
+                let second_id = second.scan.id;
+                let first_scanner = service.clone();
+                let first =
+                    tokio::spawn(async move { first_scanner.complete(first, None).await.unwrap() });
+                first_started.recv_timeout(Duration::from_secs(1)).unwrap();
+                let second_scanner = service.clone();
+                let mut second =
+                    tokio::spawn(
+                        async move { second_scanner.complete(second, None).await.unwrap() },
+                    );
+
+                let finished_while_busy =
+                    tokio::time::timeout(Duration::from_millis(30), &mut second).await;
+                let waiting = service.get(second_id).await.unwrap().status;
+                if cancel_queued {
+                    service.cancel(second_id).await.unwrap();
+                }
+                if finished_while_busy.is_ok() || waiting != "pending" {
+                    release_discovery(&release);
+                    panic!("the second discovery did not wait for the owned worker");
+                }
+                if cancel_queued {
+                    let settled = tokio::time::timeout(Duration::from_millis(250), second).await;
+                    release_discovery(&release);
+                    assert_eq!(settled.unwrap().unwrap().status, "cancelled");
+                } else {
+                    release_discovery(&release);
+                    assert_eq!(second.await.unwrap().status, "completed");
+                }
+                assert_eq!(first.await.unwrap().status, "completed");
+                assert_eq!(
+                    calls.load(Ordering::Acquire),
+                    if cancel_queued { 1 } else { 2 }
+                );
+            }
         });
     }
 

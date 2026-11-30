@@ -16,6 +16,7 @@ import {
   LIBRARY_REFRESH_EVENT,
   libraryRefreshProgress,
   listLibraryRefreshes,
+  recordLibraryRefresh,
   listLibraryRoots,
   setLibraryRootEnabled,
   startLibraryRefresh,
@@ -45,7 +46,7 @@ export default component$(() => {
         const [roots, refreshes] = await Promise.all([listLibraryRoots(), listLibraryRefreshes()])
         if (disposed) return
         state.roots = roots
-        state.refreshes = Object.fromEntries(refreshes.map((refresh) => [String(refresh.scan.rootId), refresh]))
+        for (const refresh of refreshes) recordLibraryRefresh(state.refreshes, refresh)
       } catch (error) {
         if (!disposed) state.error = getErrorMessage(error)
       }
@@ -53,8 +54,14 @@ export default component$(() => {
 
     void listen<LibraryRefresh>(LIBRARY_REFRESH_EVENT, ({ payload }) => {
       if (disposed) return
-      state.refreshes[String(payload.scan.rootId)] = payload
-      if (!isLibraryRefreshActive(payload)) void listLibraryRoots().then((roots) => (state.roots = roots))
+      if (!recordLibraryRefresh(state.refreshes, payload) || isLibraryRefreshActive(payload)) return
+      void listLibraryRoots()
+        .then((roots) => {
+          if (!disposed) state.roots = roots
+        })
+        .catch((error) => {
+          if (!disposed) state.error = getErrorMessage(error)
+        })
     })
       .then((stop) => {
         if (disposed) return stop()
@@ -111,7 +118,7 @@ export default component$(() => {
   const refreshRoot = $(async (rootId: number) => {
     try {
       const refresh = await startLibraryRefresh(rootId)
-      state.refreshes[String(rootId)] = refresh
+      recordLibraryRefresh(state.refreshes, refresh)
       state.error = ''
     } catch (error) {
       state.error = getErrorMessage(error)
@@ -121,7 +128,7 @@ export default component$(() => {
   const cancelRefresh = $(async (scanId: number) => {
     try {
       const refresh = await cancelLibraryRefresh(scanId)
-      state.refreshes[String(refresh.scan.rootId)] = refresh
+      recordLibraryRefresh(state.refreshes, refresh)
       state.error = ''
     } catch (error) {
       state.error = getErrorMessage(error)
