@@ -1,22 +1,22 @@
 import { expect, test } from '@playwright/test'
 import { mockDesktop, recordedCalls } from './fixtures'
 
-test('uses lazy, virtual folder branches with keyboard navigation', async ({ page }) => {
+test('opens the only folder path and preserves lazy rows, keyboard navigation, and manual collapse', async ({ page }) => {
   await mockDesktop(page)
   await page.goto('/storage/')
   const tree = page.getByRole('tree', { name: 'Music folders' })
   const root = tree.getByRole('treeitem', { name: /^Fixture music/ })
   const recordings = tree.getByRole('treeitem', { name: /^Recordings/ })
   const requestCount = async () => (await recordedCalls(page)).filter((call) => call.command === 'query_storage').length
-  await expect(root).toHaveAttribute('aria-expanded', 'false')
-  expect(await requestCount()).toBe(1)
-  await root.click()
   await expect(root).toHaveAttribute('aria-expanded', 'true')
   await expect(recordings).toHaveAttribute('aria-level', '2')
+  await expect(recordings).toHaveAttribute('aria-expanded', 'true')
   await tree.press('ArrowRight')
   await expect(recordings).toHaveAttribute('aria-selected', 'true')
   await tree.press('l')
-  await expect(tree.getByRole('treeitem', { name: 'Recording 1', exact: true })).toHaveAttribute('aria-level', '3')
+  const firstTrack = tree.getByRole('treeitem', { name: 'Recording 1', exact: true })
+  await expect(firstTrack).toHaveAttribute('aria-level', '3')
+  await expect(firstTrack).toHaveAttribute('aria-selected', 'true')
   expect(await requestCount()).toBe(3)
 
   const scroller = tree.locator('.scroll')
@@ -33,6 +33,13 @@ test('uses lazy, virtual folder branches with keyboard navigation', async ({ pag
   await root.click()
   await expect(recordings).toBeVisible()
   expect(await requestCount()).toBe(4)
+
+  await root.click()
+  await expect(root).toHaveAttribute('aria-expanded', 'false')
+  await page.reload()
+  await expect(root).toHaveAttribute('aria-expanded', 'false')
+  await expect(recordings).toHaveCount(0)
+  expect(await requestCount()).toBe(1)
 })
 
 test('library pages share a recessed canvas and built-in playlist rows fill their container', async ({ page }) => {

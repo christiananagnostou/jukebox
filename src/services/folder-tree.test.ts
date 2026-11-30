@@ -36,10 +36,8 @@ describe('lazy folder tree', () => {
     const fetch = vi.fn(async (query: StorageQuery) => fixture(query))
     const tree = new FolderTree(createFolderTree(), fetch)
     await tree.reset(scope)
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(visibleFolderRows(tree.state).map(({ depth }) => depth)).toEqual([1])
-    await tree.expand(ROOT)
-    await tree.expand(ALBUMS)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(Object.keys(tree.state.expanded)).toEqual([folderKey(ROOT), folderKey(ALBUMS)])
     expect(
       visibleFolderRows(tree.state)
         .slice(0, 4)
@@ -91,12 +89,84 @@ describe('lazy folder tree', () => {
       return fixture(query)
     })
     await tree.reset(scope)
-    await tree.expand(ROOT)
     const rows = visibleFolderRows(tree.state)
     expect(rows[1]).toMatchObject({ type: 'error', text: 'Folder unavailable' })
     expect(moveFolderSelection(rows, 0, 1)).toBe(1)
     fail = false
     await tree.load(ROOT)
     expect(visibleFolderRows(tree.state)[1]).toMatchObject({ type: 'node', node: ALBUMS })
+  })
+
+  it('opens precisely the unique folder prefix across root counts, branch shapes, and manual choices', async () => {
+    const nextDirectory = (parent: StorageNode, name: string): StorageNode => ({
+      ...parent,
+      name,
+      kind: 'directory',
+      relativePath: [parent.relativePath, name].filter(Boolean).join('/'),
+    })
+    for (let depth = 0; depth <= 6; depth += 1) {
+      const chain = [ROOT]
+      for (let index = 0; index < depth; index += 1) chain.push(nextDirectory(chain.at(-1)!, `Layer ${index}`))
+      const last = chain.at(-1)!
+      const track: StorageNode = {
+        ...last,
+        name: 'Track 1',
+        kind: 'track',
+        relativePath: `${last.relativePath}/1`,
+        songId: '1',
+      }
+      const folder = nextDirectory(last, 'Subfolder')
+      for (const roots of [[], [ROOT], [ROOT, { ...ROOT, rootId: 5 }]]) {
+        for (const children of [[], [track], [folder, track], [folder, nextDirectory(last, 'Other')]]) {
+          for (let collapsed = -1; collapsed < chain.length; collapsed += 1) {
+            const state = createFolderTree()
+            if (collapsed >= 0) state.collapsed[folderKey(chain[collapsed])] = true
+            const fetch = vi.fn(async ({ rootId, parent }: StorageQuery) => {
+              const index = chain.findIndex((node) => node.relativePath === parent)
+              const items = rootId === undefined ? roots : index === depth ? children : [chain[index + 1]]
+              return { items, total: items.length, revision: 1 }
+            })
+            await new FolderTree(state, fetch).reset(scope)
+            const opened = roots.length === 1 ? chain.slice(0, collapsed < 0 ? chain.length : collapsed) : []
+            expect(Object.keys(state.expanded)).toEqual(opened.map(folderKey))
+            expect(fetch.mock.calls.map(([query]) => [query.rootId, query.parent, query.offset])).toEqual([
+              [undefined, '', 0],
+              ...opened.map((node) => [node.rootId, node.relativePath, 0]),
+            ])
+          }
+        }
+      }
+    }
+  })
+
+  it('honors a collapse made between auto-opening a parent and receiving its children', async () => {
+    let release!: () => void
+    let started!: () => void
+    const hold = new Promise<void>((resolve) => (release = resolve))
+    const entered = new Promise<void>((resolve) => (started = resolve))
+    const fetch = vi.fn(async (query: StorageQuery) => {
+      if (query.rootId) {
+        started()
+        await hold
+      }
+      return fixture(query)
+    })
+    const remember = vi.fn()
+    const tree = new FolderTree(createFolderTree(), fetch, remember)
+    const opening = tree.reset(scope)
+    await entered
+    tree.collapse(ROOT)
+    release()
+    await opening
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(visibleFolderRows(tree.state)).toHaveLength(1)
+    expect(remember).toHaveBeenCalledTimes(1)
+
+    const next = new FolderTree({ ...createFolderTree(), collapsed: { ...tree.state.collapsed } }, fetch, remember)
+    await next.reset(scope)
+    expect(fetch).toHaveBeenCalledTimes(3)
+    await next.expand(ROOT)
+    expect(next.state.expanded[folderKey(ROOT)]).toBe(true)
+    expect(next.state.collapsed[folderKey(ROOT)]).toBeUndefined()
   })
 })
