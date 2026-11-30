@@ -33,7 +33,7 @@ function measureTab(page: Page, label: string, firstRow: string) {
 test('revisits all Jellyfin tabs without showing loading or requesting their pages again', async ({ page }) => {
   await mockDesktop(page)
   await page.goto('/jellyfin/')
-  await expect(page.getByRole('button', { name: 'Open album Album 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Open album Album 1', exact: true })).toBeVisible()
 
   const cold = [await measureTab(page, 'Artists', 'Artist 1'), await measureTab(page, 'Songs', 'Track 1')]
   const warm = [

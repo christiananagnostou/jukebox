@@ -8,6 +8,9 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
+    const jellyfinId = (item: string) => `jf_aa10aa10aa10aa10_a1_${item}`
+    const firstAlbumId = jellyfinId('ab00')
+    const firstArtistId = jellyfinId('ac00')
     const playback = {
       canUndoQueueEdit: false,
       context: { order: [], trackIds: [] },
@@ -109,6 +112,20 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
             return { connected: true, mobileEnabled: false }
           case 'jellyfin_libraries':
             return [{ id: 'a1', name: 'Fixture music' }]
+          case 'jellyfin_collection': {
+            const { kind, id } = args as { kind: 'album' | 'artist'; id: string }
+            const number = Number.parseInt(id.split('_').at(-1)!.slice(2), 16) + 1
+            return {
+              id,
+              kind: kind === 'album' ? 'albums' : 'artists',
+              name: `${kind === 'album' ? 'Album' : 'Artist'} ${number}`,
+              artist: 'Fixture artist',
+              ...(kind === 'album' && {
+                artists: [{ id: firstArtistId, name: 'Fixture artist' }],
+                artwork: '/favicon.svg',
+              }),
+            }
+          }
           case 'jellyfin_query': {
             await wait(160)
             const { kind, search, offset, limit, album } = args.query as {
@@ -119,17 +136,22 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
               album: string
             }
             const label = kind === 'albums' ? 'Album' : kind === 'artists' ? 'Artist' : 'Track'
-            const total = search ? 3 : album ? 12 : 8000
+            const total = search === 'no result' ? 0 : search ? 3 : album ? 12 : 8000
             return {
               total,
               items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => {
-                const id = `jf_aa10aa10aa10aa10_a1_${(offset + index).toString(16)}`
+                const suffix = (offset + index).toString(16)
+                const id = jellyfinId(
+                  kind === 'tracks' ? suffix : `${kind === 'albums' ? 'ab' : 'ac'}${suffix.padStart(2, '0')}`
+                )
                 return {
                   id,
                   kind,
                   name: `${search ? search + ' ' : ''}${label} ${offset + index + 1}`,
                   artist: 'Fixture artist',
+                  artists: kind === 'artists' ? undefined : [{ id: firstArtistId, name: 'Fixture artist' }],
                   album: 'Album 1',
+                  albumId: kind === 'tracks' ? (album ? jellyfinId(album) : firstAlbumId) : undefined,
                   duration: '2:00',
                   trackNumber: index + 1,
                   codec: 'flac',

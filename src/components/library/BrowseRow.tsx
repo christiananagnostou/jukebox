@@ -1,4 +1,5 @@
 import { component$, Slot, type QRL } from '@builder.io/qwik'
+import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
 
@@ -11,23 +12,34 @@ interface BrowseRowProps {
   style: ListItemStyle
   selected?: boolean
   cursor?: boolean
-  onClick$: QRL<() => void>
+  href?: string
+  onClick$?: QRL<() => void>
   onDblClick$?: QRL<() => void>
 }
 
-export const BrowseRow = component$<BrowseRowProps>((props) => (
-  <button
-    type="button"
-    class="library-browse-row"
-    aria-label={props.ariaLabel}
-    data-selected={props.selected ? 'true' : undefined}
-    data-cursor={props.cursor ? 'true' : undefined}
-    style={{ ...props.style, height: `${BROWSE_ROW_HEIGHT}px` }}
-    onClick$={props.onClick$}
-    onDblClick$={props.onDblClick$}
-  >
-    <span class="truncate">{props.label}</span>
-    {props.count !== undefined && <span class="library-browse-count">{props.count}</span>}
-    <Slot />
-  </button>
-))
+export const BrowseRow = component$<BrowseRowProps>((props) => {
+  const style = { ...props.style, height: `${BROWSE_ROW_HEIGHT}px` }
+  if (props.href) {
+    return (
+      <Link class="library-browse-row" href={props.href} aria-label={props.ariaLabel} style={style}>
+        <span class="truncate">{props.label}</span>
+      </Link>
+    )
+  }
+  return (
+    <button
+      type="button"
+      class="library-browse-row"
+      aria-label={props.ariaLabel}
+      data-selected={props.selected ? 'true' : undefined}
+      data-cursor={props.cursor ? 'true' : undefined}
+      style={style}
+      onClick$={props.onClick$}
+      onDblClick$={props.onDblClick$}
+    >
+      <span class="truncate">{props.label}</span>
+      {props.count !== undefined && <span class="library-browse-count">{props.count}</span>}
+      <Slot />
+    </button>
+  )
+})

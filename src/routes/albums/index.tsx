@@ -40,7 +40,7 @@ export default component$(() => {
   useVisibleTask$(({ cleanup }) => {
     const controller = new AggregatePager(albums, queryAlbums)
     pager.value = noSerialize(controller)
-    void controller.reset({ direction, q: store.searchTerm })
+    void controller.reset({ direction, q: store.searchTerms.local ?? '' })
 
     cleanup(() => {
       controller.dispose()
@@ -49,7 +49,7 @@ export default component$(() => {
   })
 
   useTask$(({ cleanup, track }) => {
-    const searchTerm = track(() => store.searchTerm)
+    const searchTerm = track(() => store.searchTerms.local ?? '')
     const sorting = track(() => store.sorting)
     const nextDirection = sorting.endsWith('-desc') ? 'desc' : 'asc'
     const timeout = setTimeout(() => void pager.value?.reset({ direction: nextDirection, q: searchTerm }), 120)

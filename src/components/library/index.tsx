@@ -183,7 +183,7 @@ export default component$(() => {
       />
       {store.libraryCatalog.total === 0 && store.libraryCatalog.status === 'ready' && (
         <p class="songs-empty">
-          {store.searchTerm ? 'No songs match your search.' : 'Import music to start your library.'}
+          {store.searchTerms.local ? 'No songs match your search.' : 'Import music to start your library.'}
         </p>
       )}
     </section>

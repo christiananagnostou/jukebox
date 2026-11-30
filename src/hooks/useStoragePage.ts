@@ -12,7 +12,7 @@ export function useStoragePlayNode(store: Store, storeActions: StoreActions) {
         : await loadTrackSelection({
             direction: 'asc',
             pathPrefix: node.relativePath || undefined,
-            q: store.searchTerm,
+            q: store.searchTerms.local ?? '',
             rootId: node.rootId,
             sort: 'default',
           })

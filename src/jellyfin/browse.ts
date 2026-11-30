@@ -12,12 +12,6 @@ type FetchPage = (query: JellyfinQuery) => Promise<JellyfinPage>
 const MAX_CACHED_PAGES = 18
 const PAGE_LIFETIME_MS = 60_000
 
-export type JellyfinBrowseContext = BrowseScope & {
-  albumName: string
-  artistName: string
-  scrollTop: number
-}
-
 function queryScope({ library, kind, search, album, artist }: BrowseScope): BrowseScope {
   return { library, kind, search: search.trim(), album, artist }
 }
@@ -26,13 +20,11 @@ export function jellyfinScopeKey(scope: BrowseScope): string {
   return JSON.stringify(queryScope(scope))
 }
 
-export function captureBrowseContext(state: JellyfinBrowseContext): JellyfinBrowseContext {
-  const { library, kind, search, album, artist, albumName, artistName, scrollTop } = state
-  return { library, kind, search, album, artist, albumName, artistName, scrollTop }
-}
-
-export function applyBrowseSearch(state: JellyfinBrowseContext & { restoreTop: number }, search: string): boolean {
-  if (state.search === search) return false
+export function applyBrowseSearch(
+  state: { search: string; scrollTop: number; restoreTop: number },
+  search: string
+): boolean {
+  if (state.search.trim() === search.trim()) return false
   state.search = search
   state.scrollTop = 0
   state.restoreTop = 0

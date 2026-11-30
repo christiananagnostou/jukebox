@@ -1,0 +1,29 @@
+import { libraryDestinationParameters, parseJellyfinDestination, parseLibraryDestination } from './library-destination'
+
+export const LIBRARY_SEARCH_DELAY_MS = 120
+export const LIBRARY_SEARCH_MAX_LENGTH = 256
+
+interface SearchScope {
+  key: string
+  placeholder: string
+}
+
+export function librarySearchScope(url: URL): SearchScope | undefined {
+  const path = url.pathname.replace(/\/$/, '')
+  if (path === '/jellyfin') return { key: 'jellyfin', placeholder: 'Search your library' }
+  if (path === '/songs' || path === '/albums' || path === '/artists')
+    return { key: 'local', placeholder: 'Search your library' }
+  if (path === '/storage') return { key: 'local', placeholder: 'Search folders' }
+
+  for (const kind of ['album', 'artist'] as const) {
+    const placeholder = kind === 'album' ? 'Search this album' : 'Search this artist'
+    if (path === `/jellyfin/${kind}`) {
+      const entity = parseJellyfinDestination(url, kind)
+      if (entity) return { key: `jellyfin:${kind}:${entity.id}`, placeholder }
+    }
+    if (path === `/${kind}s/view`) {
+      const entity = parseLibraryDestination(libraryDestinationParameters(url), kind)
+      if (entity) return { key: JSON.stringify(entity), placeholder }
+    }
+  }
+}

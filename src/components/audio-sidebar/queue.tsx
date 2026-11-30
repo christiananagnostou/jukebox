@@ -1,9 +1,9 @@
 import { $, component$, useComputed$, useContext, useStore } from '@builder.io/qwik'
 
 import type { Song } from '~/App'
-import MetadataLink from '~/components/library/MetadataLink'
+import { ArtistCredits } from '~/components/library/ArtistCredits'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { trackMetadataDestinations } from '~/services/library-destination'
+import { artistCredits } from '~/services/library-destination'
 import { playbackSourceCopy } from '~/utils/PlaybackSource'
 import { getUpcomingSongSelections } from '~/utils/Songs'
 import PlaybackLink from './playback-link'
@@ -25,22 +25,9 @@ function formatDuration(song: Song): string {
     : `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
-const QueueArtist = component$<{ song: Song }>(({ song }) => {
-  const destination = trackMetadataDestinations(song).artist
-  if (!destination) {
-    return <span class="block truncate text-[11px] leading-4 text-slate-500">Unknown artist</span>
-  }
-
-  return (
-    <MetadataLink
-      destination={destination}
-      class="block truncate text-[11px] leading-4 text-slate-500"
-      title={`Open ${song.artist}`}
-    >
-      {song.artist}
-    </MetadataLink>
-  )
-})
+const QueueArtist = component$<{ song: Song }>(({ song }) => (
+  <ArtistCredits credits={artistCredits(song)} class="block truncate text-[11px] leading-4 text-slate-500" />
+))
 
 export default component$(() => {
   const store = useContext(StoreContext)

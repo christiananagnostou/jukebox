@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import type { Store, StoreActions } from '~/App'
 import { matchesNavigationShortcut, NAVIGATION_COMMANDS } from '~/services/app-commands'
 import { lastLoadedLibraryIndex, librarySongAt } from '~/services/library-client'
+import { isEditableTarget } from '~/services/search-shortcut'
 
 import { useArtistPage } from './useArtistPage'
 import { useLibraryPage } from './useLibraryPage'
@@ -17,7 +18,7 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
   useOnWindow(
     'keydown',
     $((e: Event) => {
-      if (store.isTyping) return
+      if (store.isTyping || e.defaultPrevented || isEditableTarget(e.target)) return
       const keyboardEvent = e as KeyboardEvent
       const { key, code } = keyboardEvent
       const pathname = location.url.pathname

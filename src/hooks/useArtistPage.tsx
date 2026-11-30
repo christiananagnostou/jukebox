@@ -33,7 +33,7 @@ export function useArtistPage(store: Store, storeActions: StoreActions) {
     const songs = await loadTrackSelection({
       artist: artist.value,
       direction: 'asc',
-      q: store.searchTerm,
+      q: store.searchTerms.local ?? '',
       sort: 'default',
     })
     if (songs[0]) storeActions.playTracks(songs, 0, { kind: 'artist', label: artist.name })

@@ -21,5 +21,6 @@ restarts until disconnect or server revocation. Mobile sharing is an explicit
 opt-in; remote music is not cached for offline playback.
 
 Server music uses the existing player and queue. Desktop browsing is virtualized
-and fetches bounded windows. Album and artist drilldowns preserve the previous
-search and scroll position when navigating Back.
+and fetches bounded windows. Album and artist links open exact collection pages
+using Jellyfin IDs. The desktop search bar filters the active library or
+collection. Back restores the prior browse filter and scroll position.

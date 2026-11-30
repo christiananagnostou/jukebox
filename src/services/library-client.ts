@@ -628,7 +628,7 @@ export function useLibraryCatalog(store: Store, songsPage: Signal<boolean>) {
   useVisibleTask$(({ cleanup }) => {
     const controller = new LibraryPager(store.libraryCatalog)
     pager.value = noSerialize(controller)
-    void controller.reset(songsPage.value ? store.searchTerm : '', store.sorting)
+    void controller.reset(songsPage.value ? (store.searchTerms.local ?? '') : '', store.sorting)
 
     cleanup(() => {
       controller.dispose()
@@ -637,7 +637,7 @@ export function useLibraryCatalog(store: Store, songsPage: Signal<boolean>) {
   })
 
   useTask$(({ cleanup, track }) => {
-    const searchTerm = track(() => (songsPage.value ? store.searchTerm : ''))
+    const searchTerm = track(() => (songsPage.value ? (store.searchTerms.local ?? '') : ''))
     const sorting = track(() => store.sorting)
 
     const timeout = setTimeout(() => {

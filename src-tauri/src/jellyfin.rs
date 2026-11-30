@@ -177,6 +177,10 @@ pub struct MusicItem {
     pub kind: String,
     pub album: String,
     pub artist: String,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    artists: Vec<MusicArtistCredit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    album_id: Option<String>,
     pub duration: String,
     pub track_number: u32,
     pub codec: String,
@@ -186,6 +190,11 @@ pub struct MusicItem {
     artwork: Option<String>,
     #[serde(skip)]
     image_tags: Option<ImageTags>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct MusicArtistCredit {
+    id: String,
+    name: String,
 }
 #[derive(Serialize)]
 pub struct MusicPage {
@@ -203,7 +212,7 @@ struct Items {
 struct MediaItems {
     items: Vec<Item>,
 }
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Item {
     id: String,
@@ -214,12 +223,20 @@ struct Item {
     album: Option<String>,
     artists: Option<Vec<String>>,
     album_artist: Option<String>,
+    artist_items: Option<Vec<NameId>>,
+    album_artists: Option<Vec<NameId>>,
     run_time_ticks: Option<u64>,
     index_number: Option<u32>,
     container: Option<String>,
     album_id: Option<String>,
     production_year: Option<u32>,
     image_tags: Option<ImageTags>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct NameId {
+    id: String,
+    name: String,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -228,6 +245,70 @@ struct ImageTags {
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+fn primary_images(request: reqwest::RequestBuilder, enable: bool) -> reqwest::RequestBuilder {
+    if enable {
+        request.query(&[
+            ("EnableImages", "true"),
+            ("EnableImageTypes", "Primary"),
+            ("ImageTypeLimit", "1"),
+        ])
+    } else {
+        request.query(&[("EnableImages", "false")])
+    }
+}
+
+fn music_item(session: &Session, library: &str, kind: &str, item: Item) -> MusicItem {
+    let seconds = item.run_time_ticks.unwrap_or_default() / 10_000_000;
+    let is_album = kind == "albums";
+    let artist_items = if is_album {
+        item.album_artists
+            .filter(|artists| !artists.is_empty())
+            .or(item.artist_items)
+    } else {
+        item.artist_items
+    };
+    let artists: Vec<_> = artist_items
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|artist| valid_id(&artist.id) && !artist.name.trim().is_empty())
+        .map(|artist| MusicArtistCredit {
+            id: session.identity(library, &artist.id),
+            name: artist.name,
+        })
+        .collect();
+    let tracks_artist = || {
+        item.artists
+            .filter(|artist| !artist.is_empty())
+            .map(|a| a.join(", "))
+    };
+    let artist = if is_album {
+        item.album_artist
+            .filter(|name| !name.is_empty())
+            .or_else(tracks_artist)
+    } else {
+        tracks_artist().or(item.album_artist)
+    }
+    .unwrap_or_default();
+    MusicItem {
+        id: session.identity(library, &item.id),
+        name: item.name,
+        kind: kind.to_owned(),
+        album: item.album.unwrap_or_default(),
+        artist,
+        artists,
+        album_id: item
+            .album_id
+            .filter(|id| valid_id(id))
+            .map(|id| session.identity(library, &id)),
+        duration: format!("{}:{:02}", seconds / 60, seconds % 60),
+        track_number: item.index_number.unwrap_or_default(),
+        codec: item.container.unwrap_or_default().to_ascii_lowercase(),
+        year: item.production_year.filter(|year| *year > 0 && is_album),
+        artwork: None,
+        image_tags: item.image_tags,
+    }
 }
 
 fn server_url(value: &str, allow_http: bool) -> Result<Url, JellyfinError> {
@@ -597,12 +678,16 @@ impl JellyfinState {
         library: &str,
         id: &str,
         item_types: &str,
+        images: bool,
     ) -> Result<Item, JellyfinError> {
         let mut result: MediaItems = json(
-            Self::library_request(s, library, "Items", item_types)?.query(&[
+            primary_images(
+                Self::library_request(s, library, "Items", item_types)?,
+                images,
+            )
+            .query(&[
                 ("Ids", id),
                 ("Limit", "1"),
-                ("EnableImages", "false"),
                 ("EnableTotalRecordCount", "false"),
             ]),
         )
@@ -634,7 +719,7 @@ impl JellyfinState {
             }
         };
         if !valid_id(&query.library)
-            || query.search.len() > 256
+            || query.search.chars().count() > 256
             || query.limit == 0
             || query.limit > 100
             || query.offset > 1_000_000
@@ -652,31 +737,23 @@ impl JellyfinState {
         } else {
             ("Items", item_type)
         };
-        let mut request = Self::library_request(s, &query.library, path, item_types)?
-            .query(&[
-                ("SearchTerm", query.search.as_str()),
-                (
-                    "EnableImages",
-                    if desktop && item_type == "MusicAlbum" {
-                        "true"
-                    } else {
-                        "false"
-                    },
-                ),
-                (
-                    "SortBy",
-                    if query.album.is_empty() {
-                        "SortName"
-                    } else {
-                        "ParentIndexNumber,IndexNumber,SortName"
-                    },
-                ),
-                ("SortOrder", "Ascending"),
-            ])
-            .query(&[("StartIndex", query.offset), ("Limit", query.limit)]);
-        if desktop && item_type == "MusicAlbum" {
-            request = request.query(&[("EnableImageTypes", "Primary"), ("ImageTypeLimit", "1")]);
-        }
+        let mut request = primary_images(
+            Self::library_request(s, &query.library, path, item_types)?,
+            desktop && item_type == "MusicAlbum",
+        )
+        .query(&[
+            ("SearchTerm", query.search.as_str()),
+            (
+                "SortBy",
+                if query.album.is_empty() {
+                    "SortName"
+                } else {
+                    "ParentIndexNumber,IndexNumber,SortName"
+                },
+            ),
+            ("SortOrder", "Ascending"),
+        ])
+        .query(&[("StartIndex", query.offset), ("Limit", query.limit)]);
         if !query.album.is_empty() {
             request = request.query(&[("AlbumIds", &query.album)]);
         }
@@ -696,28 +773,7 @@ impl JellyfinState {
         let items = result
             .items
             .into_iter()
-            .map(|i| {
-                let seconds = i.run_time_ticks.unwrap_or_default() / 10_000_000;
-                MusicItem {
-                    id: s.identity(&query.library, &i.id),
-                    name: i.name,
-                    kind: query.kind.clone(),
-                    album: i.album.unwrap_or_default(),
-                    artist: i
-                        .artists
-                        .map(|a| a.join(", "))
-                        .or(i.album_artist)
-                        .unwrap_or_default(),
-                    duration: format!("{}:{:02}", seconds / 60, seconds % 60),
-                    track_number: i.index_number.unwrap_or_default(),
-                    codec: i.container.unwrap_or_default().to_ascii_lowercase(),
-                    year: i
-                        .production_year
-                        .filter(|year| *year > 0 && item_type == "MusicAlbum"),
-                    artwork: None,
-                    image_tags: i.image_tags,
-                }
-            })
+            .map(|item| music_item(s, &query.library, &query.kind, item))
             .collect();
         Ok(MusicPage {
             items,
@@ -739,8 +795,17 @@ impl JellyfinState {
         let mut page = self
             .finish(&s, Self::query_session(&s, &query, true).await)
             .await?;
+        Self::set_artwork(&s, &mut page.items, artwork_url).await;
+        Ok(page)
+    }
+
+    async fn set_artwork(
+        s: &Session,
+        items: &mut [MusicItem],
+        artwork_url: impl Fn(&str, Option<&str>) -> String,
+    ) {
         let mut artwork = s.artwork.lock().await;
-        for item in &mut page.items {
+        for item in items {
             if item.kind == "tracks" {
                 item.artwork = Some(artwork_url(&item.id, None));
             } else if item.kind == "albums" {
@@ -760,7 +825,86 @@ impl JellyfinState {
                 item.artwork = Some(artwork_url(&item.id, tag));
             }
         }
-        Ok(page)
+    }
+
+    async fn collection(
+        &self,
+        id: &str,
+        kind: &str,
+        artwork_url: impl Fn(&str, Option<&str>) -> String,
+    ) -> Result<MusicItem, JellyfinError> {
+        let s = self.session(false).await?;
+        let (library, item_id) = s.parse_identity(id)?;
+        self.finish(&s, Self::require_music_root(&s, library).await)
+            .await?;
+        let result = match kind {
+            "album" => Self::media_item(&s, library, item_id, "MusicAlbum", true)
+                .await
+                .map(|item| music_item(&s, library, "albums", item)),
+            "artist" => Self::artist_collection(&s, library, item_id)
+                .await
+                .map(|item| music_item(&s, library, "artists", item)),
+            _ => {
+                return Err(JellyfinError::new(
+                    "invalid_query",
+                    "Choose an album or artist.",
+                ))
+            }
+        };
+        let mut item = self.finish(&s, result).await?;
+        Self::set_artwork(&s, std::slice::from_mut(&mut item), artwork_url).await;
+        Ok(item)
+    }
+
+    async fn artist_collection(
+        s: &Session,
+        library: &str,
+        id: &str,
+    ) -> Result<Item, JellyfinError> {
+        // Artist records can be virtual. Resolve the name from an exact credit in this music root.
+        for field in ["ArtistIds", "AlbumArtistIds"] {
+            let activity: MediaItems = json(
+                primary_images(
+                    Self::library_request(s, library, "Items", "Audio,MusicAlbum")?,
+                    false,
+                )
+                .query(&[
+                    (field, id),
+                    ("Limit", "1"),
+                    ("EnableTotalRecordCount", "false"),
+                ]),
+            )
+            .await?;
+            if activity.items.len() > 1
+                || activity.items.iter().any(|item| {
+                    !matches!(item.kind.as_str(), "Audio" | "MusicAlbum") || !valid_id(&item.id)
+                })
+            {
+                return Err(JellyfinError::invalid());
+            }
+            if let Some(artist) = activity
+                .items
+                .iter()
+                .flat_map(|item| {
+                    item.artist_items
+                        .iter()
+                        .chain(item.album_artists.iter())
+                        .flatten()
+                })
+                .find(|artist| artist.id == id && !artist.name.trim().is_empty())
+            {
+                return Ok(Item {
+                    id: id.to_owned(),
+                    kind: "MusicArtist".into(),
+                    name: artist.name.clone(),
+                    ..Item::default()
+                });
+            }
+        }
+        Err(JellyfinError::new(
+            "collection_unavailable",
+            "This artist is not available in that music library.",
+        ))
     }
 
     pub(crate) async fn desktop_artwork(
@@ -860,7 +1004,10 @@ impl JellyfinState {
             .await?;
         let item_types = if artwork { "Audio,MusicAlbum" } else { "Audio" };
         let item = self
-            .finish(s, Self::media_item(s, library, item_id, item_types).await)
+            .finish(
+                s,
+                Self::media_item(s, library, item_id, item_types, false).await,
+            )
             .await?;
         let direct = matches!(
             item.container
@@ -875,8 +1022,11 @@ impl JellyfinState {
                 .as_deref()
                 .filter(|album| item.kind == "Audio" && valid_id(album))
             {
-                self.finish(s, Self::media_item(s, library, album, "MusicAlbum").await)
-                    .await?;
+                self.finish(
+                    s,
+                    Self::media_item(s, library, album, "MusicAlbum", false).await,
+                )
+                .await?;
                 album
             } else {
                 item_id
@@ -971,6 +1121,18 @@ pub async fn jellyfin_query(
 ) -> Result<MusicPage, JellyfinError> {
     state
         .desktop_query(query, |id, tag| assets.artwork_url(id, tag))
+        .await
+}
+
+#[tauri::command]
+pub async fn jellyfin_collection(
+    state: tauri::State<'_, JellyfinState>,
+    assets: tauri::State<'_, crate::playback_assets::PlaybackAssetServer>,
+    id: String,
+    kind: String,
+) -> Result<MusicItem, JellyfinError> {
+    state
+        .collection(&id, &kind, |id, tag| assets.artwork_url(id, tag))
         .await
 }
 
