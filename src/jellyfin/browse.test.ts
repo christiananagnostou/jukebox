@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AggregatePager, aggregateItemAt, type AggregateCatalogState } from '~/services/library-client'
-import { applyBrowseSearch, JellyfinPageCache, jellyfinPageFetcher } from './browse'
+import type { JellyfinDestination } from '~/services/library-destination'
+import { applyBrowseSearch, JellyfinBrowseCache, jellyfinPageFetcher } from './browse'
 import type { JellyfinItem, JellyfinQuery } from './model'
 
 const context = () => ({
@@ -32,6 +33,17 @@ const fixturePage = async (q: JellyfinQuery) => ({
   })),
 })
 const query = vi.fn(fixturePage)
+const album = { kind: 'album', source: 'jellyfin', id: 'jf_aa10aa10aa10aa10_a1_ab01' } as const
+const artist = { kind: 'artist', source: 'jellyfin', id: 'jf_aa10aa10aa10aa10_a1_ac01' } as const
+const fixtureCollection = async (destination: JellyfinDestination): Promise<JellyfinItem> => ({
+  id: destination.id,
+  kind: destination.kind === 'album' ? 'albums' : 'artists',
+  name: 'Collection',
+  album: '',
+  artist: '',
+  duration: '',
+  trackNumber: 0,
+})
 
 describe('Jellyfin virtual browsing', () => {
   it('applies the shared search without changing the selected view or collection', () => {
@@ -119,7 +131,7 @@ describe('Jellyfin virtual browsing', () => {
   })
 })
 
-describe('Jellyfin page cache', () => {
+describe('Jellyfin browse cache', () => {
   function firstPage(scope = context()): JellyfinQuery {
     const { library, kind, search, album, artist } = scope
     return { library, kind, search, album, artist, offset: 0, limit: 100 }
@@ -127,7 +139,7 @@ describe('Jellyfin page cache', () => {
 
   it('coalesces concurrent reads and restores tabs without crossing search or library scope', async () => {
     const fetch = vi.fn(fixturePage)
-    const cache = new JellyfinPageCache(fetch)
+    const cache = new JellyfinBrowseCache(fetch, fixtureCollection)
     const request = firstPage()
     const album = await Promise.all([cache.load(request), cache.load(request)])
     expect(album[0]).toBe(album[1])
@@ -145,7 +157,7 @@ describe('Jellyfin page cache', () => {
 
   it('expires old pages and caps the cache while keeping recently used searches', async () => {
     let time = 0
-    const cache = new JellyfinPageCache(query, () => time)
+    const cache = new JellyfinBrowseCache(query, fixtureCollection, () => time)
     const request = firstPage()
     await cache.load(request)
     for (let index = 0; index < 17; index += 1) await cache.load({ ...request, search: 'search ' + index })
@@ -153,7 +165,7 @@ describe('Jellyfin page cache', () => {
     await cache.load({ ...request, search: 'latest' })
     expect(cache.snapshot(request, 1)).toBeTruthy()
     expect(cache.snapshot({ ...request, search: 'search 0' }, 1)).toBeUndefined()
-    time = 60_000
+    time = 5 * 60_000
     expect(cache.snapshot(request, 1)).toBeUndefined()
   })
 
@@ -162,15 +174,53 @@ describe('Jellyfin page cache', () => {
     const wait = new Promise<void>((resolve) => {
       release = resolve
     })
-    const cache = new JellyfinPageCache(async (req) => {
+    const cache = new JellyfinBrowseCache(async (req) => {
       await wait
       return query(req)
-    })
+    }, fixtureCollection)
     const request = firstPage()
     const pending = cache.load(request)
     cache.clear()
     release()
     await pending
     expect(cache.snapshot(request, 2)).toBeUndefined()
+  })
+
+  it('warms the exact collections and their first pages with bounded, deduplicated reads', async () => {
+    const pages = vi.fn(fixturePage)
+    const details = vi.fn(fixtureCollection)
+    const cache = new JellyfinBrowseCache(pages, details)
+    await Promise.all([cache.prefetch(album), cache.prefetch(artist), cache.prefetch(album)])
+    expect(details).toHaveBeenCalledTimes(2)
+    expect(pages.mock.calls.map(([query]) => query)).toEqual([
+      { library: 'a1', kind: 'tracks', album: 'ab01', artist: '', search: '', offset: 0, limit: 100 },
+      { library: 'a1', kind: 'albums', album: '', artist: 'ac01', search: '', offset: 0, limit: 100 },
+    ])
+    expect(cache.collection(album)).toBe(await cache.loadCollection(album))
+    expect(cache.collection({ ...album, kind: 'artist' })).toBeUndefined()
+    expect(cache.collection({ ...album, id: album.id.replace('aa10aa10aa10aa10', 'bb10bb10bb10bb10') })).toBeUndefined()
+    expect(details).toHaveBeenCalledTimes(2)
+  })
+
+  it('limits speculative reads and does not restart one when a session is cleared', async () => {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const pages = vi.fn(fixturePage)
+    const details = vi.fn(async (destination: JellyfinDestination) => {
+      await wait
+      return fixtureCollection(destination)
+    })
+    const cache = new JellyfinBrowseCache(pages, details)
+    const pending = [cache.prefetch(album), cache.prefetch(artist)]
+    await cache.prefetch({ ...album, id: 'jf_aa10aa10aa10aa10_a1_ab02' })
+    expect(details).toHaveBeenCalledTimes(2)
+    cache.clear()
+    release()
+    await Promise.all(pending)
+    expect(pages).not.toHaveBeenCalled()
+    expect(cache.collection(album)).toBeUndefined()
+    expect(cache.collection(artist)).toBeUndefined()
   })
 })

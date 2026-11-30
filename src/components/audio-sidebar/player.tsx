@@ -1,4 +1,4 @@
-import { $, component$, useComputed$, useContext, useStore } from '@builder.io/qwik'
+import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
@@ -6,10 +6,12 @@ import type { Song } from '~/App'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import MetadataLink from '~/components/library/MetadataLink'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { jellyfinBrowseCache } from '~/services/jellyfin'
 import { updateFavoriteRating } from '~/services/library-db'
 import {
   artistCredits,
   jellyfinBrowseHref,
+  jellyfinDestination,
   libraryDestinationHref,
   trackMetadataDestinations,
 } from '~/services/library-destination'
@@ -78,6 +80,22 @@ export default component$(() => {
   const favoriteState = useStore({ busy: false, error: '' })
   const current = useComputed$(() => store.playback.current)
   const destinations = useComputed$(() => (current.value ? trackMetadataDestinations(current.value) : {}))
+  useVisibleTask$(({ track, cleanup }) => {
+    const album = jellyfinDestination(
+      'album',
+      track(() => current.value?.jellyfinAlbumId)
+    )
+    const artist = jellyfinDestination(
+      'artist',
+      track(() => current.value?.jellyfinArtists?.[0]?.id)
+    )
+    if (!album && !artist) return
+    const timer = setTimeout(() => {
+      if (album) void jellyfinBrowseCache.prefetch(album)
+      if (artist) void jellyfinBrowseCache.prefetch(artist)
+    }, 200)
+    cleanup(() => clearTimeout(timer))
+  })
   const songLibraryHref = useComputed$(() =>
     current.value?.id.startsWith('jf_') ? jellyfinBrowseHref('tracks') : '/songs/'
   )
