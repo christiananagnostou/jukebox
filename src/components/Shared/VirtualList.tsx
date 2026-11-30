@@ -20,6 +20,8 @@ type Props = {
   overscan?: number
   onRangeChange?: QRL<(startIndex: number, endIndex: number) => void>
   scrollToRow?: number
+  initialScrollTop?: number
+  onScrollPositionChange?: QRL<(scrollTop: number) => void>
 }
 
 export function computeVirtualRange(
@@ -79,6 +81,10 @@ export default component$((props: Props) => {
     const resizeObserver = new ResizeObserver(updateViewportHeight)
 
     updateViewportHeight()
+    if (props.initialScrollTop !== undefined) {
+      scrollElement.scrollTop = props.initialScrollTop
+      scrollTop.value = scrollElement.scrollTop
+    }
     resizeObserver.observe(scrollElement)
     cleanup(() => resizeObserver.disconnect())
   })
@@ -108,6 +114,7 @@ export default component$((props: Props) => {
 
   const onScroll = $((_: UIEvent, element: HTMLDivElement) => {
     scrollTop.value = element.scrollTop
+    void props.onScrollPositionChange?.(element.scrollTop)
   })
 
   return (

@@ -26,6 +26,24 @@
 * {
   box-sizing: border-box;
 }
+.library-source {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-block: 12px;
+  color: var(--muted);
+}
+.library-source select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  min-height: var(--control-height);
+  padding: 6px 10px;
+  max-width: 100%;
+}
 [hidden] {
   display: none !important;
 }

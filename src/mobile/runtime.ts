@@ -30,6 +30,8 @@ export class MobileRuntime {
     }
     this.player = new PlayerController(playerState, elements.audio, storage)
     this.library = new LibraryController(libraryState, fetch, (revision) => {
+      const activeIsJellyfin = playerState.active?.id.startsWith('jf_') || false
+      if (activeIsJellyfin !== (libraryState.source === 'jellyfin')) return
       void this.player.validateRevision(revision)
     })
     this.sheet = createPlayerSheet(elements.panel, elements.handle)

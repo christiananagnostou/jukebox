@@ -24,6 +24,11 @@ export interface Artist {
   trackCount: number
 }
 export const initialLibrary = () => ({
+  source: 'local' as 'local' | 'jellyfin',
+  musicLibrary: '',
+  albumLabel: '',
+  artistLabel: '',
+  musicLibraries: [] as Array<{ id: string; name: string }>,
   view: 'albums' as View,
   artist: '',
   album: '',
@@ -56,10 +61,13 @@ export const initialPlayer = () => ({
 export type LibraryModel = ReturnType<typeof initialLibrary>
 export type PlayerModel = ReturnType<typeof initialPlayer>
 export const trackArtwork = (track: PlayerTrack | null) =>
-  track ? `/api/tracks/${encodeURIComponent(track.id)}/artwork` : ''
-export const streamUrl = (track: PlayerTrack) => `/api/tracks/${encodeURIComponent(track.id)}/stream`
+  track ? `/api/${track.id.startsWith('jf_') ? 'jellyfin' : 'tracks'}/${encodeURIComponent(track.id)}/artwork` : ''
+export const streamUrl = (track: PlayerTrack) =>
+  `/api/${track.id.startsWith('jf_') ? 'jellyfin' : 'tracks'}/${encodeURIComponent(track.id)}/stream`
 export const albumArtwork = (album: Album) =>
-  `/api/artwork?${new URLSearchParams({ album: album.value, ...(album.artistValue ? { artist: album.artistValue } : {}) })}`
+  album.value.startsWith('jf_')
+    ? `/api/jellyfin/${encodeURIComponent(album.value)}/artwork`
+    : `/api/artwork?${new URLSearchParams({ album: album.value, ...(album.artistValue ? { artist: album.artistValue } : {}) })}`
 export const formatTime = (seconds: number) => {
   const value = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`

@@ -1,9 +1,12 @@
 import { $, component$, useComputed$, useContext, useOnWindow, useSignal } from '@builder.io/qwik'
+import { useLocation } from '@builder.io/qwik-city'
 import { StoreContext } from '~/routes/layout'
 import { shouldFocusLibrarySearch } from '~/services/search-shortcut'
 
 export default component$(() => {
   const store = useContext(StoreContext)
+  const location = useLocation()
+  const isJellyfin = useComputed$(() => location.url.pathname.startsWith('/jellyfin/'))
   const searchInput = useSignal<HTMLInputElement>()
 
   useOnWindow(
@@ -49,6 +52,7 @@ export default component$(() => {
   })
 
   const footerStatus = useComputed$(() => {
+    if (isJellyfin.value) return ''
     const progress = store.sync.total ? ` ${store.sync.processed}/${store.sync.total}` : ''
     const syncStatus =
       store.sync.status === 'idle'
@@ -76,7 +80,7 @@ export default component$(() => {
           type="search"
           name="Search"
           id="search-input"
-          placeholder="Search your library"
+          placeholder={isJellyfin.value ? 'Search Jellyfin' : 'Search your library'}
           value={store.searchTerm}
           autoComplete="off"
           autoCorrect="off"
