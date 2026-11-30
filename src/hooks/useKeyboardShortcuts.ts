@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import type { Store, StoreActions } from '~/App'
 import { matchesNavigationShortcut, NAVIGATION_COMMANDS } from '~/services/app-commands'
 import { lastLoadedLibraryIndex, librarySongAt } from '~/services/library-client'
-import { isEditableTarget } from '~/services/search-shortcut'
+import { keyboardTargetOwnsKey } from '~/services/search-shortcut'
 
 import { useArtistPage } from './useArtistPage'
 import { useLibraryPage } from './useLibraryPage'
@@ -18,12 +18,17 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
   useOnWindow(
     'keydown',
     $((e: Event) => {
-      if (store.isTyping || e.defaultPrevented || isEditableTarget(e.target)) return
       const keyboardEvent = e as KeyboardEvent
+      if (e.defaultPrevented || keyboardEvent.altKey || keyboardEvent.ctrlKey || keyboardEvent.metaKey) return
       const { key, code } = keyboardEvent
-      const pathname = location.url.pathname
+      if (store.showKeyShortcuts) {
+        if (key === 'Escape' || key === '?') store.showKeyShortcuts = false
+        return
+      }
+      if (keyboardTargetOwnsKey(keyboardEvent)) return
+      const pathname = location.url.pathname.replace(/\/$/, '')
 
-      if (pathname === '/songs/' || pathname === '/songs') {
+      if (pathname === '/songs') {
         if (key === 'j') libraryActions.highlightDown()
         if (key === 'k') libraryActions.highlightUp()
         if (key === 'Enter') libraryActions.playHighlighted()
@@ -38,7 +43,7 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
         }
       }
 
-      if (pathname === '/artists/') {
+      if (pathname === '/artists') {
         if (key === 'j') artistActions.moveCursorDown()
         if (key === 'k') artistActions.moveCursorUp()
         if (key === 'l') artistActions.moveCursorRight()
@@ -63,8 +68,7 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
           return
         }
       }
-      if (key === '?') store.showKeyShortcuts = !store.showKeyShortcuts
-      if (key === 'Escape' && store.showKeyShortcuts) store.showKeyShortcuts = false
+      if (key === '?') store.showKeyShortcuts = true
     })
   )
 }

@@ -381,6 +381,51 @@ function deferred() {
 }
 
 describe('native-backed playback controller', () => {
+  it('projects every committed queue occurrence across overlapping adds and duplicate tracks', async () => {
+    for (const count of [2, 3, 8]) {
+      for (const distinctTracks of [1, 2, count]) {
+        const { bridge, controller, store } = setup()
+        const tracks = Array.from({ length: count }, (_, index) => song(`track-${index % distinctTracks}`))
+        await Promise.all(tracks.map((track) => controller.enqueueSong(track)))
+        const native = (await bridge.getSnapshot()).queue
+        expect(native).toHaveLength(count)
+        expect(store.playback.queue.map(({ entryId, song }) => ({ entryId, trackId: song.id }))).toEqual(native)
+        expect(new Set(native.map(({ entryId }) => entryId)).size).toBe(count)
+      }
+    }
+  })
+
+  it('can play Previous for any retained queued occurrence after restoring without autoplay', async () => {
+    for (const occurrences of [1, 2, 6]) {
+      const snapshot = emptySnapshot()
+      snapshot.status = 'paused'
+      snapshot.current = { queueEntryId: 'current', trackId: 'current' }
+      snapshot.history = Array.from({ length: occurrences }, (_, index) => ({
+        queueEntryId: `history-${index}`,
+        trackId: `queued-${index % 2}`,
+      }))
+      const bridge = new FakePlaybackBridge(snapshot)
+      const store = playbackStore()
+      const transport = new FakeAudioTransport()
+      const controller = createPlaybackController(
+        store,
+        transport,
+        async (track) => track.path,
+        bridge,
+        undefined,
+        async (ids) => ids.map((id) => song(id))
+      )
+      await controller.initialize()
+      expect(transport.playCalls).toBe(0)
+      for (const selection of [...snapshot.history].reverse()) {
+        await controller.prevSong()
+        expect(store.playback.current?.id).toBe(selection.trackId)
+        expect(transport.loadedSongId).toBe(selection.trackId)
+        await flushPromises()
+      }
+    }
+  })
+
   it('keeps rapid track choices responsive and applies the latest queued selection', async () => {
     const first = song('first')
     const second = song('second')

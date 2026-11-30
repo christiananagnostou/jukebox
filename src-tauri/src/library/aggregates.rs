@@ -174,22 +174,6 @@ pub(crate) async fn load_album_page(
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
     let revision = read_revision(&mut transaction).await?;
 
-    let mut count = QueryBuilder::<Sqlite>::new(
-        "SELECT COUNT(*) FROM (
-         SELECT CASE WHEN compilation <> 0 THEN '' ELSE artist END AS album_artist,
-                CASE WHEN compilation <> 0 THEN 1 ELSE 0 END AS is_compilation,
-                album
-         FROM songs",
-    );
-    let has_filter = push_search(&mut count, search.as_deref(), false);
-    push_album_artist_filter(&mut count, query.artist.as_deref(), has_filter);
-    count.push(" GROUP BY album_artist, is_compilation, album)");
-    let total = count
-        .build_query_scalar::<i64>()
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| LibraryError::database())?;
-
     let mut page = QueryBuilder::<Sqlite>::new(
         "SELECT CASE WHEN compilation <> 0
                      THEN 'Various Artists'
@@ -198,7 +182,8 @@ pub(crate) async fn load_album_page(
                 CASE WHEN compilation <> 0 THEN '' ELSE artist END AS artist_value,
                 COALESCE(NULLIF(TRIM(album), ''), '-') AS name, album AS value,
                 MAX(date) AS date, compilation <> 0 AS is_compilation, COUNT(*) AS track_count,
-                COALESCE(MIN(NULLIF(visualsPath, '')), '') AS visuals_path
+                COALESCE(MIN(NULLIF(visualsPath, '')), '') AS visuals_path,
+                COUNT(*) OVER () AS total
          FROM songs",
     );
     let has_filter = push_search(&mut page, search.as_deref(), false);
@@ -211,6 +196,14 @@ pub(crate) async fn load_album_page(
     push_direction(&mut page, query.direction);
     page.push(", name COLLATE BINARY");
     push_direction(&mut page, query.direction);
+    for identity in [
+        "artist_value COLLATE BINARY",
+        "album COLLATE BINARY",
+        "is_compilation",
+    ] {
+        page.push(", ").push(identity);
+        push_direction(&mut page, query.direction);
+    }
     page.push(" LIMIT ").push_bind(i64::from(query.limit));
     page.push(" OFFSET ").push_bind(i64::from(query.offset));
     let rows = page
@@ -218,6 +211,28 @@ pub(crate) async fn load_album_page(
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
+    let total = if let Some(first) = rows.first() {
+        first
+            .try_get("total")
+            .map_err(|_| LibraryError::database())?
+    } else if query.offset == 0 {
+        0
+    } else {
+        let mut count = QueryBuilder::<Sqlite>::new(
+            "SELECT COUNT(*) FROM (
+             SELECT CASE WHEN compilation <> 0 THEN '' ELSE artist END AS album_artist,
+                    compilation <> 0 AS is_compilation, album
+             FROM songs",
+        );
+        let has_filter = push_search(&mut count, search.as_deref(), false);
+        push_album_artist_filter(&mut count, query.artist.as_deref(), has_filter);
+        count.push(" GROUP BY album_artist, is_compilation, album)");
+        count
+            .build_query_scalar::<i64>()
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?
+    };
     transaction
         .commit()
         .await

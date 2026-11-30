@@ -134,22 +134,6 @@ impl ScannerService {
         Ok(())
     }
 
-    pub async fn start(
-        &self,
-        root_id: i64,
-        app: tauri::AppHandle,
-    ) -> Result<LibraryScan, LibraryError> {
-        let task = self
-            .begin(root_id, Arc::new(AtomicBool::new(false)))
-            .await?;
-        let scan = task.scan.clone();
-        let service = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = service.complete(task, Some(app)).await;
-        });
-        Ok(scan)
-    }
-
     pub(crate) async fn begin(
         &self,
         root_id: i64,
@@ -444,7 +428,7 @@ impl ScannerService {
             .begin()
             .await
             .map_err(|_| LibraryError::database())?;
-        sqlx::query(
+        let settled = sqlx::query(
             "UPDATE library_scans
              SET status = ?, completed_at = CURRENT_TIMESTAMP, failed = ?, error_summary = ?
              WHERE id = ? AND status IN ('pending', 'running')",
@@ -456,11 +440,14 @@ impl ScannerService {
         .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-        if status != "completed" {
-            let _ = sqlx::query("DELETE FROM library_scan_files WHERE scan_id = ?")
+        if settled.rows_affected() == 1 && status != "completed" {
+            let cleanup = sqlx::query("DELETE FROM library_scan_files WHERE scan_id = ?")
                 .bind(scan_id)
                 .execute(&mut *transaction)
                 .await;
+            if let Err(error) = cleanup {
+                eprintln!("library discovery staging cleanup failed: {error}");
+            }
         }
         transaction
             .commit()
@@ -701,6 +688,54 @@ mod tests {
         .expect("insert fixture root");
         let service = ScannerService::new(pool.clone());
         (pool, service, directory, root_id)
+    }
+
+    #[test]
+    fn first_terminal_transition_controls_discovery_staging() {
+        tauri::async_runtime::block_on(async {
+            let (pool, service, _, root_id) = fixture().await;
+            for winner in ["completed", "cancelled", "failed"] {
+                let scan = service
+                    .create_scan(root_id)
+                    .await
+                    .expect("create discovery");
+                service
+                    .mark_running(scan.id)
+                    .await
+                    .expect("start discovery");
+                service
+                    .write_batch(
+                        scan.id,
+                        &[FileObservation {
+                            normalized_path: "track.wav".to_owned(),
+                            file_size: 32,
+                            modified_at_ns: 1,
+                        }],
+                    )
+                    .await
+                    .expect("stage observation");
+
+                service
+                    .finish(scan.id, winner, 0)
+                    .await
+                    .expect("finish discovery");
+                for late in ["completed", "cancelled", "failed"] {
+                    service
+                        .finish(scan.id, late, 0)
+                        .await
+                        .expect("retry late completion");
+                    assert_eq!(service.get(scan.id).await.unwrap().status, winner);
+                    let count = sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM library_scan_files WHERE scan_id = ?",
+                    )
+                    .bind(scan.id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(count, i64::from(winner == "completed"));
+                }
+            }
+        });
     }
 
     #[test]

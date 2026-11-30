@@ -42,7 +42,7 @@ import {
   type SmartRuleField,
 } from '~/services/smart-playlist-editor'
 import { getErrorMessage } from '~/utils/Errors'
-import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { StoreActionsContext } from '~/routes/layout'
 import { formatLastPlayed } from './built-in-collections'
 import { PLAYLIST_BUTTON_CLASS as BUTTON_CLASS, PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS } from './styles'
 
@@ -92,7 +92,6 @@ function valueLabel(field: SmartRuleField): string {
 }
 
 export default component$((props: SmartPlaylistViewProps) => {
-  const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const catalog = useStore(catalogState())
   const baseline = useStore<SmartPlaylistDraft>(defaultSmartPlaylistDraft())
@@ -154,7 +153,6 @@ export default component$((props: SmartPlaylistViewProps) => {
 
     cleanup(() => {
       active = false
-      store.isTyping = false
       controller.dispose()
       pager.value = undefined
     })
@@ -335,8 +333,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                 maxLength={200}
                 required
                 onInput$={(_, input) => (state.name = input.value)}
-                onFocus$={() => (store.isTyping = true)}
-                onBlur$={() => (store.isTyping = false)}
               />
             </label>
             <label class="grid gap-1 text-xs text-slate-400">
@@ -345,8 +341,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                 class={INPUT_CLASS}
                 value={draft.matchMode}
                 onChange$={(_, input) => (draft.matchMode = input.value as SmartPlaylistDraft['matchMode'])}
-                onFocus$={() => (store.isTyping = true)}
-                onBlur$={() => (store.isTyping = false)}
               >
                 <option value="all">All rules</option>
                 <option value="any">Any rule</option>
@@ -358,8 +352,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                 class={INPUT_CLASS}
                 value={draft.sort}
                 onChange$={(_, input) => (draft.sort = input.value as SmartPlaylistDraft['sort'])}
-                onFocus$={() => (store.isTyping = true)}
-                onBlur$={() => (store.isTyping = false)}
               >
                 {SMART_SORT_OPTIONS.map((option) => (
                   <option key={option.value} value={option.value}>
@@ -374,8 +366,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                 class={INPUT_CLASS}
                 value={draft.direction}
                 onChange$={(_, input) => (draft.direction = input.value as SmartPlaylistDraft['direction'])}
-                onFocus$={() => (store.isTyping = true)}
-                onBlur$={() => (store.isTyping = false)}
               >
                 <option value="asc">Ascending</option>
                 <option value="desc">Descending</option>
@@ -391,8 +381,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                 step={1}
                 value={draft.resultLimit}
                 onInput$={(_, input) => (draft.resultLimit = input.value)}
-                onFocus$={() => (store.isTyping = true)}
-                onBlur$={() => (store.isTyping = false)}
               />
             </label>
           </div>
@@ -414,8 +402,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                       class={INPUT_CLASS}
                       value={rule.field}
                       onChange$={(_, input) => changeRuleField(index, input.value as SmartRuleField)}
-                      onFocus$={() => (store.isTyping = true)}
-                      onBlur$={() => (store.isTyping = false)}
                     >
                       {SMART_RULE_FIELDS.map((option) => (
                         <option key={option.value} value={option.value}>
@@ -435,8 +421,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                           rule.operator = input.value
                           if (!smartRuleNeedsValue(rule)) rule.value = ''
                         }}
-                        onFocus$={() => (store.isTyping = true)}
-                        onBlur$={() => (store.isTyping = false)}
                       >
                         {operators.map((option) => (
                           <option key={option.value} value={option.value}>
@@ -457,8 +441,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                           class={INPUT_CLASS}
                           value={rule.value}
                           onChange$={(_, input) => (rule.value = input.value)}
-                          onFocus$={() => (store.isTyping = true)}
-                          onBlur$={() => (store.isTyping = false)}
                         >
                           <option value="available">Available</option>
                           <option value="unavailable">Unavailable</option>
@@ -468,8 +450,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                           class={INPUT_CLASS}
                           value={rule.value}
                           onChange$={(_, input) => (rule.value = input.value)}
-                          onFocus$={() => (store.isTyping = true)}
-                          onBlur$={() => (store.isTyping = false)}
                         >
                           <option value="0">Imported tracks</option>
                           {rule.value !== '0' && !roots.items.some((root) => String(root.id) === rule.value) && (
@@ -487,16 +467,12 @@ export default component$((props: SmartPlaylistViewProps) => {
                           type="date"
                           value={rule.value}
                           onInput$={(_, input) => (rule.value = input.value)}
-                          onFocus$={() => (store.isTyping = true)}
-                          onBlur$={() => (store.isTyping = false)}
                         />
                       ) : rule.field === 'favorite' ? (
                         <select
                           class={INPUT_CLASS}
                           value={rule.value}
                           onChange$={(_, input) => (rule.value = input.value)}
-                          onFocus$={() => (store.isTyping = true)}
-                          onBlur$={() => (store.isTyping = false)}
                         >
                           <option value="0">Not rated</option>
                           <option value="1">Favorite</option>
@@ -511,8 +487,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                           step={numberProps.step}
                           value={rule.value}
                           onInput$={(_, input) => (rule.value = input.value)}
-                          onFocus$={() => (store.isTyping = true)}
-                          onBlur$={() => (store.isTyping = false)}
                         />
                       ) : (
                         <input
@@ -520,8 +494,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                           value={rule.value}
                           maxLength={1_024}
                           onInput$={(_, input) => (rule.value = input.value)}
-                          onFocus$={() => (store.isTyping = true)}
-                          onBlur$={() => (store.isTyping = false)}
                         />
                       )}
                     </label>

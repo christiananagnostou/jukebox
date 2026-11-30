@@ -113,15 +113,23 @@ impl M3uState {
         Ok(preview)
     }
 
-    fn get(&self, token: &str) -> Result<PendingImport, LibraryError> {
+    fn read<T>(
+        &self,
+        token: &str,
+        read: impl FnOnce(&PendingImport) -> T,
+    ) -> Result<T, LibraryError> {
         validate_token(token)?;
         let mut imports = self.pending.lock().map_err(|_| LibraryError::database())?;
         prune_expired(&mut imports);
         imports
             .iter()
             .find(|pending| pending.preview.token == token)
-            .cloned()
+            .map(read)
             .ok_or_else(import_plan_unavailable)
+    }
+
+    fn get(&self, token: &str) -> Result<PendingImport, LibraryError> {
+        self.read(token, Clone::clone)
     }
 
     fn remove(&self, token: &str) -> Result<bool, LibraryError> {
@@ -555,19 +563,15 @@ pub(crate) fn list_m3u_import_issues(
             "Playlist import issue pages must be present and bounded.",
         ));
     }
-    let pending = state.get(&token)?;
     let start = usize::try_from(query.offset).map_err(|_| LibraryError::database())?;
-    let end = start
-        .saturating_add(query.limit.min(MAX_PAGE_SIZE) as usize)
-        .min(pending.issues.len());
-    let items = if start >= pending.issues.len() {
-        Vec::new()
-    } else {
-        pending.issues[start..end].to_vec()
-    };
-    Ok(M3uIssuePage {
-        items,
-        total: pending.issues.len() as u32,
+    state.read(&token, |pending| {
+        let end = start
+            .saturating_add(query.limit.min(MAX_PAGE_SIZE) as usize)
+            .min(pending.issues.len());
+        M3uIssuePage {
+            items: pending.issues.get(start..end).unwrap_or_default().to_vec(),
+            total: pending.issues.len() as u32,
+        }
     })
 }
 
@@ -1065,18 +1069,22 @@ mod tests {
             "invalid_query"
         );
         let newest = "00000000000000000000000000000005";
-        let page = list_m3u_import_issues(
-            &state,
-            newest.to_owned(),
-            M3uIssueQuery {
-                limit: 1000,
-                offset: 100,
-            },
-        )
-        .expect("page pending issues");
-        assert_eq!(page.total, 125);
-        assert_eq!(page.items.len(), 25);
-        assert_eq!(page.items[0].line, 100);
+        for offset in (0..=130).chain([MAX_ISSUE_OFFSET]) {
+            for limit in [1, 5, 50, 1000] {
+                let page = list_m3u_import_issues(
+                    &state,
+                    newest.to_owned(),
+                    M3uIssueQuery { limit, offset },
+                )
+                .expect("page pending issues");
+                assert_eq!(page.total, 125);
+                assert!(page
+                    .items
+                    .iter()
+                    .map(|item| item.line)
+                    .eq(offset..offset.saturating_add(limit.min(MAX_PAGE_SIZE)).min(125)));
+            }
+        }
         assert!(discard_m3u_import(&state, newest.to_owned()).unwrap());
         assert!(!discard_m3u_import(&state, newest.to_owned()).unwrap());
         assert_eq!(

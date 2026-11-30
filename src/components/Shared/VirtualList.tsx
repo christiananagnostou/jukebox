@@ -48,11 +48,10 @@ export function scrollTopForVirtualRow(
 ): number | undefined {
   if (targetRow < 0 || targetRow >= numItems || viewportHeight <= 0 || itemHeight <= 0) return undefined
 
-  const visibleStart = Math.max(0, Math.floor(scrollTop / itemHeight))
-  const visibleEnd = Math.min(numItems - 1, Math.ceil((scrollTop + viewportHeight) / itemHeight) - 1)
-
-  if (targetRow < visibleStart) return targetRow * itemHeight
-  if (targetRow > visibleEnd) return Math.max(0, targetRow * itemHeight - (viewportHeight - itemHeight))
+  const rowTop = targetRow * itemHeight
+  const rowBottom = rowTop + itemHeight
+  if (rowTop < scrollTop || itemHeight > viewportHeight) return rowTop === scrollTop ? undefined : rowTop
+  if (rowBottom > scrollTop + viewportHeight) return rowBottom - viewportHeight
   return undefined
 }
 

@@ -29,6 +29,28 @@ describe('computeVirtualRange', () => {
 })
 
 describe('scrollTopForVirtualRow', () => {
+  it('fully reveals a selected row whenever it fits in the viewport', () => {
+    const count = 20
+    for (const height of [1, 24, 30, 34]) {
+      for (const viewport of [height / 2, height, height * 2 - 0.5, height * 3, height * 3 + 0.5]) {
+        for (const top of [0, 0.5, height, height + 0.5, height * 7]) {
+          for (let row = 0; row < count; row += 1) {
+            const change = scrollTopForVirtualRow(top, viewport, height, row, count)
+            const nextTop = change ?? top
+            const rowTop = row * height
+            if (height > viewport) {
+              expect(nextTop).toBe(rowTop)
+            } else {
+              expect(nextTop).toBeLessThanOrEqual(rowTop)
+              expect(nextTop + viewport).toBeGreaterThanOrEqual(rowTop + height)
+              if (rowTop >= top && rowTop + height <= top + viewport) expect(change).toBeUndefined()
+            }
+          }
+        }
+      }
+    }
+  })
+
   it('scrolls every newly selected row into view at an exact viewport boundary', () => {
     expect(scrollTopForVirtualRow(0, 90, 30, 2, 100)).toBeUndefined()
     expect(scrollTopForVirtualRow(0, 90, 30, 3, 100)).toBe(30)

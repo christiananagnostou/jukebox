@@ -1,16 +1,13 @@
-import { $, component$, useComputed$, useContext, useOnWindow, useSignal, useTask$ } from '@builder.io/qwik'
+import { $, component$, useComputed$, useContext, useOnWindow, useSignal } from '@builder.io/qwik'
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import { StoreContext } from '~/routes/layout'
 import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
-import { isEditableTarget, shouldFocusLibrarySearch } from '~/services/search-shortcut'
+import { shouldFocusLibrarySearch } from '~/services/search-shortcut'
 
 export default component$(() => {
   const store = useContext(StoreContext)
   const { scope, setTerm, term } = useLibrarySearch()
   const searchInput = useSignal<HTMLInputElement>()
-  useTask$(({ track }) => {
-    if (!track(() => scope.value)) store.isTyping = false
-  })
 
   useOnWindow(
     'keydown',
@@ -18,8 +15,8 @@ export default component$(() => {
       if (
         scope.value &&
         !e.defaultPrevented &&
-        !isEditableTarget(e.target) &&
-        shouldFocusLibrarySearch(e as KeyboardEvent, store.isTyping)
+        !store.showKeyShortcuts &&
+        shouldFocusLibrarySearch(e as KeyboardEvent)
       ) {
         e.preventDefault()
         searchInput.value?.focus()
@@ -75,8 +72,6 @@ export default component$(() => {
                 input.blur()
               }
             }}
-            onBlur$={() => (store.isTyping = false)}
-            onFocus$={() => (store.isTyping = true)}
           />
           {term.value ? (
             <button

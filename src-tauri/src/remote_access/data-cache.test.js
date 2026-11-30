@@ -33,6 +33,59 @@ describe('library reads', () => {
     await client.get('/api/albums', { refresh: true })
     expect(fetcher).toHaveBeenCalledTimes(4)
   })
+  it.each(['clear', 'refresh'])('protects a replacement from a late completion after %s', async (action) => {
+    let finishOld
+    let finishNew
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishOld = resolve
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishNew = resolve
+          })
+      )
+    const client = createLibraryClient(fetcher)
+    const old = client.get('/api/albums')
+    await Promise.resolve()
+    if (action === 'clear') client.clear()
+    const next = client.get('/api/albums', { refresh: action === 'refresh' })
+    await Promise.resolve()
+    finishOld(response(1))
+    await old
+    const joined = client.get('/api/albums')
+    finishNew(response(2))
+    for (const read of [next, joined, client.get('/api/albums')]) {
+      expect((await (await read).json()).revision).toBe(2)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([true, false])('keeps the newest remote revision regardless of response order (%s)', async (newestFirst) => {
+    const finish = new Map()
+    const fetcher = vi.fn((url) => new Promise((resolve) => finish.set(url, resolve)))
+    const client = createLibraryClient(fetcher)
+    const older = client.get('/api/albums')
+    const newer = client.get('/api/artists')
+    await Promise.resolve()
+    const values = newestFirst ? [2, 1] : [1, 2]
+    for (const revision of values) {
+      finish.get(revision === 1 ? '/api/albums' : '/api/artists')(response(revision))
+      await (revision === 1 ? older : newer)
+    }
+    expect((await (await client.get('/api/artists')).json()).revision).toBe(2)
+    const albums = client.get('/api/albums')
+    await Promise.resolve()
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    finish.get('/api/albums')(response(2))
+    expect((await (await albums).json()).revision).toBe(2)
+  })
+
   it('does not cache failures or hold failed requests in flight', async () => {
     const fetcher = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(response())
     const client = createLibraryClient(fetcher)

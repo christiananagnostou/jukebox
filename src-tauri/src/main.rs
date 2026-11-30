@@ -9,16 +9,14 @@ use crate::diagnostics::{
 };
 use crate::import_paths::{classify_import_paths, pick_import_directories};
 use crate::library::{
-    add_library_root, add_playlist_entries, apply_library_reconciliation, apply_m3u_import,
-    cancel_library_reconciliation, cancel_library_refresh, cancel_library_scan, create_playlist,
-    create_smart_playlist, delete_playlist, delete_smart_playlist, discard_m3u_import,
-    duplicate_playlist, get_library_reconciliation, get_library_refresh, get_library_scan,
-    get_smart_playlist, list_library_refreshes, list_library_roots, list_m3u_import_issues,
-    list_playlist_entries, list_playlists, move_playlist_entry, pick_m3u_export, pick_m3u_import,
-    prepare_library_scan, query_albums, query_artists, query_built_in_collection, query_facets,
-    query_smart_playlist, query_storage, query_tracks, remove_playlist_entries, rename_playlist,
-    resolve_playback_tracks, set_library_root_enabled, start_library_refresh, start_library_scan,
-    update_smart_playlist, LibraryState, M3uState,
+    add_library_root, add_playlist_entries, apply_m3u_import, cancel_library_refresh,
+    create_playlist, create_smart_playlist, delete_playlist, delete_smart_playlist,
+    discard_m3u_import, duplicate_playlist, get_library_refresh, get_smart_playlist,
+    list_library_refreshes, list_library_roots, list_m3u_import_issues, list_playlist_entries,
+    list_playlists, move_playlist_entry, pick_m3u_export, pick_m3u_import, query_albums,
+    query_artists, query_built_in_collection, query_facets, query_smart_playlist, query_storage,
+    query_tracks, remove_playlist_entries, rename_playlist, resolve_playback_tracks,
+    set_library_root_enabled, start_library_refresh, update_smart_playlist, LibraryState, M3uState,
 };
 use crate::metadata::Metadata;
 use crate::playback::{
@@ -245,13 +243,6 @@ fn main() {
             add_library_root,
             list_library_roots,
             set_library_root_enabled,
-            start_library_scan,
-            cancel_library_scan,
-            get_library_scan,
-            prepare_library_scan,
-            cancel_library_reconciliation,
-            get_library_reconciliation,
-            apply_library_reconciliation,
             start_library_refresh,
             cancel_library_refresh,
             get_library_refresh,

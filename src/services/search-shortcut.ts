@@ -1,9 +1,4 @@
-export interface SearchShortcutEvent {
-  altKey: boolean
-  ctrlKey: boolean
-  key: string
-  metaKey: boolean
-}
+export type SearchShortcutEvent = Pick<KeyboardEvent, 'altKey' | 'ctrlKey' | 'key' | 'metaKey' | 'target'>
 
 export function isEditableTarget(target: EventTarget | null): boolean {
   return (
@@ -13,6 +8,16 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
-export function shouldFocusLibrarySearch(event: SearchShortcutEvent, isTyping: boolean): boolean {
-  return event.key === '/' && !isTyping && !event.altKey && !event.ctrlKey && !event.metaKey
+export function keyboardTargetOwnsKey({ key, target }: Pick<KeyboardEvent, 'key' | 'target'>): boolean {
+  return (
+    isEditableTarget(target) ||
+    (key === 'Enter' &&
+      typeof Element !== 'undefined' &&
+      target instanceof Element &&
+      target.closest('button, a[href], summary, [role="button"], [role="link"]') !== null)
+  )
+}
+
+export function shouldFocusLibrarySearch(event: SearchShortcutEvent): boolean {
+  return event.key === '/' && !event.altKey && !event.ctrlKey && !event.metaKey && !isEditableTarget(event.target)
 }

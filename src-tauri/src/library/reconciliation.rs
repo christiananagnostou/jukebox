@@ -155,22 +155,6 @@ impl ReconciliationService {
         Ok(())
     }
 
-    pub async fn start(
-        &self,
-        scan_id: i64,
-        app: tauri::AppHandle,
-    ) -> Result<LibraryReconciliation, LibraryError> {
-        let task = self
-            .begin(scan_id, Arc::new(AtomicBool::new(false)))
-            .await?;
-        let reconciliation = task.reconciliation.clone();
-        let service = self.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = service.complete(task, Some(app)).await;
-        });
-        Ok(reconciliation)
-    }
-
     pub(crate) async fn begin(
         &self,
         scan_id: i64,
@@ -451,7 +435,7 @@ impl ReconciliationService {
                 return Err(LibraryError::identity_collision());
             }
 
-            sqlx::query(
+            let upserted = sqlx::query(
                 "INSERT INTO songs (
                    id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
                    trackTotal, trackNumber, codec, duration, sampleRate, side, startTime,
@@ -515,26 +499,7 @@ impl ReconciliationService {
 
             after_upsert()?;
 
-            sqlx::query(
-                "UPDATE songs
-                 SET last_seen_scan_id = ?
-                 WHERE root_id = ? AND availability = 'available'
-                   AND last_seen_scan_id IS NOT ?
-                   AND EXISTS (
-                     SELECT 1 FROM library_scan_files AS observed
-                     WHERE observed.scan_id = ?
-                       AND observed.normalized_path = songs.normalized_path
-                   )",
-            )
-            .bind(scan_id)
-            .bind(root_id)
-            .bind(scan_id)
-            .bind(scan_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| LibraryError::database())?;
-
-            sqlx::query(
+            let recovered = sqlx::query(
                 "UPDATE songs
                  SET availability = 'available', last_seen_scan_id = ?
                  WHERE root_id = ? AND availability = 'unavailable'
@@ -565,7 +530,7 @@ impl ReconciliationService {
             .fetch_one(&mut *transaction)
             .await
             .map_err(|_| LibraryError::database())?;
-            sqlx::query(
+            let missing = sqlx::query(
                 "UPDATE songs SET availability = 'unavailable'
                  WHERE root_id = ? AND availability = 'available'
                    AND NOT EXISTS (
@@ -580,7 +545,12 @@ impl ReconciliationService {
             .await
             .map_err(|_| LibraryError::database())?;
 
-            super::storage::rebuild_storage_index(&mut transaction, root_id).await?;
+            if upserted.rows_affected() != 0
+                || recovered.rows_affected() != 0
+                || missing.rows_affected() != 0
+            {
+                super::storage::rebuild_storage_index(&mut transaction, root_id).await?;
+            }
 
             let renamed: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM library_scan_metadata
@@ -656,12 +626,7 @@ impl ReconciliationService {
             .begin()
             .await
             .map_err(|_| LibraryError::database())?;
-        sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
-            .bind(scan_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| LibraryError::database())?;
-        sqlx::query(
+        let settled = sqlx::query(
             "UPDATE library_reconciliations
              SET status = 'failed', completed_at = CURRENT_TIMESTAMP, failed = 1,
                  error_summary = 'Jukebox could not apply this library snapshot.'
@@ -671,6 +636,13 @@ impl ReconciliationService {
         .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
+        if settled.rows_affected() == 1 {
+            sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
+                .bind(scan_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| LibraryError::database())?;
+        }
         transaction
             .commit()
             .await
@@ -1048,12 +1020,7 @@ impl ReconciliationService {
             .begin()
             .await
             .map_err(|_| LibraryError::database())?;
-        sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
-            .bind(scan_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| LibraryError::database())?;
-        sqlx::query(
+        let settled = sqlx::query(
             "UPDATE library_reconciliations
              SET status = ?, completed_at = CURRENT_TIMESTAMP,
                  failed = CASE WHEN ? = 'failed' THEN 1 ELSE failed END,
@@ -1067,6 +1034,13 @@ impl ReconciliationService {
         .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
+        if settled.rows_affected() == 1 {
+            sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
+                .bind(scan_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| LibraryError::database())?;
+        }
         transaction
             .commit()
             .await
@@ -1705,6 +1679,54 @@ mod tests {
                 .expect("count late metadata staging"),
                 0
             );
+        });
+    }
+
+    #[test]
+    fn preparation_cleanup_obeys_the_apply_claim() {
+        tauri::async_runtime::block_on(async {
+            let (pool, service, directory, root_id) = fixture().await;
+            let root = directory.path().canonicalize().expect("canonical root");
+            for status in ["cancelled", "failed"] {
+                for apply_claimed in [false, true] {
+                    let name = format!("{status}-{apply_claimed}.wav");
+                    write_wav(&root.join(&name), 1);
+                    let scan_id =
+                        completed_scan(&pool, root_id, &[observation(&root, &name)]).await;
+                    prepare_snapshot(&service, scan_id, root_id, &root, 1).await;
+                    if apply_claimed {
+                        service.mark_applying(scan_id).await.unwrap();
+                    }
+
+                    service.finish_unsuccessful(scan_id, status).await.unwrap();
+                    let staged = sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM library_scan_metadata WHERE scan_id = ?",
+                    )
+                    .bind(scan_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(staged, i64::from(apply_claimed));
+                    if apply_claimed {
+                        service
+                            .apply_ready_with_hook(scan_id, || Ok(()))
+                            .await
+                            .unwrap();
+                        let stored = sqlx::query_scalar::<_, i64>(
+                            "SELECT COUNT(*) FROM songs WHERE normalized_path = ? AND availability = 'available'",
+                        )
+                        .bind(&name)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                        assert_eq!(stored, 1);
+                        assert_eq!(service.get(scan_id).await.unwrap().status, "completed");
+                    } else {
+                        assert!(service.mark_applying(scan_id).await.is_err());
+                        assert_eq!(service.get(scan_id).await.unwrap().status, status);
+                    }
+                }
+            }
         });
     }
 

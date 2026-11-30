@@ -13,6 +13,7 @@ import {
   catalogQuery,
   LIBRARY_PAGE_SIZE,
   LibraryPager,
+  librarySongAt,
   loadTrackSelection,
   MAX_RETAINED_AGGREGATE_PAGES,
   MAX_RETAINED_LIBRARY_PAGES,
@@ -61,7 +62,7 @@ const state = (): LibraryCatalogState => ({
 
 function fixtureFetcher(count: number, requests: string[] = []): TrackPageFetcher {
   return async (query) => {
-    const start = query.cursor ? Number(query.cursor) : 0
+    const start = query.cursor ? Number(query.cursor) : (query.offset ?? 0)
     requests.push(`${query.q}:${query.sort}:${query.direction}:${start}`)
     const end = Math.min(count, start + query.limit)
     const items = Array.from({ length: end - start }, (_, offset) => song(start + offset))
@@ -116,6 +117,16 @@ describe('native library commands', () => {
 
     expect(invokeMock).toHaveBeenCalledWith('resolve_playback_tracks', { trackIds: ['2', '1'] })
     expect(resolved.map((track) => track.id)).toEqual(['2', '1'])
+  })
+
+  it('resolves every requested ID when a restored session exceeds one native batch', async () => {
+    const tracks = Array.from({ length: 10_013 }, (_, index) => song(index))
+    const ids = tracks.map((track) => track.id)
+    invokeMock.mockResolvedValueOnce(tracks.slice(0, 10_000)).mockResolvedValueOnce(tracks.slice(10_000))
+    expect((await resolvePlaybackTracks(ids)).map((track) => track.id)).toEqual(ids)
+    expect(invokeMock).toHaveBeenCalledTimes(2)
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'resolve_playback_tracks', { trackIds: ids.slice(0, 10_000) })
+    expect(invokeMock).toHaveBeenNthCalledWith(2, 'resolve_playback_tracks', { trackIds: ids.slice(10_000) })
   })
 
   it('uses bounded aggregate query payloads for artist and album pages', async () => {
@@ -199,23 +210,46 @@ describe('LibraryPager', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('ignores stale results after a query change', async () => {
+  it('fetches only visible unloaded pages for arbitrary jumps and revisits', async () => {
+    const total = 100_000
+    const requests: string[] = []
     const catalog = state()
-    let release: (() => void) | undefined
+    const pager = new LibraryPager(catalog, fixtureFetcher(total, requests))
+    await pager.reset('', 'default')
+
+    const indexes = [total - 1, 98_991, 0, 550, 72_245, 99_996, 70, total - 100]
+    for (const index of indexes) {
+      const retained = Boolean(librarySongAt(catalog, index))
+      const before = requests.length
+      await pager.ensureRange(index, index)
+      expect(requests.length - before).toBe(retained ? 0 : 1)
+      expect(librarySongAt(catalog, index)?.id).toBe(String(index))
+      expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(MAX_RETAINED_LIBRARY_PAGES)
+    }
+    expect(requests[1]).toBe(':default:asc:99900')
+  })
+
+  it.each(['success', 'failure'])('starts a new query before a stale %s settles', async (outcome) => {
+    const catalog = state()
+    let release!: () => void
     const fetchPage: TrackPageFetcher = async (query) => {
-      if (query.q === 'old') await new Promise<void>((resolve) => (release = resolve))
+      if (query.q === 'old') {
+        await new Promise<void>((resolve) => (release = resolve))
+        if (outcome === 'failure') throw new Error('Superseded failure')
+      }
       return { items: [song(query.q === 'old' ? 1 : 2)], revision: 1, total: 1 }
     }
     const pager = new LibraryPager(catalog, fetchPage)
 
     const oldRequest = pager.reset('old', 'default')
     await Promise.resolve()
-    const newRequest = pager.reset('new', 'default')
-    if (!release) throw new Error('old request did not start')
+    await pager.reset('new', 'default')
+    expect(librarySongAt(catalog, 0)?.id).toBe('2')
     release()
-    await Promise.all([oldRequest, newRequest])
+    await oldRequest
 
-    expect(catalog.pages['0']?.[0].id).toBe('2')
+    expect(librarySongAt(catalog, 0)?.id).toBe('2')
+    expect(catalog.error).toBe('')
   })
 
   it('keeps retained song pages below the documented cap', async () => {
