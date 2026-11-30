@@ -5,13 +5,14 @@ function albumGridGeometry(grid: Locator) {
   return grid.evaluate((element) => {
     const scroller = element.querySelector('.scroll') as HTMLElement
     const row = scroller.querySelector('.album-grid-row') as HTMLElement
-    const firstCard = row.firstElementChild!
-    const secondRow = row.nextElementSibling!
+    const firstCard = row.firstElementChild!.getBoundingClientRect()
+    const secondCard = row.nextElementSibling!.firstElementChild!.getBoundingClientRect()
     return {
       rightGap: element.closest('.app-main')!.getBoundingClientRect().right - scroller.getBoundingClientRect().right,
       columns: getComputedStyle(row).gridTemplateColumns.split(' ').length,
-      inset: firstCard.getBoundingClientRect().left - scroller.getBoundingClientRect().left,
-      rowGap: secondRow.firstElementChild!.getBoundingClientRect().top - firstCard.getBoundingClientRect().bottom,
+      inset: firstCard.left - scroller.getBoundingClientRect().left,
+      rowSpacing: secondCard.top - firstCard.top,
+      rowGap: secondCard.top - firstCard.bottom,
     }
   })
 }
@@ -22,17 +23,19 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
   await page.goto('/albums/')
   await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
   const grid = page.locator('.album-grid')
-  const local = await albumGridGeometry(grid)
+  const { rowGap: localRowGap, ...local } = await albumGridGeometry(grid)
   expect(local.rightGap).toBeLessThanOrEqual(1)
   expect(local.columns).toBeGreaterThan(1)
-  expect(local.rowGap).toBeGreaterThanOrEqual(-1)
+  expect(localRowGap).toBeGreaterThanOrEqual(-1)
 
   await page.getByRole('link', { name: 'Jellyfin', exact: true }).click()
   const firstCover = page.getByRole('link', { name: 'Open album Album 1', exact: true })
   const firstImage = firstCover.locator('img')
   await expect.poll(() => firstImage.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
   await expect(page.getByRole('link', { name: 'Open album Album 2', exact: true }).locator('img')).toBeHidden()
-  expect(await albumGridGeometry(grid)).toEqual(local)
+  const { rowGap: jellyfinRowGap, ...jellyfin } = await albumGridGeometry(grid)
+  expect(jellyfin).toEqual(local)
+  expect(jellyfinRowGap).toBeGreaterThanOrEqual(-1)
 
   const scroll = grid.locator('.scroll')
   await scroll.evaluate((element) => { element.scrollTop = 2500 })
