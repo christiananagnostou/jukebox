@@ -1,7 +1,7 @@
-import { $, noSerialize, useSignal, useVisibleTask$, type NoSerialize } from '@builder.io/qwik'
+import { $, noSerialize, useSignal, useVisibleTask$, type NoSerialize, type QRL } from '@builder.io/qwik'
 import { invoke } from '@tauri-apps/api/core'
 
-import type { PlaybackSource, Song, Store } from '~/App'
+import type { PlaybackPreparation, PlaybackRequest, PlaybackSource, Song, Store } from '~/App'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
 import { resolvePlaybackTracks } from '~/services/library-client'
 import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
@@ -43,10 +43,14 @@ type QueueIdFactory = () => string
 type SourceResolver = (song: Song) => Promise<string>
 type TrackResolver = (trackIds: string[]) => Promise<Song[]>
 
+interface PreparedPlayback extends PlaybackRequest {
+  signal: AbortSignal
+  url: string
+}
+
 interface ScheduledTransition {
   command: PlaybackCommand
-  context?: Song[]
-  source?: PlaybackSource
+  selection?: PreparedPlayback
   reject(error: unknown): void
   resolve(): void
 }
@@ -58,10 +62,12 @@ export interface PlaybackController {
   handleEnded(): Promise<void>
   handleMediaError(): Promise<void>
   initialize(): Promise<void>
+  isCommittedMedia(): boolean
   moveQueuedSong(entryId: string, beforeEntryId?: string | null): Promise<void>
   nextSong(): Promise<void>
   observePosition(): Promise<void>
   pauseSong(): Promise<void>
+  playSelection(prepare: PlaybackPreparation): Promise<void>
   playSong(song: Song, index: number, source?: PlaybackSource): Promise<void>
   playTracks(songs: Song[], index: number, source?: PlaybackSource): Promise<void>
   prevSong(): Promise<void>
@@ -112,9 +118,41 @@ export function createPlaybackController(
   let undoEntryIds = new Set<string>()
   let transitionTask: Promise<void> | undefined
   let scheduledTransition: ScheduledTransition | undefined
+  let intent: AbortController | undefined
+  let loadedMedia: { url: string; id: string } | undefined
 
-  const loadSong = async (song: Song) => {
-    transport.load(await resolveSource(song), song.id)
+  const loadMedia = (media: NonNullable<typeof loadedMedia>) => {
+    transport.load(media.url, media.id)
+    loadedMedia = media
+  }
+
+  const clearMedia = () => {
+    transport.clear()
+    loadedMedia = undefined
+  }
+
+  const isCommittedMedia = () =>
+    !transitionTask && Boolean(transport.loadedSongId && transport.loadedSongId === store.playback.current?.id)
+
+  const playMedia = async (signal?: AbortSignal): Promise<boolean> => {
+    if (signal?.aborted) return false
+    if (!signal) {
+      await transport.play()
+      return true
+    }
+    let interrupt = () => {}
+    const superseded = new Promise<boolean>((resolve) => {
+      interrupt = () => {
+        transport.pause()
+        resolve(false)
+      }
+      signal.addEventListener('abort', interrupt, { once: true })
+    })
+    try {
+      return await Promise.race([transport.play().then(() => !signal.aborted), superseded])
+    } finally {
+      signal.removeEventListener('abort', interrupt)
+    }
   }
 
   const songForSelection = (
@@ -178,77 +216,88 @@ export function createPlaybackController(
     }
   }
 
-  const rejectPreparedTransition = async (snapshot: PlaybackSnapshot, code: 'decoder' | 'unavailable') => {
-    if (!snapshot.transitionPending) return snapshot
-    const rejected = await bridge.dispatch({ type: 'rejectTransition', code, recoverable: true })
-    mirrorSnapshot(rejected)
-    const restored = songForSelection(rejected.current)
-    if (restored) await loadSong(restored)
-    return rejected
-  }
+  const playPreparedTransition = async (snapshot: PlaybackSnapshot, selection?: PreparedPlayback): Promise<void> => {
+    const projection = { context: selection?.songs, replaceContext: Boolean(selection), source: selection?.source }
+    const signal = selection?.signal
+    const previousMedia = loadedMedia
+    const previousPosition = transport.currentTime
+    let mediaChanged = false
 
-  const playPreparedTransition = async (
-    snapshot: PlaybackSnapshot,
-    projection: { context?: Song[]; replaceContext?: boolean; source?: PlaybackSource } = {}
-  ): Promise<void> => {
-    if (!snapshot.current) {
-      mirrorSnapshot(snapshot, projection)
+    const rollback = async (code?: 'decoder' | 'unavailable') => {
+      if (!snapshot.transitionPending) {
+        transport.pause()
+        mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: code ?? 'decoder', recoverable: true }))
+        return
+      }
+      const restored = await bridge.dispatch(
+        code ? { type: 'rejectTransition', code, recoverable: true } : { type: 'cancelTransition' }
+      )
+      if (mediaChanged) {
+        if (previousMedia) {
+          if (loadedMedia !== previousMedia) loadMedia(previousMedia)
+          transport.currentTime = code ? restored.positionMs / 1000 : previousPosition
+          if (restored.status === 'playing') void transport.play().catch(() => undefined)
+        } else clearMedia()
+      }
+      if (restored.status !== 'playing') transport.pause()
+      mirrorSnapshot(restored)
+    }
+
+    if (signal?.aborted) {
+      await rollback()
       return
     }
-
     const song = songForSelection(snapshot.current, projection.context)
     if (!song) {
-      await rejectPreparedTransition(snapshot, 'unavailable')
+      await rollback('unavailable')
       throw new Error(PLAYBACK_ERROR_MESSAGE)
     }
-    if (transport.loadedSongId !== song.id) {
-      try {
-        await loadSong(song)
-      } catch (error) {
-        recordPlaybackClientEvent('source_authorization_failed')
-        try {
-          await rejectPreparedTransition(snapshot, 'unavailable')
-        } catch {
-          recordPlaybackFailure(store)
-        }
-        recordSourceFailure(store, error)
-        throw new Error(PLAYBACK_ERROR_MESSAGE)
-      }
+
+    let source: string | undefined
+    try {
+      if (transport.loadedSongId !== song.id) source = selection?.url ?? (await resolveSource(song))
+    } catch (error) {
+      recordPlaybackClientEvent('source_authorization_failed')
+      await rollback('unavailable')
+      recordSourceFailure(store, error)
+      throw new Error(PLAYBACK_ERROR_MESSAGE)
     }
 
     try {
-      await transport.play()
-      const committed = snapshot.transitionPending
-        ? await bridge.dispatch({ type: 'commitTransition' })
-        : await bridge.dispatch({ type: 'play' })
-      mirrorSnapshot(committed, projection)
-    } catch {
-      recordPlaybackClientEvent('media_play_failed')
-      try {
-        await rejectPreparedTransition(snapshot, 'decoder')
-      } catch {
-        recordPlaybackFailure(store)
+      mediaChanged = true
+      if (source !== undefined) loadMedia({ url: source, id: song.id })
+      transport.currentTime = snapshot.positionMs / 1000
+      if ((await playMedia(signal)) && !signal?.aborted) {
+        const committed = await bridge.dispatch(
+          snapshot.transitionPending ? { type: 'commitTransition' } : { type: 'play' }
+        )
+        mirrorSnapshot(committed, projection)
+        return
       }
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+    } catch (error) {
+      if (!signal?.aborted) {
+        recordPlaybackClientEvent('media_play_failed')
+        await rollback('decoder').catch(() => recordPlaybackFailure(store))
+        throw new Error(PLAYBACK_ERROR_MESSAGE, { cause: error })
+      }
     }
+    await rollback()
   }
 
-  const executeTransition = async (
-    command: PlaybackCommand,
-    context?: Song[],
-    source?: PlaybackSource
-  ): Promise<void> => {
-    const projection = { context, replaceContext: context !== undefined, source }
+  const executeTransition = async ({ command, selection }: ScheduledTransition): Promise<void> => {
+    if (selection?.signal.aborted) return
+    if (command.type === 'play') {
+      await resumeCurrent()
+      return
+    }
     const snapshot = await bridge.dispatch(command)
-    if (snapshot.transitionPending) await playPreparedTransition(snapshot, projection)
-    else if (
-      snapshot.current &&
-      (command.type === 'next' || command.type === 'ended' || command.type === 'replaceContext')
+    if (
+      snapshot.transitionPending ||
+      (snapshot.current && (command.type === 'next' || command.type === 'ended' || command.type === 'replaceContext'))
     ) {
-      transport.currentTime = snapshot.positionMs / 1000
-      await playPreparedTransition(snapshot, projection)
+      await playPreparedTransition(snapshot, selection)
     } else {
-      mirrorSnapshot(snapshot, projection)
+      mirrorSnapshot(snapshot)
       if (!snapshot.current) transport.pause()
       else if (command.type === 'previous') transport.currentTime = snapshot.positionMs / 1000
     }
@@ -257,41 +306,34 @@ export function createPlaybackController(
   const drainTransitions = async (initial: ScheduledTransition): Promise<void> => {
     let request: ScheduledTransition | undefined = initial
     while (request) {
+      const current = request
       try {
-        await executeTransition(request.command, request.context, request.source)
-        request.resolve()
+        await executeTransition(current)
+        current.resolve()
       } catch (error) {
-        request.reject(error)
+        current.reject(error)
       }
       request = scheduledTransition
       scheduledTransition = undefined
     }
+    transitionTask = undefined
   }
 
-  const runTransition = (command: PlaybackCommand, context?: Song[], source?: PlaybackSource): Promise<void> => {
-    if (transitionTask && command.type !== 'replaceContext') return transitionTask
+  const runTransition = (command: PlaybackCommand, selection?: PreparedPlayback): Promise<void> => {
+    if (transitionTask && !selection) return transitionTask
     return new Promise((resolve, reject) => {
-      const request: ScheduledTransition = { command, context, source, reject, resolve }
+      const request: ScheduledTransition = { command, selection, reject, resolve }
       if (transitionTask) {
         scheduledTransition?.resolve()
         scheduledTransition = request
-        return
+      } else {
+        transitionTask = drainTransitions(request)
       }
-
-      const operation = drainTransitions(request)
-      transitionTask = operation
-      void operation.finally(() => {
-        if (transitionTask === operation) transitionTask = undefined
-      })
     })
   }
 
   const waitForTransition = async (): Promise<void> => {
-    try {
-      await transitionTask
-    } catch {
-      // The transition already reported a generic playback failure.
-    }
+    while (transitionTask) await transitionTask
   }
 
   const dispatchQueueEdit = async (command: PlaybackCommand): Promise<void> => {
@@ -344,32 +386,56 @@ export function createPlaybackController(
     mirrorSnapshot(snapshot, { context, replaceContext: true })
   }
 
-  const playTracks = async (songs: Song[], index: number, source?: PlaybackSource) => {
-    if (!songs[index]) return
-    const context = [...songs]
-    await runTransition(
-      {
-        type: 'replaceContext',
-        autoplay: true,
-        startIndex: index,
-        trackIds: context.map((track) => track.id),
-      },
-      context,
-      source
-    )
+  const playSelection = async (prepare: PlaybackPreparation) => {
+    intent?.abort()
+    const request = new AbortController()
+    intent = request
+    const { signal } = request
+    try {
+      const selection = await prepare(signal)
+      const song = selection?.songs[selection.index]
+      if (!selection || !song || signal.aborted) return
+      let url: string
+      try {
+        url = loadedMedia?.id === song.id ? loadedMedia.url : await resolveSource(song)
+      } catch (error) {
+        if (signal.aborted) return
+        recordPlaybackClientEvent('source_authorization_failed')
+        store.playback.error =
+          error instanceof PlaybackSourceAccessError ? PLAYBACK_ACCESS_ERROR_MESSAGE : PLAYBACK_ERROR_MESSAGE
+        throw new Error(PLAYBACK_ERROR_MESSAGE, { cause: error })
+      }
+      if (signal.aborted) return
+      const songs = [...selection.songs]
+      await runTransition(
+        {
+          type: 'replaceContext',
+          autoplay: true,
+          startIndex: selection.index,
+          trackIds: songs.map((track) => track.id),
+        },
+        { ...selection, songs, signal, url }
+      )
+    } catch (error) {
+      if (!signal.aborted) throw error
+    } finally {
+      if (intent === request) intent = undefined
+    }
   }
+
+  const playTracks = (songs: Song[], index: number, source?: PlaybackSource) =>
+    playSelection(() => ({ index, songs, source }))
 
   const playSong = async (song: Song, index: number, source?: PlaybackSource) => {
     const validContext = store.playback.context[index]?.id === song.id
     await playTracks(validContext ? store.playback.context : [song], validContext ? index : 0, source)
   }
 
-  const resumeSong = async () => {
-    await waitForTransition()
+  const resumeCurrent = async () => {
     const current = store.playback.current
     if (current && transport.loadedSongId !== current.id) {
       try {
-        await loadSong(current)
+        loadMedia({ url: await resolveSource(current), id: current.id })
         transport.currentTime = store.playback.currentTime
       } catch (error) {
         recordPlaybackClientEvent('source_authorization_failed')
@@ -401,8 +467,9 @@ export function createPlaybackController(
       await dispatchQueueEdit({ type: 'clearUpcoming' })
     },
     clearPlayback: async () => {
+      intent?.abort()
       await waitForTransition()
-      transport.clear()
+      clearMedia()
       await bridge.dispatch({ type: 'replaceContext', autoplay: false, startIndex: 0, trackIds: [] })
       await bridge.dispatch({ type: 'clearUpcoming' })
       const snapshot = await bridge.dispatch({ type: 'discardQueueUndo' })
@@ -433,6 +500,7 @@ export function createPlaybackController(
       }
     },
     initialize,
+    isCommittedMedia,
     moveQueuedSong: async (entryId, beforeEntryId) => {
       await waitForTransition()
       await dispatchQueueEdit({ type: 'moveQueueEntry', entryId, beforeEntryId })
@@ -458,6 +526,7 @@ export function createPlaybackController(
       transport.pause()
       mirrorSnapshot(await bridge.dispatch({ type: 'pause' }))
     },
+    playSelection,
     playSong,
     playTracks,
     prevSong: () => {
@@ -467,7 +536,7 @@ export function createPlaybackController(
         ? playSong(last, lastIndex, store.playback.source)
         : runTransition({ type: 'previous' })
     },
-    resumeSong,
+    resumeSong: () => runTransition({ type: 'play' }),
     removeQueuedSong: async (entryId) => {
       await waitForTransition()
       await dispatchQueueEdit({ type: 'removeQueueEntry', entryId })
@@ -478,7 +547,7 @@ export function createPlaybackController(
       store.playback.currentTime = positionSeconds
       const trackId = transport.loadedSongId
       if (trackId && Number.isFinite(transport.duration) && transport.duration > 0) {
-        await bridge.observePosition(trackId, milliseconds(positionSeconds), milliseconds(transport.duration))
+        await bridge.observePosition(trackId, milliseconds(positionSeconds), milliseconds(transport.duration), true)
       }
     },
     setMuted: async (muted) => {
@@ -539,10 +608,12 @@ export function bindPlaybackEvents(
   }
   const unsubscribe = [
     transport.subscribe('durationchange', () => {
+      if (!controller.isCommittedMedia()) return
       store.playback.duration = Number.isFinite(transport.duration) ? transport.duration : 0
       observePosition(true)
     }),
     transport.subscribe('timeupdate', () => {
+      if (!controller.isCommittedMedia()) return
       store.playback.currentTime = transport.currentTime
       if (Number.isFinite(transport.duration) && transport.duration > 0) {
         store.playback.duration = transport.duration
@@ -550,16 +621,16 @@ export function bindPlaybackEvents(
       observePosition()
     }),
     transport.subscribe('play', () => {
-      store.playback.isPaused = false
+      if (controller.isCommittedMedia()) store.playback.isPaused = false
     }),
     transport.subscribe('pause', () => {
-      store.playback.isPaused = true
+      if (controller.isCommittedMedia()) store.playback.isPaused = true
     }),
     transport.subscribe('ended', () => {
-      void controller.handleEnded().catch(() => undefined)
+      if (controller.isCommittedMedia()) void controller.handleEnded().catch(() => undefined)
     }),
     transport.subscribe('error', () => {
-      void controller.handleMediaError()
+      if (controller.isCommittedMedia()) void controller.handleMediaError()
     }),
   ]
 
@@ -579,14 +650,17 @@ export function useAudioPlayer(store: Store) {
     }
     return controller.value.playSong(song, index, source)
   })
-  const playTracks = $(async (songs: Song[], index: number, source?: PlaybackSource) => {
+  const playSelection = $(async (prepare: QRL<PlaybackPreparation>) => {
     if (!controller.value) {
       recordPlaybackClientEvent('controller_unavailable')
       recordPlaybackFailure(store)
       throw new Error(PLAYBACK_ERROR_MESSAGE)
     }
-    return controller.value.playTracks(songs, index, source)
+    return controller.value.playSelection(prepare)
   })
+  const playTracks = $((songs: Song[], index: number, source?: PlaybackSource) =>
+    playSelection($(() => ({ index, songs, source })))
+  )
   const pauseSong = $(async () => controller.value?.pauseSong())
   const resumeSong = $(async () => controller.value?.resumeSong())
   const nextSong = $(async () => controller.value?.nextSong())
@@ -674,6 +748,7 @@ export function useAudioPlayer(store: Store) {
     moveQueuedSong,
     nextSong,
     pauseSong,
+    playSelection,
     playSong,
     playTracks,
     prevSong,

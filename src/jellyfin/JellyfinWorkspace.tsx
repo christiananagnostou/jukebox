@@ -257,31 +257,36 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     const request = ++playbackGeneration.value
     state.pendingAlbum = ''
     state.playbackError = ''
+    const { collection, album, library } = state
     try {
-      const collection = state.collection
-      if (state.album && collection) {
-        const songs = await loadJellyfinAlbum(
-          state.library,
-          state.album,
-          collection.artwork || '',
-          queryPlaybackPage,
-          () => playbackGeneration.value !== request
+      if (album && collection) {
+        await actions.playSelection(
+          $(async (signal: AbortSignal) => {
+            const cancelled = () => signal.aborted || playbackGeneration.value !== request
+            const songs = await loadJellyfinAlbum(
+              library,
+              album,
+              collection.artwork || '',
+              queryPlaybackPage,
+              cancelled
+            )
+            if (cancelled()) return
+            const selected = songs.findIndex((song) => song.id === item.id)
+            if (selected < 0) throw new Error('This song is no longer in the album. Refresh the album.')
+            return {
+              songs,
+              index: selected,
+              source: { kind: 'album', label: collection.name, jellyfinCollectionId: collection.id },
+            }
+          })
         )
-        if (request !== playbackGeneration.value) return
-        const selected = songs.findIndex((song) => song.id === item.id)
-        if (selected < 0) throw new Error('This song is no longer in the album. Refresh the album.')
-        await actions.playTracks(songs, selected, {
-          kind: 'album',
-          label: collection.name,
-          jellyfinCollectionId: collection.id,
-        })
-        return
+      } else {
+        await actions.playTracks(
+          (catalog.pages[String(Math.floor(index / AGGREGATE_PAGE_SIZE))] || []).map((song) => jellyfinSong(song)),
+          index % AGGREGATE_PAGE_SIZE,
+          collection ? { kind: 'artist', label: collection.name, jellyfinCollectionId: collection.id } : undefined
+        )
       }
-      await actions.playTracks(
-        (catalog.pages[String(Math.floor(index / AGGREGATE_PAGE_SIZE))] || []).map((song) => jellyfinSong(song)),
-        index % AGGREGATE_PAGE_SIZE,
-        collection ? { kind: 'artist', label: collection.name, jellyfinCollectionId: collection.id } : undefined
-      )
     } catch (error) {
       if (request === playbackGeneration.value) state.playbackError = jellyfinError(error)
     }
@@ -292,16 +297,21 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     state.pendingAlbum = item.id
     state.playbackError = ''
     try {
-      const songs = await loadJellyfinAlbum(
-        library,
-        jellyfinItemId(item.id),
-        item.artwork || '',
-        queryPlaybackPage,
-        () => playbackGeneration.value !== request
+      await actions.playSelection(
+        $(async (signal: AbortSignal) => {
+          const cancelled = () => signal.aborted || playbackGeneration.value !== request
+          const songs = await loadJellyfinAlbum(
+            library,
+            jellyfinItemId(item.id),
+            item.artwork || '',
+            queryPlaybackPage,
+            cancelled
+          )
+          if (cancelled()) return
+          if (!songs.length) throw new Error('This album has no playable songs.')
+          return { songs, index: 0, source: { kind: 'album', label: item.name, jellyfinCollectionId: item.id } }
+        })
       )
-      if (request !== playbackGeneration.value) return
-      if (!songs.length) throw new Error('This album has no playable songs.')
-      await actions.playTracks(songs, 0, { kind: 'album', label: item.name, jellyfinCollectionId: item.id })
     } catch (error) {
       if (request === playbackGeneration.value) state.playbackError = jellyfinError(error)
     } finally {

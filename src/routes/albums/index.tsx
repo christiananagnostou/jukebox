@@ -64,14 +64,17 @@ export default component$(() => {
   })
 
   const playAlbum = $(async (album: AlbumSummary) => {
+    const query = albumSummaryTrackQuery(album)
+    if (!query) return
+    store.bootstrap.libraryError = ''
     try {
-      const query = albumSummaryTrackQuery(album)
-      if (!query) return
-      const songs = await loadTrackSelection(query)
-      const firstSong = songs[0]
-      if (!firstSong) return
-      storeActions.playTracks(songs, 0, { kind: 'album', label: album.name })
-      store.bootstrap.libraryError = ''
+      await storeActions.playSelection(
+        $(async (signal: AbortSignal) => ({
+          songs: await loadTrackSelection(query, { signal }),
+          index: 0,
+          source: { kind: 'album', label: album.name },
+        }))
+      )
     } catch {
       store.bootstrap.libraryError = 'Jukebox could not prepare that album for playback.'
     }

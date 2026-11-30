@@ -156,6 +156,8 @@ pub struct PlaybackCommandRequest {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackPositionObservation {
+    #[serde(default)]
+    discontinuity: bool,
     duration_ms: u64,
     expected_revision: u64,
     position_ms: u64,
@@ -221,6 +223,7 @@ pub enum PlaybackCommand {
         recoverable: bool,
     },
     CommitTransition,
+    CancelTransition,
     RejectTransition {
         code: PlaybackErrorCode,
         recoverable: bool,
@@ -394,14 +397,21 @@ impl PlaybackState {
         let Some(history) = &self.history else {
             return;
         };
+        if after.transition_pending {
+            return;
+        }
         match command {
             PlaybackCommand::CommitTransition | PlaybackCommand::Play => {
+                if matches!(command, PlaybackCommand::CommitTransition) {
+                    history.finish(before.listening_sample());
+                }
                 if let Some(sample) = after.listening_sample() {
                     history.started(sample);
                 }
             }
-            PlaybackCommand::Pause => {
-                if let Some(sample) = after.listening_sample() {
+            PlaybackCommand::Pause | PlaybackCommand::Seek { .. } => {
+                if let Some(mut sample) = after.listening_sample() {
+                    sample.playing = false;
                     history.observe(sample, true);
                 }
             }
@@ -411,6 +421,7 @@ impl PlaybackState {
             | PlaybackCommand::ReportError { .. } => {
                 history.finish(before.listening_sample());
             }
+            PlaybackCommand::RejectTransition { .. } => history.finish(after.listening_sample()),
             PlaybackCommand::Previous | PlaybackCommand::MarkUnavailable { .. }
                 if before.current != after.current =>
             {
@@ -420,8 +431,14 @@ impl PlaybackState {
         }
     }
 
-    fn record_position_history(&self, snapshot: &PlaybackSnapshot, persist: bool) {
-        if let (Some(history), Some(sample)) = (&self.history, snapshot.listening_sample()) {
+    fn record_position_history(
+        &self,
+        snapshot: &PlaybackSnapshot,
+        persist: bool,
+        discontinuity: bool,
+    ) {
+        if let (Some(history), Some(mut sample)) = (&self.history, snapshot.listening_sample()) {
+            sample.playing &= !discontinuity;
             history.observe(sample, persist);
         }
     }
@@ -440,8 +457,9 @@ impl PlaybackState {
 
         match request.command {
             PlaybackCommand::CommitTransition => return machine.commit_transition(),
+            PlaybackCommand::CancelTransition => return machine.restore_transition(None),
             PlaybackCommand::RejectTransition { code, recoverable } => {
-                return machine.reject_transition(code, recoverable)
+                return machine.restore_transition(Some(PlaybackFailure { code, recoverable }))
             }
             _ if machine.rollback.is_some() => {
                 return Err(PlaybackCommandError::transition_pending(
@@ -460,8 +478,8 @@ impl PlaybackState {
 
         let previous = machine.snapshot.clone();
         let previous_queue_undo = machine.queue_undo.clone();
-        let previous_current = previous.current.clone();
         let requires_confirmation = request.command.requires_transition_confirmation();
+        let replaces_context = matches!(request.command, PlaybackCommand::ReplaceContext { .. });
         let is_queue_edit = request.command.is_queue_edit();
         let can_invalidate_queue_undo = request.command.can_invalidate_queue_undo();
         let mut next = previous.clone();
@@ -478,7 +496,10 @@ impl PlaybackState {
             }
             next.can_undo_queue_edit = machine.queue_undo.is_some();
             next.revision = next.revision.saturating_add(1);
-            if requires_confirmation && next.current.is_some() && next.current != previous_current {
+            if requires_confirmation
+                && next.current.is_some()
+                && (replaces_context || next.current != previous.current)
+            {
                 next.transition_pending = true;
                 machine.rollback = Some(PlaybackRollback {
                     queue_undo: previous_queue_undo,
@@ -495,7 +516,20 @@ impl PlaybackState {
         request: PlaybackCommandRequest,
     ) -> Result<PlaybackSnapshot, PlaybackCommandError> {
         let command = request.command.clone();
-        let previous = self.snapshot()?;
+        let previous = {
+            let machine = self
+                .machine
+                .lock()
+                .map_err(|_| PlaybackCommandError::unavailable())?;
+            if matches!(command, PlaybackCommand::CommitTransition) {
+                machine.rollback.as_ref().map_or_else(
+                    || machine.snapshot.clone(),
+                    |rollback| rollback.snapshot.clone(),
+                )
+            } else {
+                machine.snapshot.clone()
+            }
+        };
         let snapshot = self.dispatch(request)?;
         self.record_command_history(&command, &previous, &snapshot);
         Ok(snapshot)
@@ -577,18 +611,19 @@ impl PlaybackMachine {
         Ok(self.snapshot.clone())
     }
 
-    fn reject_transition(
+    fn restore_transition(
         &mut self,
-        code: PlaybackErrorCode,
-        recoverable: bool,
+        failure: Option<PlaybackFailure>,
     ) -> Result<PlaybackSnapshot, PlaybackCommandError> {
         let Some(rollback) = self.rollback.take() else {
             return Err(PlaybackCommandError::no_transition(self.snapshot.revision));
         };
         let mut snapshot = rollback.snapshot;
         snapshot.revision = self.snapshot.revision.saturating_add(1);
-        snapshot.error = Some(PlaybackFailure { code, recoverable });
-        snapshot.status = PlaybackStatus::Paused;
+        if let Some(failure) = failure {
+            snapshot.error = Some(failure);
+            snapshot.status = PlaybackStatus::Paused;
+        }
         snapshot.transition_pending = false;
         self.queue_undo = rollback.queue_undo;
         snapshot.can_undo_queue_edit = self.queue_undo.is_some();
@@ -644,10 +679,12 @@ pub async fn observe_playback_position(
         .map_err(|_| PlaybackCommandError::unavailable())?;
     state.ensure_restored().await;
     let expected_revision = observation.expected_revision;
+    let discontinuity = observation.discontinuity;
     let position = state.observe_position(observation)?;
-    let checkpoint_due = position.revision > expected_revision && state.checkpoint_due();
+    let checkpoint_due =
+        position.revision > expected_revision && (discontinuity || state.checkpoint_due());
     let snapshot = state.snapshot()?;
-    state.record_position_history(&snapshot, checkpoint_due);
+    state.record_position_history(&snapshot, checkpoint_due, discontinuity);
     if checkpoint_due {
         state.persist(snapshot).await;
     }
@@ -736,13 +773,19 @@ impl PlaybackSnapshot {
                 .ok_or("The playback revision is too large to restore.")?,
         )
         .map_err(|_| "The playback revision is too large to restore.")?;
-        let pruned = self.retain_available(available);
+        let pruned = self.prune_tracks(|id| available.contains(id), false);
         self.status = if self.current.is_some() {
             PlaybackStatus::Paused
         } else {
             PlaybackStatus::Stopped
         };
         self.persistence_warning = pruned;
+        if pruned {
+            self.error = Some(PlaybackFailure {
+                code: PlaybackErrorCode::Unavailable,
+                recoverable: true,
+            });
+        }
         self.validate_persisted()?;
         Ok(self)
     }
@@ -764,115 +807,70 @@ impl PlaybackSnapshot {
         self.persistence_warning
     }
 
-    fn retain_available(&mut self, available: &HashSet<String>) -> bool {
-        let original_context = self.context.clone();
-        let original_current = self.current.clone();
-        let original_queue_len = self.queue.len();
-        let original_history_len = self.history.len();
-        let mut index_map = vec![None; original_context.track_ids.len()];
-        let mut track_ids = Vec::with_capacity(original_context.track_ids.len());
-        for (old_index, track_id) in original_context.track_ids.iter().enumerate() {
-            if available.contains(track_id) {
-                index_map[old_index] = Some(track_ids.len());
-                track_ids.push(track_id.clone());
-            }
-        }
-        let order = original_context
-            .order
-            .iter()
-            .filter_map(|old_index| index_map.get(*old_index).copied().flatten())
-            .collect::<Vec<_>>();
-        let cursor_for_old_index = |old_index: usize| {
-            index_map
-                .get(old_index)
-                .copied()
-                .flatten()
-                .and_then(|new_index| order.iter().position(|candidate| *candidate == new_index))
-        };
-        let nearest_cursor = |old_cursor: Option<usize>| {
-            old_cursor
-                .and_then(|cursor| {
-                    original_context
-                        .order
-                        .iter()
-                        .skip(cursor)
-                        .find_map(|old_index| cursor_for_old_index(*old_index))
-                })
-                .or_else(|| (!order.is_empty()).then_some(0))
-        };
+    fn prune_tracks(&mut self, keep: impl Fn(&str) -> bool, allow_repeat: bool) -> bool {
+        let previous_lengths = (self.queue.len(), self.history.len());
+        self.queue.retain(|entry| keep(&entry.track_id));
+        self.history.retain(|entry| keep(&entry.track_id));
 
-        self.context.track_ids = track_ids;
-        self.context.order = order.clone();
-        self.queue
-            .retain(|entry| available.contains(&entry.track_id));
-        self.history
-            .retain(|selection| available.contains(&selection.track_id));
-        for selection in &mut self.history {
-            selection.context_index = selection
-                .context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-            selection.resume_context_index = selection
-                .resume_context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-        }
-
-        let current_was_missing = original_current
-            .as_ref()
-            .is_some_and(|selection| !available.contains(&selection.track_id));
-        if let Some(mut current) = self
-            .current
-            .take()
-            .filter(|selection| available.contains(&selection.track_id))
-        {
-            current.context_index = current
-                .context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-            current.resume_context_index = current
-                .resume_context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-            self.context.cursor = current
-                .context_index
-                .or(current.resume_context_index)
-                .and_then(|new_index| {
-                    self.context
-                        .order
-                        .iter()
-                        .position(|candidate| *candidate == new_index)
-                })
-                .or_else(|| nearest_cursor(original_context.cursor));
-            self.current = Some(current);
-        } else if current_was_missing {
-            self.context.cursor = nearest_cursor(original_context.cursor);
-            self.current = self.queue.first().cloned().map(|entry| {
-                self.queue.remove(0);
-                PlaybackSelection {
-                    context_index: None,
-                    queue_entry_id: Some(entry.entry_id),
-                    resume_context_index: self.context_current_index(),
-                    track_id: entry.track_id,
+        if self.context.track_ids.iter().any(|id| !keep(id)) {
+            let mut track_ids = Vec::with_capacity(self.context.track_ids.len());
+            let mut new_indexes = vec![None; self.context.track_ids.len()];
+            for (old_index, track_id) in std::mem::take(&mut self.context.track_ids)
+                .into_iter()
+                .enumerate()
+            {
+                if keep(&track_id) {
+                    new_indexes[old_index] = Some(track_ids.len());
+                    track_ids.push(track_id);
                 }
-            });
-            if self.current.is_none() {
-                self.current = self.context_selection();
             }
-            self.position_ms = 0;
-            self.duration_ms = 0;
-        } else {
-            self.context.cursor = nearest_cursor(original_context.cursor);
-            self.current = None;
-        }
 
-        let pruned = self.context != original_context
-            || self.current != original_current
-            || self.queue.len() != original_queue_len
-            || self.history.len() != original_history_len;
-        if pruned {
-            self.error = Some(PlaybackFailure {
-                code: PlaybackErrorCode::Unavailable,
-                recoverable: true,
-            });
+            // An anchor points to the last retained occurrence at or before its old position.
+            // Advancing from that anchor visits the first retained occurrence after it.
+            let mut order = Vec::with_capacity(track_ids.len());
+            let mut anchors = vec![None; new_indexes.len()];
+            let old_cursor = self.context.cursor;
+            for (cursor, old_index) in self.context.order.iter().copied().enumerate() {
+                if let Some(index) = new_indexes[old_index] {
+                    order.push(index);
+                }
+                anchors[old_index] = order.last().copied();
+                if Some(cursor) == old_cursor {
+                    self.context.cursor = order.len().checked_sub(1);
+                }
+            }
+
+            for selection in self.history.iter_mut().chain(self.current.iter_mut()) {
+                selection.context_index =
+                    selection.context_index.and_then(|index| new_indexes[index]);
+                selection.resume_context_index = selection
+                    .resume_context_index
+                    .and_then(|index| anchors[index]);
+            }
+            self.context.track_ids = track_ids;
+            self.context.order = order;
+            self.advance_if_unavailable(&keep, allow_repeat);
+            return true;
         }
-        pruned
+        self.advance_if_unavailable(&keep, allow_repeat)
+            || previous_lengths != (self.queue.len(), self.history.len())
+    }
+
+    fn advance_if_unavailable(&mut self, keep: impl Fn(&str) -> bool, allow_repeat: bool) -> bool {
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|entry| keep(&entry.track_id))
+        {
+            return false;
+        }
+        self.current = None;
+        self.advance(allow_repeat);
+        self.error = Some(PlaybackFailure {
+            code: PlaybackErrorCode::Unavailable,
+            recoverable: true,
+        });
+        true
     }
 
     pub(super) fn persistence_revision(&self) -> Result<i64, &'static str> {
@@ -1076,7 +1074,9 @@ impl PlaybackSnapshot {
                     },
                 )
             }
-            PlaybackCommand::CommitTransition | PlaybackCommand::RejectTransition { .. } => {
+            PlaybackCommand::CommitTransition
+            | PlaybackCommand::CancelTransition
+            | PlaybackCommand::RejectTransition { .. } => {
                 unreachable!("transition commands are handled by PlaybackMachine")
             }
             PlaybackCommand::ClearError => Ok(self.error.take().is_some()),
@@ -1254,122 +1254,26 @@ impl PlaybackSnapshot {
 
     fn mark_unavailable(&mut self, track_id: &str) -> Result<bool, PlaybackCommandError> {
         validate_id(track_id, self.revision)?;
-        let queue_len = self.queue.len();
-        self.queue.retain(|entry| entry.track_id != track_id);
-        let queue_changed = queue_len != self.queue.len();
-        let old_order = self.context.order.clone();
-        let old_track_ids = self.context.track_ids.clone();
-        let old_cursor = self.context.cursor;
-        let mut new_track_ids = Vec::with_capacity(old_track_ids.len());
-        let mut index_map = vec![None; old_track_ids.len()];
-        for (old_index, candidate) in old_track_ids.into_iter().enumerate() {
-            if candidate != track_id {
-                index_map[old_index] = Some(new_track_ids.len());
-                new_track_ids.push(candidate);
-            }
-        }
-        let context_changed = new_track_ids.len() != self.context.track_ids.len();
-        let new_order = old_order
-            .iter()
-            .filter_map(|old_index| index_map.get(*old_index).copied().flatten())
-            .collect::<Vec<_>>();
-        let current_unavailable = self
-            .current
-            .as_ref()
-            .is_some_and(|current| current.track_id == track_id);
-        let current_context_index = self
-            .current
-            .as_ref()
-            .and_then(|current| current.context_index);
-        let current_resume_context_index = self
-            .current
-            .as_ref()
-            .and_then(|current| current.resume_context_index);
-        if !current_unavailable && !queue_changed && !context_changed {
-            return Ok(false);
-        }
-        self.context.track_ids = new_track_ids;
-        self.context.order = new_order;
-        self.history.retain(|entry| entry.track_id != track_id);
-        for entry in &mut self.history {
-            entry.context_index = entry
-                .context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-            entry.resume_context_index = entry
-                .resume_context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-        }
-        if current_unavailable {
-            self.current = None;
-            self.context.cursor = if current_context_index.is_some() {
-                let remaining_before = old_cursor.map_or(0, |cursor| {
-                    old_order
-                        .iter()
-                        .take(cursor)
-                        .filter(|old_index| index_map.get(**old_index).is_some_and(Option::is_some))
-                        .count()
-                });
-                remaining_before.checked_sub(1)
-            } else {
-                current_resume_context_index
-                    .and_then(|old_index| index_map.get(old_index).copied().flatten())
-                    .and_then(|new_index| {
-                        self.context
-                            .order
-                            .iter()
-                            .position(|candidate| *candidate == new_index)
-                    })
-            };
-            self.position_ms = 0;
-            self.duration_ms = 0;
-            self.error = Some(PlaybackFailure {
-                code: PlaybackErrorCode::Unavailable,
-                recoverable: true,
-            });
-            if !self.queue.is_empty() {
-                let entry = self.queue.remove(0);
-                self.current = Some(PlaybackSelection {
-                    context_index: None,
-                    queue_entry_id: Some(entry.entry_id),
-                    resume_context_index: self.context_current_index(),
-                    track_id: entry.track_id,
-                });
-                self.status = PlaybackStatus::Playing;
-            } else {
-                self.select_next_context(true);
-            }
-        } else if let Some(current) = self.current.as_mut() {
-            current.context_index = current_context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-            current.resume_context_index = current_resume_context_index
-                .and_then(|old_index| index_map.get(old_index).copied().flatten());
-            if let Some(anchor) = current.context_index.or(current.resume_context_index) {
-                self.context.cursor = self
-                    .context
-                    .order
-                    .iter()
-                    .position(|candidate| *candidate == anchor);
-            }
-        }
-        Ok(true)
+        Ok(self.prune_tracks(|id| id != track_id, true))
     }
 
     fn previous(&mut self) -> bool {
         if self.current.is_none() {
             return false;
         }
-        if self.position_ms > PREVIOUS_RESTART_THRESHOLD_MS {
+        let queue_full = self.queue.len() >= MAX_QUEUE_ENTRIES
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|entry| entry.queue_entry_id.is_some());
+        if self.position_ms > PREVIOUS_RESTART_THRESHOLD_MS || queue_full || self.history.is_empty()
+        {
+            let changed = self.position_ms != 0 || self.error.is_some();
             self.position_ms = 0;
             self.error = None;
-            return true;
+            return changed;
         }
-        let Some(previous) = self.history.pop() else {
-            if self.position_ms == 0 {
-                return false;
-            }
-            self.position_ms = 0;
-            return true;
-        };
+        let previous = self.history.pop().expect("history is nonempty");
         if let Some(current) = self.current.as_ref() {
             if let Some(entry_id) = current.queue_entry_id.as_ref() {
                 self.queue.insert(
@@ -1381,13 +1285,15 @@ impl PlaybackSnapshot {
                 );
             }
         }
-        if let Some(context_index) = previous.context_index.or(previous.resume_context_index) {
-            self.context.cursor = self
-                .context
-                .order
-                .iter()
-                .position(|candidate| *candidate == context_index);
-        }
+        self.context.cursor = previous
+            .context_index
+            .or(previous.resume_context_index)
+            .and_then(|index| {
+                self.context
+                    .order
+                    .iter()
+                    .position(|candidate| *candidate == index)
+            });
         self.current = Some(previous);
         self.position_ms = 0;
         self.duration_ms = 0;
@@ -1795,6 +1701,138 @@ mod tests {
     }
 
     #[test]
+    fn restore_preserves_occurrences_and_following_play_order_for_every_availability_mask() {
+        let ids = ["a", "b", "a", "c"];
+        let distinct = ["a", "b", "c", "queued", "other"];
+        for seed in [None, Some(1), Some(11), Some(29)] {
+            for selected in 0..ids.len() {
+                let state = PlaybackState::default();
+                if let Some(seed) = seed {
+                    dispatch_committed(
+                        &state,
+                        PlaybackCommand::SetShuffle {
+                            enabled: true,
+                            seed,
+                        },
+                    );
+                }
+                let context = dispatch_committed(&state, replace(&ids, selected));
+                let queue_entries = vec![
+                    queue("first", "queued"),
+                    queue("second", "queued"),
+                    queue("third", "other"),
+                ];
+                dispatch_committed(
+                    &state,
+                    PlaybackCommand::Enqueue {
+                        entries: queue_entries.clone(),
+                    },
+                );
+                let playing = dispatch_committed(&state, PlaybackCommand::Next)
+                    .committed_for_persistence()
+                    .unwrap();
+                let bytes = serde_json::to_vec(&playing).unwrap();
+                for mask in 0..(1 << distinct.len()) {
+                    let available: HashSet<_> = distinct
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| mask & (1 << index) != 0)
+                        .map(|(_, id)| (*id).to_owned())
+                        .collect();
+                    let mut actual = serde_json::from_slice::<PlaybackSnapshot>(&bytes)
+                        .unwrap()
+                        .restored_from_persistence(&available)
+                        .unwrap();
+                    let queued: Vec<_> = queue_entries
+                        .iter()
+                        .filter(|entry| available.contains(&entry.track_id))
+                        .collect();
+                    let mut remaining = context
+                        .context
+                        .order
+                        .iter()
+                        .skip(context.context.cursor.unwrap() + 1)
+                        .map(|index| ids[*index])
+                        .filter(|id| available.contains(*id));
+                    assert_eq!(
+                        actual
+                            .queue
+                            .iter()
+                            .map(|entry| entry.entry_id.as_str())
+                            .collect::<Vec<_>>(),
+                        queued
+                            .iter()
+                            .skip(1)
+                            .map(|entry| entry.entry_id.as_str())
+                            .collect::<Vec<_>>()
+                    );
+                    for entry in &queued {
+                        assert_eq!(
+                            actual.current.as_ref().unwrap().queue_entry_id.as_deref(),
+                            Some(entry.entry_id.as_str())
+                        );
+                        assert_eq!(current(&actual), Some(entry.track_id.as_str()));
+                        actual.committed_for_persistence().unwrap();
+                        actual.advance(false);
+                    }
+                    assert_eq!(current(&actual), remaining.next());
+                    actual.committed_for_persistence().unwrap();
+                    for expected in remaining {
+                        actual.advance(false);
+                        assert_eq!(current(&actual), Some(expected));
+                        actual.committed_for_persistence().unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn previous_preserves_a_full_queue_and_cancelling_a_transition_preserves_committed_state() {
+        for queue_size in [MAX_QUEUE_ENTRIES - 1, MAX_QUEUE_ENTRIES] {
+            let state = PlaybackState::default();
+            dispatch_committed(&state, replace(&["a", "b"], 0));
+            dispatch_committed(
+                &state,
+                PlaybackCommand::Enqueue {
+                    entries: vec![queue("current", "queued")],
+                },
+            );
+            dispatch_committed(&state, PlaybackCommand::Next);
+            let before = dispatch_committed(
+                &state,
+                PlaybackCommand::Enqueue {
+                    entries: (0..queue_size)
+                        .map(|index| queue(&format!("entry-{index}"), "queued"))
+                        .collect(),
+                },
+            );
+            let pending = state
+                .dispatch(request(before.revision, replace(&["draft"], 0)))
+                .unwrap();
+            assert!(pending.transition_pending);
+            assert!(pending.committed_for_persistence().is_err());
+            let canceled = state
+                .dispatch(request(pending.revision, PlaybackCommand::CancelTransition))
+                .unwrap();
+            let mut expected = before.clone();
+            expected.revision = canceled.revision;
+            assert_eq!(canceled, expected);
+            let previous = dispatch_committed(&state, PlaybackCommand::Previous);
+            if queue_size == MAX_QUEUE_ENTRIES {
+                assert_eq!(previous.current, before.current);
+                assert_eq!(previous.queue, before.queue);
+            } else {
+                assert_eq!(current(&previous), Some("a"));
+                assert_eq!(previous.queue[0], queue("current", "queued"));
+                assert_eq!(previous.queue[1..], before.queue);
+            }
+            assert_eq!(previous.queue.len(), MAX_QUEUE_ENTRIES);
+            previous.committed_for_persistence().unwrap();
+        }
+    }
+
+    #[test]
     fn unavailable_current_track_skips_without_exposing_a_path() {
         let state = PlaybackState::default();
         dispatch_committed(&state, replace(&["one", "two"], 0));
@@ -2134,6 +2172,7 @@ mod tests {
         let current = dispatch_committed(&state, replace(&["one"], 0));
         let observed = state
             .observe_position(PlaybackPositionObservation {
+                discontinuity: false,
                 duration_ms: 60_000,
                 expected_revision: current.revision,
                 position_ms: 12_500,
@@ -2146,6 +2185,7 @@ mod tests {
 
         let mismatch = state
             .observe_position(PlaybackPositionObservation {
+                discontinuity: false,
                 duration_ms: 60_000,
                 expected_revision: observed.revision,
                 position_ms: 13_000,
@@ -2341,8 +2381,45 @@ mod tests {
                 1
             );
 
+            let duration_ms = 12_000;
+            let mut revision = resumed.revision;
+            for position_ms in [7_000, 100, 8_000, 3_000, 9_000] {
+                revision = state
+                    .observe_position(PlaybackPositionObservation {
+                        discontinuity: true,
+                        duration_ms,
+                        expected_revision: revision,
+                        position_ms,
+                        track_id: "one".to_owned(),
+                    })
+                    .unwrap()
+                    .revision;
+                state.record_position_history(&state.snapshot().unwrap(), true, true);
+            }
+            let observed = state
+                .observe_position(PlaybackPositionObservation {
+                    discontinuity: false,
+                    duration_ms,
+                    expected_revision: revision,
+                    position_ms: 9_500,
+                    track_id: "one".to_owned(),
+                })
+                .unwrap();
+            state.record_position_history(&state.snapshot().unwrap(), true, false);
+            let draft = state
+                .dispatch_with_history(request(observed.revision, replace(&["two"], 0)))
+                .unwrap();
+            let cancelled = state
+                .dispatch_with_history(request(draft.revision, PlaybackCommand::CancelTransition))
+                .unwrap();
+            let active = history.page(PlayHistoryQuery::default()).await.unwrap();
+            assert_eq!(active.total, 1);
+            assert!(active.items[0].ended_at.is_none());
+            assert_eq!(active.items[0].listened_ms, 500);
+            assert!(!active.items[0].completed);
+
             let second = state
-                .dispatch_with_history(request(resumed.revision, replace(&["two"], 0)))
+                .dispatch_with_history(request(cancelled.revision, replace(&["two"], 0)))
                 .expect("prepare second track");
             state
                 .dispatch_with_history(request(
@@ -2360,6 +2437,7 @@ mod tests {
             assert_eq!(page.total, 1);
             assert!(page.items[0].ended_at.is_some());
             assert_eq!(page.items[0].track_id, "one");
+            assert_eq!(page.items[0].listened_ms, 500);
         });
     }
 

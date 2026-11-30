@@ -104,17 +104,20 @@ export default component$<FocusedCollectionViewProps>((props) => {
 
   const playAt = $(async (index: number) => {
     actionError.value = ''
+    const source = { kind: props.destination.kind, label: label.value }
     try {
-      await pager.value?.ensureRange(index, index)
-      const playback = libraryPlaybackAt(catalog, index)
-      if (!playback) {
-        actionError.value = 'That track is not available in this collection.'
-        return
-      }
-      await storeActions.playTracks(playback.playlist, playback.playlistIndex, {
-        kind: props.destination.kind,
-        label: label.value,
-      })
+      await storeActions.playSelection(
+        $(async (signal: AbortSignal) => {
+          await pager.value?.ensureRange(index, index)
+          if (signal.aborted) return
+          const playback = libraryPlaybackAt(catalog, index)
+          if (!playback) {
+            actionError.value = 'That track is not available in this collection.'
+            return
+          }
+          return { songs: playback.playlist, index: playback.playlistIndex, source }
+        })
+      )
     } catch {
       actionError.value = `Jukebox could not play this ${props.destination.kind}.`
     }

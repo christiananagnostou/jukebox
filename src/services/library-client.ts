@@ -578,13 +578,15 @@ export function lastLoadedLibraryIndex(state: LibraryCatalogState): number {
 
 export async function loadTrackSelection(
   query: TrackQueryScope,
-  fetchPage: TrackPageFetcher = queryTracks
+  { fetchPage = queryTracks, signal }: { fetchPage?: TrackPageFetcher; signal?: AbortSignal } = {}
 ): Promise<Song[]> {
   const songs: Song[] = []
   let cursor: string | undefined
 
   do {
+    if (signal?.aborted) return []
     const page = await fetchPage({ ...query, cursor, limit: LIBRARY_PAGE_SIZE })
+    if (signal?.aborted) return []
     songs.push(...page.items)
     cursor = page.nextCursor
   } while (cursor)

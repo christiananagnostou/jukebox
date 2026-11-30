@@ -338,25 +338,47 @@ describe('loadTrackSelection', () => {
     const requests: string[] = []
     const songs = await loadTrackSelection(
       { album: 'Album', artist: 'Artist', direction: 'asc', q: '', sort: 'track' },
-      fixtureFetcher(205, requests)
+      { fetchPage: fixtureFetcher(205, requests) }
     )
 
     expect(songs).toHaveLength(205)
     expect(requests).toHaveLength(3)
   })
 
+  it('stops reading an obsolete context at any page boundary', async () => {
+    for (const cancelAt of [1, 2, 3, 4]) {
+      const controller = new AbortController()
+      let pages = 0
+      const fetchPage = fixtureFetcher(450)
+      const songs = await loadTrackSelection(
+        { direction: 'asc', q: '', sort: 'default' },
+        {
+          signal: controller.signal,
+          fetchPage: async (query) => {
+            if (++pages === cancelAt) controller.abort()
+            return fetchPage(query)
+          },
+        }
+      )
+      expect(pages).toBe(cancelAt)
+      expect(songs).toEqual([])
+    }
+  })
+
   it('preserves root and path filters across every selection page', async () => {
     const requests: Array<{ pathPrefix?: string; rootId?: number }> = []
     const songs = await loadTrackSelection(
       { direction: 'asc', pathPrefix: 'Albums/Live', q: '', rootId: 4, sort: 'default' },
-      async (query) => {
-        requests.push({ pathPrefix: query.pathPrefix, rootId: query.rootId })
-        return {
-          items: query.cursor ? [] : [song(1)],
-          nextCursor: query.cursor ? undefined : 'next',
-          revision: 1,
-          total: 1,
-        }
+      {
+        fetchPage: async (query) => {
+          requests.push({ pathPrefix: query.pathPrefix, rootId: query.rootId })
+          return {
+            items: query.cursor ? [] : [song(1)],
+            nextCursor: query.cursor ? undefined : 'next',
+            revision: 1,
+            total: 1,
+          }
+        },
       }
     )
 
