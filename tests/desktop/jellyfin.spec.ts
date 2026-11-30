@@ -23,7 +23,7 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
   await page.goto('/albums/')
   await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
   const grid = page.locator('.album-grid')
-  const { rowGap: localRowGap, ...local } = await albumGridGeometry(grid)
+  const { rowGap: localRowGap, rowSpacing: localRowSpacing, ...local } = await albumGridGeometry(grid)
   expect(local.rightGap).toBeLessThanOrEqual(1)
   expect(local.columns).toBeGreaterThan(1)
   expect(localRowGap).toBeGreaterThanOrEqual(-1)
@@ -33,8 +33,10 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
   const firstImage = firstCover.locator('img')
   await expect.poll(() => firstImage.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
   await expect(page.getByRole('link', { name: 'Open album Album 2', exact: true }).locator('img')).toBeHidden()
-  const { rowGap: jellyfinRowGap, ...jellyfin } = await albumGridGeometry(grid)
+  const { rowGap: jellyfinRowGap, rowSpacing: jellyfinRowSpacing, ...jellyfin } = await albumGridGeometry(grid)
   expect(jellyfin).toEqual(local)
+  // An 8px scrollbar can change the measured row spacing by 1.6px across five columns.
+  expect(Math.abs(jellyfinRowSpacing - localRowSpacing)).toBeLessThanOrEqual(2)
   expect(jellyfinRowGap).toBeGreaterThanOrEqual(-1)
 
   const scroll = grid.locator('.scroll')
