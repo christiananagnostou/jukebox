@@ -456,35 +456,35 @@ export default component$(() => {
         </button>
       </PageToolbar>
       <div class="grid min-h-0 flex-1 grid-cols-[minmax(180px,240px)_minmax(0,1fr)]">
-        <aside class="flex min-h-0 flex-col border-r border-gray-700" aria-label="Playlists">
-          <div>
-            {!state.selectedId && !state.selectedBuiltIn && !state.smartCreating && !state.importPreview && (
-              <div class="mt-2 min-h-4 text-xs" aria-live="polite">
-                {state.error ? (
-                  <span role="alert" class="text-red-300">
-                    {state.error}
-                  </span>
-                ) : (
-                  <span class="text-slate-400">{state.notice}</span>
-                )}
-              </div>
+        <aside class="playlist-index" aria-label="Playlists">
+          {!state.selectedId &&
+            !state.selectedBuiltIn &&
+            !state.smartCreating &&
+            !state.importPreview &&
+            (state.error || state.notice) && (
+              <p
+                class="playlist-index-message"
+                role={state.error ? 'alert' : 'status'}
+                data-error={Boolean(state.error)}
+              >
+                {state.error || state.notice}
+              </p>
             )}
-          </div>
 
-          <details class="playlist-section border-b border-gray-700" open>
+          <details class="playlist-section playlist-built-ins" open>
             <summary class="playlist-section-summary">
               <span>Built-in playlists</span>
               <span class="playlist-section-chevron" aria-hidden="true">
                 ›
               </span>
             </summary>
-            <div class="flex flex-col p-2" aria-label="Built-in collections">
+            <div aria-label="Built-in collections">
               {BUILT_IN_COLLECTIONS.map((collection) => {
                 const selected = collection.kind === state.selectedBuiltIn
                 return (
                   <button
                     key={collection.kind}
-                    class={`min-h-10 px-2 text-left text-sm hover:bg-gray-800 ${selected ? 'bg-gray-700' : ''}`}
+                    class="desktop-list-row playlist-index-row"
                     disabled={busy.value}
                     onClick$={() => selectBuiltIn(collection.kind)}
                     aria-current={selected ? 'page' : undefined}
@@ -519,15 +519,12 @@ export default component$(() => {
                 onRangeChange={$((startIndex, endIndex) => playlistPager.value?.ensureRange(startIndex, endIndex))}
                 renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                   const playlist = playlistAt(playlists, index)
-                  if (!playlist)
-                    return <div class="bg-gray-900" style={{ ...style, height: `${PLAYLIST_ROW_HEIGHT}px` }} />
+                  if (!playlist) return <div style={{ ...style, height: `${PLAYLIST_ROW_HEIGHT}px` }} />
                   const selected = playlist.id === state.selectedId
                   return (
                     <button
                       key={playlist.id}
-                      class={`flex w-full items-center justify-between gap-3 px-3 text-left text-sm hover:bg-gray-800 ${
-                        selected ? 'bg-gray-700' : ''
-                      }`}
+                      class="desktop-list-row playlist-index-row"
                       style={{ ...style, height: `${PLAYLIST_ROW_HEIGHT}px` }}
                       onClick$={() => selectPlaylist(playlist)}
                       disabled={busy.value}

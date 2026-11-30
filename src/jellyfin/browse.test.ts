@@ -3,11 +3,11 @@ import { AggregatePager, aggregateItemAt, type AggregateCatalogState } from '~/s
 import {
   captureBrowseContext,
   applyBrowseSearch,
+  JellyfinPageCache,
   jellyfinPageFetcher,
   type JellyfinBrowseContext,
-  type JellyfinDisplayItem,
 } from './browse'
-import type { JellyfinQuery } from './model'
+import type { JellyfinItem, JellyfinQuery } from './model'
 
 const context = (): JellyfinBrowseContext => ({
   library: 'music',
@@ -19,14 +19,14 @@ const context = (): JellyfinBrowseContext => ({
   artistName: '',
   scrollTop: 2400,
 })
-const catalog = (): AggregateCatalogState<JellyfinDisplayItem> => ({
+const catalog = (): AggregateCatalogState<JellyfinItem> => ({
   pages: {},
   error: '',
   revision: 0,
   status: 'loading',
   total: 0,
 })
-const query = vi.fn(async (q: JellyfinQuery) => ({
+const fixturePage = async (q: JellyfinQuery) => ({
   total: 10_000,
   items: Array.from({ length: q.limit }, (_, i) => ({
     id: String(q.offset + i),
@@ -36,8 +36,10 @@ const query = vi.fn(async (q: JellyfinQuery) => ({
     artist: '',
     duration: '',
     trackNumber: 0,
+    artwork: q.kind === 'artists' ? undefined : 'art-' + (q.offset + i),
   })),
-}))
+})
+const query = vi.fn(fixturePage)
 
 describe('Jellyfin virtual browsing', () => {
   it('applies the shared search without changing the selected view or collection', () => {
@@ -70,7 +72,7 @@ describe('Jellyfin virtual browsing', () => {
 
   it('keeps the captured request scope independent of later navigation', async () => {
     const state = context()
-    const fetcher = jellyfinPageFetcher(state, 3, query, async (ids) => ids.map((id) => 'art-' + id))
+    const fetcher = jellyfinPageFetcher(state, 3, query)
     state.library = 'different'
     state.search = ''
     const page = await fetcher({ offset: 200, limit: 100, direction: 'asc', q: '' })
@@ -81,11 +83,8 @@ describe('Jellyfin virtual browsing', () => {
 
   it('loads windows on demand, reuses pages and bounds retained data in huge libraries', async () => {
     const state = catalog()
-    const fetch = vi.fn(query)
-    const pager = new AggregatePager(
-      state,
-      jellyfinPageFetcher(context(), 1, fetch, async () => [])
-    )
+    const fetch = vi.fn(fixturePage)
+    const pager = new AggregatePager(state, jellyfinPageFetcher(context(), 1, fetch))
     await pager.reset({ direction: 'asc', q: 'live' })
     await pager.ensureRange(310, 320)
     expect(aggregateItemAt(state, 310)?.id).toBe('310')
@@ -98,20 +97,20 @@ describe('Jellyfin virtual browsing', () => {
     expect(state.total).toBe(10_000)
   })
 
-  it('does not request artist artwork', async () => {
-    const art = vi.fn(async () => [])
-    await jellyfinPageFetcher(
+  it('renders artwork delivered in the page without a follow-up request', async () => {
+    const fetch = vi.fn(fixturePage)
+    const result = await jellyfinPageFetcher(
       { ...context(), kind: 'artists' },
       1,
-      query,
-      art
+      fetch
     )({
       offset: 0,
       limit: 100,
       direction: 'asc',
       q: '',
     })
-    expect(art).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(result.items[0].artwork).toBeUndefined()
   })
 
   it('discards an in-flight page after the view is disposed', async () => {
@@ -122,15 +121,10 @@ describe('Jellyfin virtual browsing', () => {
     })
     const pager = new AggregatePager(
       state,
-      jellyfinPageFetcher(
-        context(),
-        1,
-        async (q) => {
-          await pending
-          return query(q)
-        },
-        async () => []
-      )
+      jellyfinPageFetcher(context(), 1, async (q) => {
+        await pending
+        return query(q)
+      })
     )
     const reset = pager.reset({ direction: 'asc', q: 'live' })
     await Promise.resolve()
@@ -139,5 +133,61 @@ describe('Jellyfin virtual browsing', () => {
     await reset
     expect(state.pages).toEqual({})
     expect(state.total).toBe(0)
+  })
+})
+
+describe('Jellyfin page cache', () => {
+  function firstPage(scope = context()): JellyfinQuery {
+    const { library, kind, search, album, artist } = scope
+    return { library, kind, search, album, artist, offset: 0, limit: 100 }
+  }
+
+  it('coalesces concurrent reads and restores tabs without crossing search or library scope', async () => {
+    const fetch = vi.fn(fixturePage)
+    const cache = new JellyfinPageCache(fetch)
+    const request = firstPage()
+    const album = await Promise.all([cache.load(request), cache.load(request)])
+    expect(album[0]).toBe(album[1])
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const otherRoot = { ...request, library: 'other' }
+    expect(cache.snapshot(otherRoot, 3)).toBeUndefined()
+    expect(cache.snapshot({ ...request, search: 'studio' }, 3)).toBeUndefined()
+    const state = catalog()
+    const pager = new AggregatePager(state, jellyfinPageFetcher(request, 4, fetch))
+    pager.restore({ direction: 'asc', q: 'live' }, cache.snapshot(request, 4)!)
+    await pager.ensureRange(0, 10)
+    expect(aggregateItemAt(state, 9)?.artwork).toBe('art-9')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('expires old pages and caps the cache while keeping recently used searches', async () => {
+    let time = 0
+    const cache = new JellyfinPageCache(query, () => time)
+    const request = firstPage()
+    await cache.load(request)
+    for (let index = 0; index < 17; index += 1) await cache.load({ ...request, search: 'search ' + index })
+    await cache.load(request)
+    await cache.load({ ...request, search: 'latest' })
+    expect(cache.snapshot(request, 1)).toBeTruthy()
+    expect(cache.snapshot({ ...request, search: 'search 0' }, 1)).toBeUndefined()
+    time = 60_000
+    expect(cache.snapshot(request, 1)).toBeUndefined()
+  })
+
+  it('keeps a cleared pending request from repopulating the cache', async () => {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const cache = new JellyfinPageCache(async (req) => {
+      await wait
+      return query(req)
+    })
+    const request = firstPage()
+    const pending = cache.load(request)
+    cache.clear()
+    release()
+    await pending
+    expect(cache.snapshot(request, 2)).toBeUndefined()
   })
 })

@@ -176,8 +176,8 @@ pub struct MusicItem {
     pub duration: String,
     pub track_number: u32,
     pub codec: String,
-    #[serde(skip)]
-    artwork_parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artwork: Option<String>,
 }
 #[derive(Serialize)]
 pub struct MusicPage {
@@ -189,6 +189,11 @@ pub struct MusicPage {
 struct Items {
     items: Vec<Item>,
     total_record_count: u64,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct MediaItems {
+    items: Vec<Item>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -540,11 +545,62 @@ impl JellyfinState {
             })
             .collect())
     }
-    async fn query_session(
+    async fn require_music_root(s: &Session, library: &str) -> Result<(), JellyfinError> {
+        if !valid_id(library)
+            || !Self::music_roots(s)
+                .await?
+                .iter()
+                .any(|root| root == library)
+        {
+            return Err(JellyfinError::new(
+                "invalid_query",
+                "Choose an authorized music library.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn library_request(
         s: &Session,
-        query: &MusicQuery,
-        ids: Option<&str>,
-    ) -> Result<MusicPage, JellyfinError> {
+        library: &str,
+        path: &str,
+        item_types: &str,
+    ) -> Result<reqwest::RequestBuilder, JellyfinError> {
+        Ok(s.request(path)?.query(&[
+            ("UserId", s.user.as_str()),
+            ("ParentId", library),
+            ("Recursive", "true"),
+            ("IncludeItemTypes", item_types),
+            ("EnableImages", "false"),
+            ("EnableUserData", "false"),
+        ]))
+    }
+
+    async fn media_item(
+        s: &Session,
+        library: &str,
+        id: &str,
+        item_types: &str,
+    ) -> Result<Item, JellyfinError> {
+        let mut result: MediaItems = json(
+            Self::library_request(s, library, "Items", item_types)?.query(&[
+                ("Ids", id),
+                ("Limit", "1"),
+                ("EnableTotalRecordCount", "false"),
+            ]),
+        )
+        .await?;
+        if result.items.len() != 1 {
+            return Err(JellyfinError::invalid());
+        }
+        let item = result.items.remove(0);
+        if item.id != id || !item_types.split(',').any(|kind| kind == item.kind) {
+            return Err(JellyfinError::invalid());
+        }
+        Ok(item)
+    }
+
+    async fn query_session(s: &Session, query: &MusicQuery) -> Result<MusicPage, JellyfinError> {
         let item_type = match query.kind.as_str() {
             "tracks" => "Audio",
             "albums" => "MusicAlbum",
@@ -569,33 +625,14 @@ impl JellyfinState {
                 "Invalid music-library query.",
             ));
         }
-        if !Self::music_roots(s).await?.contains(&query.library) {
-            return Err(JellyfinError::new(
-                "invalid_query",
-                "Choose an authorized music library.",
-            ));
-        }
-        let path = if item_type == "MusicArtist" {
-            "Artists"
+        Self::require_music_root(s, &query.library).await?;
+        let (path, item_types) = if item_type == "MusicArtist" {
+            ("Artists", "Audio")
         } else {
-            "Items"
+            ("Items", item_type)
         };
-        let mut request = s
-            .request(path)?
+        let mut request = Self::library_request(s, &query.library, path, item_types)?
             .query(&[
-                ("UserId", s.user.as_str()),
-                ("ParentId", query.library.as_str()),
-                ("Recursive", "true"),
-                (
-                    "IncludeItemTypes",
-                    if item_type == "MusicArtist" {
-                        "Audio"
-                    } else {
-                        item_type
-                    },
-                ),
-                ("EnableImages", "false"),
-                ("EnableUserData", "false"),
                 ("SearchTerm", query.search.as_str()),
                 (
                     "SortBy",
@@ -613,9 +650,6 @@ impl JellyfinState {
         }
         if !query.artist.is_empty() {
             request = request.query(&[("ArtistIds", &query.artist)]);
-        }
-        if let Some(ids) = ids {
-            request = request.query(&[("Ids", ids)]);
         }
         let result: Items = json(request).await?;
         // Fail closed on a server ignoring the requested type instead of hiding mixed data in UI.
@@ -645,7 +679,7 @@ impl JellyfinState {
                     duration: format!("{}:{:02}", seconds / 60, seconds % 60),
                     track_number: i.index_number.unwrap_or_default(),
                     codec: i.container.unwrap_or_default().to_ascii_lowercase(),
-                    artwork_parent: i.album_id.filter(|id| valid_id(id)),
+                    artwork: None,
                 }
             })
             .collect();
@@ -656,8 +690,7 @@ impl JellyfinState {
     }
     pub async fn query(&self, query: MusicQuery, mobile: bool) -> Result<MusicPage, JellyfinError> {
         let s = self.session(mobile).await?;
-        self.finish(&s, Self::query_session(&s, &query, None).await)
-            .await
+        self.finish(&s, Self::query_session(&s, &query).await).await
     }
     pub async fn media(
         &self,
@@ -667,56 +700,41 @@ impl JellyfinState {
         mobile: bool,
     ) -> Result<Response, JellyfinError> {
         let s = self.session(mobile).await?;
-        let (library, item) = s.parse_identity(id)?;
-        let mut query = MusicQuery {
-            library: library.into(),
-            kind: "tracks".into(),
-            search: String::new(),
-            album: String::new(),
-            artist: String::new(),
-            offset: 0,
-            limit: 1,
-        };
-        let mut page = self
-            .finish(&s, Self::query_session(&s, &query, Some(item)).await)
+        let (library, item_id) = s.parse_identity(id)?;
+        self.finish(&s, Self::require_music_root(&s, library).await)
             .await?;
-        if artwork && page.items.is_empty() {
-            query.kind = "albums".into();
-            page = self
-                .finish(&s, Self::query_session(&s, &query, Some(item)).await)
-                .await?;
-        }
-        if page.items.len() != 1 || page.items[0].id != id {
-            return Err(JellyfinError::invalid());
-        }
+        let item_types = if artwork { "Audio,MusicAlbum" } else { "Audio" };
+        let item = self
+            .finish(&s, Self::media_item(&s, library, item_id, item_types).await)
+            .await?;
         let direct = matches!(
-            page.items[0].codec.as_str(),
+            item.container
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
             "mp3" | "m4a" | "aac" | "flac" | "wav"
         );
         let image_item = if artwork {
-            if let Some(album) = page.items[0].artwork_parent.as_deref() {
-                query.kind = "albums".into();
-                let album_page = self
-                    .finish(&s, Self::query_session(&s, &query, Some(album)).await)
+            if let Some(album) = item
+                .album_id
+                .as_deref()
+                .filter(|album| item.kind == "Audio" && valid_id(album))
+            {
+                self.finish(&s, Self::media_item(&s, library, album, "MusicAlbum").await)
                     .await?;
-                if album_page.items.len() != 1
-                    || album_page.items[0].id != s.identity(library, album)
-                {
-                    return Err(JellyfinError::invalid());
-                }
                 album
             } else {
-                item
+                item_id
             }
         } else {
-            item
+            item_id
         };
         let path = if artwork {
             format!("Items/{image_item}/Images/Primary")
         } else if direct {
-            format!("Audio/{item}/stream")
+            format!("Audio/{item_id}/stream")
         } else {
-            format!("Audio/{item}/stream.mp3")
+            format!("Audio/{item_id}/stream.mp3")
         };
         let mut request = s.request(&path)?;
         if artwork {
@@ -791,27 +809,14 @@ pub async fn jellyfin_libraries(
 #[tauri::command]
 pub async fn jellyfin_query(
     state: tauri::State<'_, JellyfinState>,
+    assets: tauri::State<'_, crate::playback_assets::PlaybackAssetServer>,
     query: MusicQuery,
 ) -> Result<MusicPage, JellyfinError> {
-    state.query(query, false).await
-}
-
-#[tauri::command]
-pub fn jellyfin_artwork_urls(
-    server: tauri::State<'_, crate::playback_assets::PlaybackAssetServer>,
-    ids: Vec<String>,
-) -> Result<Vec<String>, JellyfinError> {
-    if ids.len() > 100
-        || ids.iter().any(|id| {
-            id.len() > 128
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-        })
-    {
-        return Err(JellyfinError::invalid());
+    let mut page = state.query(query, false).await?;
+    for item in page.items.iter_mut().filter(|item| item.kind != "artists") {
+        item.artwork = Some(assets.artwork_url(&item.id));
     }
-    Ok(ids.iter().map(|id| server.artwork_url(id)).collect())
+    Ok(page)
 }
 
 #[cfg(test)]

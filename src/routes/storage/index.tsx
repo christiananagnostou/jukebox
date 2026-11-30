@@ -5,168 +5,247 @@ import {
   useComputed$,
   useContext,
   useSignal,
-  useTask$,
+  useStore,
   useVisibleTask$,
   type NoSerialize,
 } from '@builder.io/qwik'
+import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
-import { SoundBars } from '~/components/Shared/SoundBars'
-import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { Link } from '@builder.io/qwik-city'
-import { ClosedFolder } from '~/components/svg/ClosedFolder'
-import { OpenFolder } from '~/components/svg/OpenFolder'
-import { useStorageOpenNode, useStorageOpenParent, useStoragePlayNode } from '~/hooks/useStoragePage'
-import { queryStorage, storageNodeAt, StoragePager } from '~/services/library-client'
+import { SoundBars } from '~/components/Shared/SoundBars'
+import VirtualList, { scrollTopForVirtualRow } from '~/components/Shared/VirtualList'
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { useStoragePlayNode } from '~/hooks/useStoragePage'
+import {
+  createFolderTree,
+  FolderTree,
+  folderKey,
+  isFolderRowSelectable,
+  moveFolderSelection,
+  visibleFolderRows,
+} from '~/services/folder-tree'
 import { StoreActionsContext, StoreContext } from '../layout'
 
-const ROW_HEIGHT = 30
+const ROW_HEIGHT = 34
+const rowId = (key: string) => `folder-${encodeURIComponent(key)}`
+const keys = {
+  ArrowDown: 'down',
+  j: 'down',
+  ArrowUp: 'up',
+  k: 'up',
+  ArrowLeft: 'left',
+  h: 'left',
+  ArrowRight: 'right',
+  l: 'right',
+  Home: 'first',
+  End: 'last',
+  Enter: 'activate',
+} as const
 
 export default component$(() => {
   const store = useContext(StoreContext)
-  const storeActions = useContext(StoreActionsContext)
-  const openNode = useStorageOpenNode(store)
-  const openParent = useStorageOpenParent(store)
-  const playNode = useStoragePlayNode(store, storeActions)
-  const pager = useSignal<NoSerialize<StoragePager>>()
-  const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
-  const direction = store.sorting.endsWith('-desc') ? 'desc' : 'asc'
-  const segments = useComputed$(() => (store.storageView.parent ? store.storageView.parent.split('/') : []))
-
-  useVisibleTask$(({ cleanup }) => {
-    const controller = new StoragePager(store.storageView.nodes, queryStorage)
-    pager.value = noSerialize(controller)
-    void controller.reset({
-      direction,
-      parent: store.storageView.parent,
-      q: store.searchTerm,
-      rootId: store.storageView.rootId ?? undefined,
-    })
-    cleanup(() => {
-      controller.dispose()
-      pager.value = undefined
-    })
+  const playNode = useStoragePlayNode(store, useContext(StoreActionsContext))
+  const controller = useSignal<NoSerialize<FolderTree>>()
+  const treeRef = useSignal<HTMLDivElement>()
+  const tree = useStore(createFolderTree(), { deep: true })
+  const selected = useSignal('')
+  const refreshKey = useSignal(store.libraryCatalog.refreshKey)
+  const rows = useComputed$(() => visibleFolderRows(tree))
+  const activeIndex = useComputed$(() => {
+    const active = rows.value.findIndex((row) => row.key === selected.value && isFolderRowSelectable(row))
+    return active >= 0 ? active : rows.value.findIndex(isFolderRowSelectable)
   })
 
-  useTask$(({ cleanup, track }) => {
-    const parent = track(() => store.storageView.parent)
-    const rootId = track(() => store.storageView.rootId)
-    const searchTerm = track(() => store.searchTerm)
+  useVisibleTask$(({ cleanup }) => {
+    const folders = new FolderTree(tree)
+    controller.value = noSerialize(folders)
+    void folders.reset({ direction: store.sorting.endsWith('-desc') ? 'desc' : 'asc', q: store.searchTerm })
+    cleanup(() => folders.dispose())
+  })
+
+  useVisibleTask$(({ cleanup, track }) => {
+    const q = track(() => store.searchTerm)
     const sorting = track(() => store.sorting)
-    const nextDirection = sorting.endsWith('-desc') ? 'desc' : 'asc'
+    const revision = track(() => store.libraryCatalog.refreshKey)
+    const reload = revision !== refreshKey.value
+    refreshKey.value = revision
     const timeout = setTimeout(() => {
-      store.storageView.cursorIdx = 0
-      void pager.value?.reset({
-        direction: nextDirection,
-        parent,
-        q: searchTerm,
-        rootId: rootId ?? undefined,
-      })
+      void controller.value?.reset({ direction: sorting.endsWith('-desc') ? 'desc' : 'asc', q }, reload)
     }, 120)
     cleanup(() => clearTimeout(timeout))
   })
 
-  useTask$(({ track }) => {
-    const refreshKey = track(() => store.libraryCatalog.refreshKey)
-    if (refreshKey === observedRefreshKey.value) return
-    observedRefreshKey.value = refreshKey
-    void pager.value?.reload()
+  const handleKey = $((command: (typeof keys)[keyof typeof keys]) => {
+    const folders = controller.value
+    const items = rows.value
+    const current = activeIndex.value
+    const row = items[current]
+    if (!folders || !row) return
+    let next = current
+    switch (command) {
+      case 'up':
+        next = moveFolderSelection(items, current, -1)
+        break
+      case 'down':
+        next = moveFolderSelection(items, current, 1)
+        break
+      case 'first':
+        next = moveFolderSelection(items, -1, 1)
+        break
+      case 'last':
+        next = moveFolderSelection(items, 0, -1)
+        break
+      case 'left':
+        if (row.type === 'node' && tree.expanded[row.key]) folders.collapse(row.node)
+        else if (row.parent) next = items.findIndex((item) => item.key === folderKey(row.parent))
+        break
+      case 'right':
+        if (row.type !== 'node' || row.node.kind === 'track') break
+        if (!tree.expanded[row.key]) void folders.expand(row.node)
+        else {
+          const child = items[current + 1]
+          if (child && child.depth > row.depth && isFolderRowSelectable(child)) next = current + 1
+        }
+        break
+      case 'activate':
+        if (row.type === 'node') void playNode(row.node)
+        else if (isFolderRowSelectable(row)) void folders.load(row.parent)
+        break
+    }
+    const target = items[next]
+    if (!target) return
+    selected.value = target.key
+    const scroller = treeRef.value?.querySelector('.scroll')
+    if (!scroller) return
+    const top = scrollTopForVirtualRow(scroller.scrollTop, scroller.clientHeight, ROW_HEIGHT, next, items.length)
+    if (top !== undefined) scroller.scrollTop = top
   })
 
-  const openBreadcrumb = $((index: number) => {
-    store.storageView.cursorIdx = 0
-    const parentSegments = store.storageView.parent ? store.storageView.parent.split('/') : []
-    store.storageView.parent = index < 0 ? '' : parentSegments.slice(0, index + 1).join('/')
+  useVisibleTask$(({ cleanup }) => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented || store.showKeyShortcuts) return
+      const target = event.target
+      if (target instanceof Element && target.closest('button, a, input, select, textarea, [contenteditable]')) return
+      if (!Object.hasOwn(keys, event.key)) return
+      const command = keys[event.key as keyof typeof keys]
+      if (!command || (event.repeat && command === 'activate')) return
+      // Arrow keys belong to the focused tree. The established letter shortcuts work across the page.
+      if (event.key !== 'Enter' && event.key.length > 1 && target !== treeRef.value) return
+      event.preventDefault()
+      void handleKey(command)
+    }
+    window.addEventListener('keydown', onKey)
+    cleanup(() => window.removeEventListener('keydown', onKey))
   })
 
   return (
-    <section class="min-h-0 w-full flex flex-col flex-1 relative">
-      <PageToolbar title="Folders">
-        <div class="page-toolbar-strip">
-          {store.storageView.rootId === null ? (
-            <Link href="/settings/library/">Manage folders</Link>
-          ) : (
-            <>
-              <button class="text-gray-400 hover:text-white" onClick$={openParent} aria-label="Go up one folder">
-                Up
-              </button>
-              <span class="text-gray-600">/</span>
-              <button class="max-w-48 truncate hover:text-white" onClick$={() => openBreadcrumb(-1)}>
-                {store.storageView.rootName}
-              </button>
-              {segments.value.map((segment, index) => (
-                <span class="contents" key={`${segment}-${index}`}>
-                  <span class="text-gray-600">/</span>
-                  <button class="max-w-48 truncate hover:text-white" onClick$={() => openBreadcrumb(index)}>
-                    {segment}
-                  </button>
-                </span>
-              ))}
-              {store.storageView.rootDisplayPath && !store.storageView.parent && (
-                <span class="ml-auto max-w-[40%] truncate text-xs text-gray-500">
-                  {store.storageView.rootDisplayPath}
-                </span>
-              )}
-            </>
-          )}
-        </div>
+    <section class="desktop-page" aria-labelledby="folders-title">
+      <PageToolbar title="Folders" id="folders-title">
+        <button
+          type="button"
+          disabled={!Object.keys(tree.expanded).length}
+          onClick$={() => {
+            controller.value?.collapseAll()
+            selected.value = ''
+          }}
+        >
+          Collapse all
+        </button>
+        <Link href="/settings/library/">Manage folders</Link>
       </PageToolbar>
-
-      {store.storageView.nodes.error && (
-        <p class="absolute inset-x-4 top-12 z-10 border border-red-900 bg-gray-950 p-3 text-sm text-red-300">
-          {store.storageView.nodes.error}
-        </p>
-      )}
-
-      <div class="min-h-0 flex-1 relative">
-        {!store.storageView.nodes.error && store.storageView.nodes.total === 0 && (
-          <p
-            class="absolute inset-0 grid place-items-center px-6 text-center text-sm text-slate-500"
-            aria-live="polite"
-          >
-            {store.storageView.nodes.status === 'loading'
-              ? 'Loading folders…'
-              : store.searchTerm
-                ? 'No files or folders match this search.'
-                : store.storageView.rootId === null
-                  ? 'Add a music folder in Settings to browse it here.'
-                  : 'This folder has no indexed music.'}
+      <div
+        class="folder-tree"
+        role="tree"
+        aria-label="Music folders"
+        aria-activedescendant={rows.value[activeIndex.value] ? rowId(rows.value[activeIndex.value].key) : undefined}
+        tabIndex={0}
+        ref={treeRef}
+      >
+        {!rows.value.length && (
+          <p class="folder-tree-empty" role="status">
+            {store.searchTerm ? 'No files or folders match this search.' : 'Add a music folder to browse it here.'}
+            {!store.searchTerm && (
+              <Link class="metadata-link" href="/settings/library/">
+                Manage folders
+              </Link>
+            )}
           </p>
         )}
         <VirtualList
-          numItems={store.storageView.nodes.total}
+          numItems={rows.value.length}
           itemHeight={ROW_HEIGHT}
-          scrollToRow={store.storageView.cursorIdx}
-          onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
+          onRangeChange={$((start, end) => {
+            for (const row of rows.value.slice(start, end + 1)) {
+              if (row.type === 'more') void controller.value?.load(row.parent)
+            }
+          })}
           renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-            const node = storageNodeAt(store.storageView.nodes, index)
-            if (!node) return <div class="bg-gray-900" style={{ ...style, height: `${ROW_HEIGHT}px` }} />
-            const highlighted = store.storageView.cursorIdx === index
-            const isContainer = node.kind !== 'track'
-
+            const row = rows.value[index]
+            if (!row) return null
+            const node = row.type === 'node' ? row.node : undefined
+            const expandable = Boolean(node && node.kind !== 'track')
+            const expanded = expandable ? Boolean(tree.expanded[row.key]) : undefined
+            const selectable = isFolderRowSelectable(row)
             return (
-              <button
-                key={`${node.rootId}:${node.relativePath}:${node.kind}`}
-                onDblClick$={() => (isContainer ? openNode(node) : playNode(node))}
-                onClick$={() => (store.storageView.cursorIdx = index)}
-                style={{ ...style, height: `${ROW_HEIGHT}px` }}
-                class={`flex w-full items-center gap-3 truncate px-3 text-left text-sm hover:bg-[rgba(0,0,0,.15)]
-                  ${highlighted && '!bg-gray-800'}`}
+              <div
+                key={row.key}
+                id={rowId(row.key)}
+                role="treeitem"
+                class={['desktop-list-row', 'folder-tree-row', { 'folder-tree-status': !node }]}
+                aria-level={row.depth}
+                aria-posinset={row.type === 'node' ? row.index + 1 : undefined}
+                aria-setsize={row.type === 'node' ? row.count : undefined}
+                aria-expanded={expanded}
+                aria-selected={selectable ? index === activeIndex.value : undefined}
+                aria-disabled={!selectable}
+                style={{ ...style, '--folder-depth': String(row.depth - 1), height: `${ROW_HEIGHT}px` }}
+                title={node?.kind === 'root' ? node.displayPath : node?.name}
+                onClick$={(event) => {
+                  if (!selectable) return
+                  treeRef.value?.focus({ preventScroll: true })
+                  selected.value = row.key
+                  if (!node) void controller.value?.load(row.parent)
+                  else if (expandable && event.detail <= 1) {
+                    if (expanded) controller.value?.collapse(node)
+                    else void controller.value?.expand(node)
+                  }
+                }}
+                onDblClick$={() => {
+                  if (node?.kind === 'track') void playNode(node)
+                }}
               >
-                <span class={`w-4 shrink-0 text-slate-700 ${highlighted && '!text-gray-600'}`} aria-hidden="true">
-                  {node.kind === 'root' ? <OpenFolder /> : node.kind === 'directory' ? <ClosedFolder /> : null}
-                </span>
-                <span class="relative min-w-0 flex-1 truncate">
-                  <span class="absolute right-full pr-4">
-                    {node.songId && store.playback.current?.id === node.songId && <SoundBars show />}
+                {node ? (
+                  <>
+                    <span class="folder-tree-toggle" aria-hidden="true">
+                      {expandable && (
+                        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor">
+                          <path d="m6 4 4 4-4 4" />
+                        </svg>
+                      )}
+                    </span>
+                    <span class="folder-tree-icon" aria-hidden="true">
+                      {node.songId && node.songId === store.playback.current?.id ? (
+                        <SoundBars show />
+                      ) : (
+                        <NavigationIcon name={expandable ? 'folder' : 'songs'} />
+                      )}
+                    </span>
+                    <span class="folder-tree-name">{node.name}</span>
+                    {expandable && (
+                      <span class="folder-tree-count">
+                        {node.trackCount.toLocaleString()} {node.trackCount === 1 ? 'track' : 'tracks'}
+                      </span>
+                    )}
+                  </>
+                ) : row.type === 'error' ? (
+                  <span role="alert">
+                    {row.text} <strong>Retry</strong>
                   </span>
-                  {node.name}
-                </span>
-                <span class="shrink-0 text-xs text-slate-500">
-                  {node.trackCount} {node.trackCount === 1 ? 'track' : 'tracks'}
-                </span>
-              </button>
+                ) : (
+                  row.type !== 'node' && <span>{row.text}</span>
+                )}
+              </div>
             )
           })}
         />
@@ -174,3 +253,5 @@ export default component$(() => {
     </section>
   )
 })
+
+export const head: DocumentHead = { title: 'Folders · Jukebox' }

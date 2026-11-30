@@ -97,8 +97,12 @@ describe('Songs list', () => {
     await render(<Harness />)
     const header = screen.querySelector('.songs-column-heading')!
     await userEvent(header.querySelector('button')!, 'click')
-    expect(header.getAttribute('aria-sort')).toBe('ascending')
+    await vi.waitFor(() =>
+      expect(screen.querySelector('.songs-column-heading')?.getAttribute('aria-sort')).toBe('ascending')
+    )
     await userEvent(header.querySelector('button')!, 'click')
-    expect(header.getAttribute('aria-sort')).toBe('descending')
+    await vi.waitFor(() =>
+      expect(screen.querySelector('.songs-column-heading')?.getAttribute('aria-sort')).toBe('descending')
+    )
   })
 })

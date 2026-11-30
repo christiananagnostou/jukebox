@@ -46,8 +46,10 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
-      - name: Install mobile test browsers
+      - name: Install test browsers
         run: npx playwright install --with-deps chromium webkit
+      - name: Desktop navigation and request budgets
+        run: npm run test.desktop
       - name: Compiled mobile playback and offline regression tests
         run: npm run test.mobile
 

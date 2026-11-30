@@ -7,6 +7,7 @@ export default component$(() => {
   const store = useContext(StoreContext)
   const location = useLocation()
   const isJellyfin = useComputed$(() => location.url.pathname.startsWith('/jellyfin/'))
+  const isFolders = useComputed$(() => location.url.pathname.startsWith('/storage/'))
   const searchInput = useSignal<HTMLInputElement>()
 
   useOnWindow(
@@ -38,7 +39,6 @@ export default component$(() => {
     store.artistView.artistIdx = 0
     store.artistView.albumIdx = 0
     store.artistView.trackIdx = 0
-    store.storageView.cursorIdx = 0
   })
 
   const focusSearch = $(() => {
@@ -80,7 +80,9 @@ export default component$(() => {
           type="search"
           name="Search"
           id="search-input"
-          placeholder={isJellyfin.value ? 'Search Jellyfin' : 'Search your library'}
+          placeholder={
+            isJellyfin.value ? 'Search Jellyfin' : isFolders.value ? 'Search folders' : 'Search your library'
+          }
           value={store.searchTerm}
           autoComplete="off"
           autoCorrect="off"

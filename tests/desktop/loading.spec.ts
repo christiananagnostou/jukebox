@@ -1,0 +1,96 @@
+import { expect, test, type Page } from '@playwright/test'
+import { finishRouteCheck, mockDesktop, recordedCalls } from './fixtures'
+
+function measureTab(page: Page, label: string, firstRow: string) {
+  return page.evaluate(
+    ({ label, firstRow }) =>
+      new Promise<{ ms: number; showedLoading: boolean }>((resolve, reject) => {
+        const workspace = document.querySelector('.jellyfin-workspace')!
+        const button = [...workspace.querySelectorAll<HTMLButtonElement>('.jellyfin-tabs button')].find(
+          (candidate) => candidate.textContent?.trim() === label
+        )!
+        const start = performance.now()
+        let showedLoading = false
+        const observer = new MutationObserver(() => {
+          showedLoading ||= Boolean(workspace.querySelector('.jellyfin-content[aria-busy="true"]'))
+          const row = workspace.querySelector('.album-card-title, .jellyfin-open')
+          if (!row?.textContent?.includes(firstRow) || button.getAttribute('aria-pressed') !== 'true') return
+          observer.disconnect()
+          clearTimeout(deadline)
+          resolve({ ms: Math.round(performance.now() - start), showedLoading })
+        })
+        const deadline = setTimeout(() => {
+          observer.disconnect()
+          reject(new Error(`No results for ${label}`))
+        }, 5000)
+        observer.observe(workspace, { subtree: true, childList: true, attributes: true })
+        button.click()
+      }),
+    { label, firstRow }
+  )
+}
+
+test('revisits all Jellyfin tabs without showing loading or requesting their pages again', async ({ page }) => {
+  await mockDesktop(page)
+  await page.goto('/jellyfin/')
+  await expect(page.getByRole('button', { name: 'Open album Album 1', exact: true })).toBeVisible()
+
+  const cold = [await measureTab(page, 'Artists', 'Artist 1'), await measureTab(page, 'Songs', 'Track 1')]
+  const warm = [
+    await measureTab(page, 'Albums', 'Album 1'),
+    await measureTab(page, 'Artists', 'Artist 1'),
+    await measureTab(page, 'Songs', 'Track 1'),
+  ]
+  const calls = (await recordedCalls(page)).filter((call) => call.command.startsWith('jellyfin_'))
+  console.log(
+    JSON.stringify({
+      cold,
+      warm,
+      items: calls.filter((call) => call.command === 'jellyfin_query').length,
+      artwork: calls.filter((call) => call.command === 'jellyfin_artwork_urls').length,
+      bytes: calls.reduce((sum, call) => sum + call.bytes, 0),
+    })
+  )
+  expect(calls.filter((call) => call.command === 'jellyfin_query')).toHaveLength(3)
+  expect(calls.filter((call) => call.command === 'jellyfin_artwork_urls')).toHaveLength(0)
+  expect(warm.every((sample) => !sample.showedLoading)).toBe(true)
+
+  await page.getByRole('button', { name: 'Refresh music', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Play Track 1', exact: true })).toBeVisible()
+  await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.getByRole('button', { name: 'Refresh music', exact: true })).toBeEnabled()
+  expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_query')).toHaveLength(4)
+
+  const localRequests = async () => (await recordedCalls(page)).filter((call) => call.command === 'query_tracks').length
+  const initialRequests = await localRequests()
+  await page.keyboard.press('/')
+  const search = page.getByRole('searchbox', { name: 'Search your music library' })
+  await expect(search).toBeFocused()
+  await search.fill('Live')
+  await expect(page.getByRole('button', { name: 'Play Live Track 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Songs', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  expect(await localRequests()).toBe(initialRequests)
+})
+
+test('loads local status independently, reuses it on return and rechecks both on request', async ({ page }) => {
+  await mockDesktop(page, true)
+  await page.goto('/remote/')
+  await expect(page.getByText('Local player running', { exact: true })).toBeVisible()
+  await expect(page.getByText('Checking Tailscale…', { exact: true })).toBeVisible()
+  await expect(page.getByText('Install Tailscale', { exact: false })).toHaveCount(0)
+  await finishRouteCheck(page)
+  await expect(page.getByRole('button', { name: 'Start private listening' })).toBeEnabled()
+
+  const statusCalls = async () =>
+    (await recordedCalls(page)).filter((call) =>
+      ['get_remote_access_status', 'get_tailscale_status'].includes(call.command)
+    )
+  await page.getByRole('link', { name: 'Songs', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Songs', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: 'Remote listening', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Start private listening' })).toBeEnabled()
+  expect(await statusCalls()).toHaveLength(2)
+  await page.getByRole('button', { name: 'Check status', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Check status', exact: true })).toBeEnabled()
+  expect(await statusCalls()).toHaveLength(4)
+})

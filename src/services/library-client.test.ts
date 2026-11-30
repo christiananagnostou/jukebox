@@ -4,7 +4,7 @@ const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 
-import type { LibraryCatalogState, Song, StorageNode } from '~/App'
+import type { LibraryCatalogState, Song } from '~/App'
 import {
   aggregateItemAt,
   AggregatePager,
@@ -22,8 +22,6 @@ import {
   queryStorage,
   queryTracks,
   resolvePlaybackTracks,
-  storageNodeAt,
-  StoragePager,
   type TrackPageFetcher,
 } from './library-client'
 
@@ -298,42 +296,6 @@ describe('AggregatePager', () => {
     expect(requests).toEqual([0, 100, 0])
     expect(catalog.revision).toBe(2)
     expect(catalog.pages['1']).toBeUndefined()
-  })
-})
-
-describe('StoragePager', () => {
-  const storageState = (): AggregateCatalogState<StorageNode> => ({
-    error: '',
-    pages: {},
-    revision: 0,
-    status: 'loading',
-    total: 0,
-  })
-
-  it('preserves root and parent filters while paging bounded directory rows', async () => {
-    const requests: Array<{ offset: number; parent: string; rootId?: number }> = []
-    const catalog = storageState()
-    const pager = new StoragePager(catalog, async (query) => {
-      requests.push({ offset: query.offset, parent: query.parent, rootId: query.rootId })
-      const node: StorageNode = {
-        displayPath: '/Music/Albums/Live',
-        kind: 'directory',
-        name: 'Live',
-        relativePath: 'Albums/Live',
-        rootId: 4,
-        trackCount: 12,
-      }
-      return { items: [node], revision: 5, total: 201 }
-    })
-
-    await pager.reset({ direction: 'asc', parent: 'Albums', q: '', rootId: 4 })
-    await pager.ensureRange(200, 200)
-
-    expect(requests).toEqual([
-      { offset: 0, parent: 'Albums', rootId: 4 },
-      { offset: 200, parent: 'Albums', rootId: 4 },
-    ])
-    expect(storageNodeAt(catalog, 200)?.relativePath).toBe('Albums/Live')
   })
 })
 

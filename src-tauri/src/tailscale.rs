@@ -196,7 +196,11 @@ async fn load_runtime_with<R: CommandRunner>(
             continue;
         }
         let Some(status) = runner
-            .run(&binary, &["status", "--json"], STATUS_COMMAND_TIMEOUT)
+            .run(
+                &binary,
+                &["status", "--json", "--peers=false"],
+                STATUS_COMMAND_TIMEOUT,
+            )
             .await
         else {
             if binary.is_absolute() {

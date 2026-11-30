@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { $, noSerialize, useSignal, useTask$, useVisibleTask$, type NoSerialize } from '@builder.io/qwik'
+import { $, noSerialize, useSignal, useTask$, useVisibleTask$, type NoSerialize, type Signal } from '@builder.io/qwik'
 
 import type {
   AggregateCatalogState,
@@ -305,6 +305,8 @@ interface OffsetQuery {
   offset: number
 }
 
+export type AggregateCatalogSnapshot<Item> = Pick<AggregateCatalogState<Item>, 'pages' | 'total' | 'revision'>
+
 type OffsetPageFetcher<Item, Query extends OffsetQuery> = (query: Query) => Promise<AggregatePage<Item>>
 
 export class OffsetPager<Item, Query extends OffsetQuery> {
@@ -324,6 +326,18 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.query = query
     this.queryKey = queryKey
     return this.enqueueRange(0, 0, this.beginQuery())
+  }
+
+  restore(query: Omit<Query, 'limit' | 'offset'>, snapshot: AggregateCatalogSnapshot<Item>): void {
+    this.generation += 1
+    this.query = query
+    this.queryKey = JSON.stringify(query)
+    this.queue = Promise.resolve()
+    this.state.pages = { ...snapshot.pages }
+    this.state.revision = snapshot.revision
+    this.state.total = snapshot.total
+    this.state.error = ''
+    this.state.status = 'ready'
   }
 
   reload(): Promise<void> {
@@ -410,14 +424,10 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
 
 export class AggregatePager<Item> extends OffsetPager<Item, AggregateQuery> {}
 
-export class StoragePager extends OffsetPager<StorageNode, StorageQuery> {}
-
 export function aggregateItemAt<Item>(state: AggregateCatalogState<Item>, index: number): Item | undefined {
   const pageIndex = Math.floor(index / AGGREGATE_PAGE_SIZE)
   return state.pages[String(pageIndex)]?.[index % AGGREGATE_PAGE_SIZE]
 }
-
-export const storageNodeAt = aggregateItemAt<StorageNode>
 
 export function catalogQuery(searchTerm: string, sorting: Store['sorting']): Omit<TrackQuery, 'cursor' | 'limit'> {
   if (sorting === 'default') return { direction: 'asc', q: searchTerm, sort: 'default' }
@@ -604,7 +614,7 @@ export async function loadTrackSelection(
   return songs
 }
 
-export function useLibraryCatalog(store: Store) {
+export function useLibraryCatalog(store: Store, songsPage: Signal<boolean>) {
   const pager = useSignal<NoSerialize<LibraryPager>>()
   const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
 
@@ -618,7 +628,7 @@ export function useLibraryCatalog(store: Store) {
   useVisibleTask$(({ cleanup }) => {
     const controller = new LibraryPager(store.libraryCatalog)
     pager.value = noSerialize(controller)
-    void controller.reset(store.searchTerm, store.sorting)
+    void controller.reset(songsPage.value ? store.searchTerm : '', store.sorting)
 
     cleanup(() => {
       controller.dispose()
@@ -627,7 +637,7 @@ export function useLibraryCatalog(store: Store) {
   })
 
   useTask$(({ cleanup, track }) => {
-    const searchTerm = track(() => store.searchTerm)
+    const searchTerm = track(() => (songsPage.value ? store.searchTerm : ''))
     const sorting = track(() => store.sorting)
 
     const timeout = setTimeout(() => {

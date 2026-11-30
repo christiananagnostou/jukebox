@@ -59,16 +59,12 @@ export default component$((props: Props) => {
   const viewportHeight = useSignal(0)
   const scrollRef = useSignal<HTMLDivElement>()
   const innerHeight = useComputed$(() => props.numItems * props.itemHeight)
+  const range = useSignal(computeVirtualRange(0, 0, props.itemHeight, props.numItems, props.overscan ?? 10))
+  const viewportReady = useComputed$(() => viewportHeight.value > 0)
   const visibleIndexes = useComputed$(() => {
-    const range = computeVirtualRange(
-      scrollTop.value,
-      viewportHeight.value,
-      props.itemHeight,
-      props.numItems,
-      props.overscan ?? 10
-    )
-    if (range.endIndex < range.startIndex) return []
-    return Array.from({ length: range.endIndex - range.startIndex + 1 }, (_, offset) => range.startIndex + offset)
+    const { startIndex, endIndex } = range.value
+    if (endIndex < startIndex) return []
+    return Array.from({ length: endIndex - startIndex + 1 }, (_, offset) => startIndex + offset)
   })
 
   useVisibleTask$(({ cleanup }) => {
@@ -106,15 +102,23 @@ export default component$((props: Props) => {
     const count = track(() => props.numItems)
     const itemHeight = track(() => props.itemHeight)
     const overscan = track(() => props.overscan ?? 10)
-    if (!props.onRangeChange || !count || !height) return
+    const next = computeVirtualRange(top, height, itemHeight, count, overscan)
+    if (next.startIndex !== range.value.startIndex || next.endIndex !== range.value.endIndex) {
+      range.value = next
+    }
+  })
 
-    const range = computeVirtualRange(top, height, itemHeight, count, overscan)
-    void props.onRangeChange(range.startIndex, range.endIndex)
+  useTask$(({ track }) => {
+    const { startIndex, endIndex } = track(() => range.value)
+    const ready = track(() => viewportReady.value)
+    if (ready && startIndex <= endIndex) void props.onRangeChange?.(startIndex, endIndex)
   })
 
   const onScroll = $((_: UIEvent, element: HTMLDivElement) => {
-    scrollTop.value = element.scrollTop
-    void props.onScrollPositionChange?.(element.scrollTop)
+    const top = element.scrollTop
+    if (top === scrollTop.value) return
+    scrollTop.value = top
+    void props.onScrollPositionChange?.(top)
   })
 
   return (
