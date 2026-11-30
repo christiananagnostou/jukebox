@@ -1,6 +1,6 @@
 //! Music-only Jellyfin boundary. Credentials never leave Rust or enter the local catalog.
 use axum::{
-    body::Body,
+    body::{to_bytes, Body},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -8,14 +8,17 @@ use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 const AUTH: &str = "MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceId=\"jukebox-music\", Version=\"0.1.0\"";
 const MAX_JSON: usize = 2 * 1024 * 1024;
 
+#[path = "jellyfin_artwork.rs"]
+mod artwork;
 #[path = "jellyfin_credentials.rs"]
 mod credentials;
+use artwork::{ArtworkCache, Cover, CoverKey, MAX_COVER_BYTES};
 #[cfg(test)]
 use credentials::MemoryCredentials;
 use credentials::{access, CredentialStore, OsCredentials};
@@ -44,6 +47,7 @@ struct Session {
     client: Client,
     cancel: CancellationToken,
     authorization: String,
+    artwork: Arc<Mutex<ArtworkCache>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -177,7 +181,11 @@ pub struct MusicItem {
     pub track_number: u32,
     pub codec: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    year: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     artwork: Option<String>,
+    #[serde(skip)]
+    image_tags: Option<ImageTags>,
 }
 #[derive(Serialize)]
 pub struct MusicPage {
@@ -210,6 +218,13 @@ struct Item {
     index_number: Option<u32>,
     container: Option<String>,
     album_id: Option<String>,
+    production_year: Option<u32>,
+    image_tags: Option<ImageTags>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ImageTags {
+    primary: Option<String>,
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
@@ -338,6 +353,7 @@ impl JellyfinState {
                 client: http_client()?,
                 cancel: CancellationToken::new(),
                 authorization,
+                artwork: Arc::default(),
             }))
         }
         .await;
@@ -456,6 +472,7 @@ impl JellyfinState {
             mobile,
             cancel: CancellationToken::new(),
             authorization,
+            artwork: Arc::default(),
         };
         let mut inner = self.0.write().await;
         if inner.generation != generation {
@@ -571,7 +588,6 @@ impl JellyfinState {
             ("ParentId", library),
             ("Recursive", "true"),
             ("IncludeItemTypes", item_types),
-            ("EnableImages", "false"),
             ("EnableUserData", "false"),
         ]))
     }
@@ -586,6 +602,7 @@ impl JellyfinState {
             Self::library_request(s, library, "Items", item_types)?.query(&[
                 ("Ids", id),
                 ("Limit", "1"),
+                ("EnableImages", "false"),
                 ("EnableTotalRecordCount", "false"),
             ]),
         )
@@ -600,7 +617,11 @@ impl JellyfinState {
         Ok(item)
     }
 
-    async fn query_session(s: &Session, query: &MusicQuery) -> Result<MusicPage, JellyfinError> {
+    async fn query_session(
+        s: &Session,
+        query: &MusicQuery,
+        desktop: bool,
+    ) -> Result<MusicPage, JellyfinError> {
         let item_type = match query.kind.as_str() {
             "tracks" => "Audio",
             "albums" => "MusicAlbum",
@@ -635,6 +656,14 @@ impl JellyfinState {
             .query(&[
                 ("SearchTerm", query.search.as_str()),
                 (
+                    "EnableImages",
+                    if desktop && item_type == "MusicAlbum" {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
+                (
                     "SortBy",
                     if query.album.is_empty() {
                         "SortName"
@@ -645,6 +674,9 @@ impl JellyfinState {
                 ("SortOrder", "Ascending"),
             ])
             .query(&[("StartIndex", query.offset), ("Limit", query.limit)]);
+        if desktop && item_type == "MusicAlbum" {
+            request = request.query(&[("EnableImageTypes", "Primary"), ("ImageTypeLimit", "1")]);
+        }
         if !query.album.is_empty() {
             request = request.query(&[("AlbumIds", &query.album)]);
         }
@@ -679,7 +711,11 @@ impl JellyfinState {
                     duration: format!("{}:{:02}", seconds / 60, seconds % 60),
                     track_number: i.index_number.unwrap_or_default(),
                     codec: i.container.unwrap_or_default().to_ascii_lowercase(),
+                    year: i
+                        .production_year
+                        .filter(|year| *year > 0 && item_type == "MusicAlbum"),
                     artwork: None,
+                    image_tags: i.image_tags,
                 }
             })
             .collect();
@@ -690,7 +726,116 @@ impl JellyfinState {
     }
     pub async fn query(&self, query: MusicQuery, mobile: bool) -> Result<MusicPage, JellyfinError> {
         let s = self.session(mobile).await?;
-        self.finish(&s, Self::query_session(&s, &query).await).await
+        self.finish(&s, Self::query_session(&s, &query, false).await)
+            .await
+    }
+
+    async fn desktop_query(
+        &self,
+        query: MusicQuery,
+        artwork_url: impl Fn(&str, Option<&str>) -> String,
+    ) -> Result<MusicPage, JellyfinError> {
+        let s = self.session(false).await?;
+        let mut page = self
+            .finish(&s, Self::query_session(&s, &query, true).await)
+            .await?;
+        let mut artwork = s.artwork.lock().await;
+        for item in &mut page.items {
+            if item.kind == "tracks" {
+                item.artwork = Some(artwork_url(&item.id, None));
+            } else if item.kind == "albums" {
+                let tag = item
+                    .image_tags
+                    .as_ref()
+                    .and_then(|tags| tags.primary.as_deref());
+                // Older servers may omit ImageTags. A supplied empty map confirms there is no cover.
+                if item.image_tags.is_some() && tag.is_none_or(str::is_empty) {
+                    continue;
+                }
+                let tag = tag.filter(|tag| valid_id(tag));
+                artwork.grant_album(CoverKey {
+                    item: item.id.clone(),
+                    version: tag.map(str::to_owned),
+                });
+                item.artwork = Some(artwork_url(&item.id, tag));
+            }
+        }
+        Ok(page)
+    }
+
+    pub(crate) async fn desktop_artwork(
+        &self,
+        id: &str,
+        version: Option<&str>,
+    ) -> Result<Response, JellyfinError> {
+        let s = self.session(false).await?;
+        let (_, item_id) = s.parse_identity(id)?;
+        if version.is_some_and(|tag| !valid_id(tag)) {
+            return Err(JellyfinError::invalid());
+        }
+        let key = CoverKey {
+            item: id.to_owned(),
+            version: version.map(str::to_owned),
+        };
+        let granted = {
+            let mut artwork = s.artwork.lock().await;
+            if let Some(cover) = artwork.get(&key) {
+                return Ok(cover.response());
+            }
+            artwork.permits_album(&key)
+        };
+        let headers = HeaderMap::new();
+        let response = if granted {
+            self.fetch_media(&s, Self::cover_request(&s, item_id, version)?, &headers)
+                .await?
+        } else {
+            self.media_for_session(&s, id, true, &headers).await?
+        };
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .filter(|value| {
+                value.to_str().is_ok_and(|value| {
+                    value.starts_with("image/") && !value.starts_with("image/svg")
+                })
+            })
+            .cloned()
+            .ok_or_else(JellyfinError::invalid)?;
+        if response.status() != StatusCode::OK
+            || response
+                .headers()
+                .get("content-length")
+                .and_then(|length| length.to_str().ok())
+                .and_then(|length| length.parse::<usize>().ok())
+                .is_some_and(|length| length > MAX_COVER_BYTES)
+        {
+            return Ok(response);
+        }
+        let bytes = to_bytes(response.into_body(), MAX_COVER_BYTES)
+            .await
+            .map_err(|_| JellyfinError::unavailable())?;
+        self.finish(&s, Ok(())).await?;
+        if bytes.is_empty() {
+            return Err(JellyfinError::invalid());
+        }
+        let cover = Cover::new(content_type, bytes);
+        s.artwork.lock().await.insert(key, cover.clone());
+        Ok(cover.response())
+    }
+
+    fn cover_request(
+        s: &Session,
+        item: &str,
+        tag: Option<&str>,
+    ) -> Result<reqwest::RequestBuilder, JellyfinError> {
+        let request = s
+            .request(&format!("Items/{item}/Images/Primary"))?
+            .query(&[("MaxWidth", "600"), ("MaxHeight", "600")]);
+        Ok(if let Some(tag) = tag {
+            request.query(&[("Tag", tag)])
+        } else {
+            request
+        })
     }
     pub async fn media(
         &self,
@@ -700,12 +845,22 @@ impl JellyfinState {
         mobile: bool,
     ) -> Result<Response, JellyfinError> {
         let s = self.session(mobile).await?;
+        self.media_for_session(&s, id, artwork, headers).await
+    }
+
+    async fn media_for_session(
+        &self,
+        s: &Session,
+        id: &str,
+        artwork: bool,
+        headers: &HeaderMap,
+    ) -> Result<Response, JellyfinError> {
         let (library, item_id) = s.parse_identity(id)?;
-        self.finish(&s, Self::require_music_root(&s, library).await)
+        self.finish(s, Self::require_music_root(s, library).await)
             .await?;
         let item_types = if artwork { "Audio,MusicAlbum" } else { "Audio" };
         let item = self
-            .finish(&s, Self::media_item(&s, library, item_id, item_types).await)
+            .finish(s, Self::media_item(s, library, item_id, item_types).await)
             .await?;
         let direct = matches!(
             item.container
@@ -720,7 +875,7 @@ impl JellyfinState {
                 .as_deref()
                 .filter(|album| item.kind == "Audio" && valid_id(album))
             {
-                self.finish(&s, Self::media_item(&s, library, album, "MusicAlbum").await)
+                self.finish(s, Self::media_item(s, library, album, "MusicAlbum").await)
                     .await?;
                 album
             } else {
@@ -729,28 +884,30 @@ impl JellyfinState {
         } else {
             item_id
         };
-        let path = if artwork {
-            format!("Items/{image_item}/Images/Primary")
-        } else if direct {
-            format!("Audio/{item_id}/stream")
+        let request = if artwork {
+            Self::cover_request(s, image_item, None)?
         } else {
-            format!("Audio/{item_id}/stream.mp3")
-        };
-        let mut request = s.request(&path)?;
-        if artwork {
-            request = request.query(&[("MaxWidth", "600"), ("MaxHeight", "600")]);
-        } else {
-            request = request.query(&[
+            let stream = if direct { "stream" } else { "stream.mp3" };
+            s.request(&format!("Audio/{item_id}/{stream}"))?.query(&[
                 ("UserId", s.user.as_str()),
                 ("AudioCodec", "mp3"),
                 ("AudioBitRate", "320000"),
                 ("Static", if direct { "true" } else { "false" }),
-            ]);
-        }
+            ])
+        };
+        self.fetch_media(s, request, headers).await
+    }
+
+    async fn fetch_media(
+        &self,
+        s: &Session,
+        mut request: reqwest::RequestBuilder,
+        headers: &HeaderMap,
+    ) -> Result<Response, JellyfinError> {
         if let Some(range) = headers.get("range") {
             request = request.header("Range", range);
         }
-        let upstream = self.finish(&s, checked(request.send().await).await).await?;
+        let upstream = self.finish(s, checked(request.send().await).await).await?;
         let mut response = Response::builder()
             .status(upstream.status())
             .header("Cache-Control", "no-store")
@@ -769,7 +926,7 @@ impl JellyfinState {
             .body(Body::from_stream(
                 upstream
                     .bytes_stream()
-                    .take_until(s.cancel.cancelled_owned()),
+                    .take_until(s.cancel.clone().cancelled_owned()),
             ))
             .map_err(|_| JellyfinError::unavailable())
     }
@@ -812,11 +969,9 @@ pub async fn jellyfin_query(
     assets: tauri::State<'_, crate::playback_assets::PlaybackAssetServer>,
     query: MusicQuery,
 ) -> Result<MusicPage, JellyfinError> {
-    let mut page = state.query(query, false).await?;
-    for item in page.items.iter_mut().filter(|item| item.kind != "artists") {
-        item.artwork = Some(assets.artwork_url(&item.id));
-    }
-    Ok(page)
+    state
+        .desktop_query(query, |id, tag| assets.artwork_url(id, tag))
+        .await
 }
 
 #[cfg(test)]

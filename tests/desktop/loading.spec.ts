@@ -13,7 +13,7 @@ function measureTab(page: Page, label: string, firstRow: string) {
         let showedLoading = false
         const observer = new MutationObserver(() => {
           showedLoading ||= Boolean(workspace.querySelector('.jellyfin-content[aria-busy="true"]'))
-          const row = workspace.querySelector('.album-card-title, .jellyfin-open')
+          const row = workspace.querySelector('.album-card-title, .library-browse-row, .songs-title')
           if (!row?.textContent?.includes(firstRow) || button.getAttribute('aria-pressed') !== 'true') return
           observer.disconnect()
           clearTimeout(deadline)
@@ -56,7 +56,7 @@ test('revisits all Jellyfin tabs without showing loading or requesting their pag
   expect(warm.every((sample) => !sample.showedLoading)).toBe(true)
 
   await page.getByRole('button', { name: 'Refresh music', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Play Track 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toBeVisible()
   await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
   await expect(page.getByRole('button', { name: 'Refresh music', exact: true })).toBeEnabled()
   expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_query')).toHaveLength(4)
@@ -67,7 +67,7 @@ test('revisits all Jellyfin tabs without showing loading or requesting their pag
   const search = page.getByRole('searchbox', { name: 'Search your music library' })
   await expect(search).toBeFocused()
   await search.fill('Live')
-  await expect(page.getByRole('button', { name: 'Play Live Track 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Play Live Track 1 by Fixture artist', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Songs', exact: true })).toHaveAttribute('aria-pressed', 'true')
   expect(await localRequests()).toBe(initialRequests)
 })

@@ -9,8 +9,12 @@ import {
   type NoSerialize,
 } from '@builder.io/qwik'
 import { Link, useLocation, type DocumentHead } from '@builder.io/qwik-city'
-import type { ListItemStyle } from '~/App'
-import AlbumPlayButton from '~/components/library/AlbumPlayButton'
+import { AlbumCard, AlbumCardPlaceholder } from '~/components/library/AlbumCard'
+import { AlbumGrid } from '~/components/library/AlbumGrid'
+import { BrowseRow, BROWSE_ROW_HEIGHT } from '~/components/library/BrowseRow'
+import { SONG_COLUMNS } from '~/components/library/columns'
+import { SongRow } from '~/components/library/SongRow'
+import { SongTable, SONG_ROW_HEIGHT } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { loadJellyfinAlbum } from '~/jellyfin/playback'
 import VirtualList from '~/components/Shared/VirtualList'
@@ -28,8 +32,8 @@ import {
   AGGREGATE_PAGE_SIZE,
   type AggregateCatalogState,
 } from '~/services/library-client'
-import { MusicNote } from '~/components/svg/MusicNote'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { artistDestination } from '~/services/library-destination'
 import {
   jellyfinError,
   jellyfinItemId,
@@ -42,6 +46,9 @@ import {
   type JellyfinQuery,
 } from '~/services/jellyfin'
 import { StoreActionsContext, StoreContext } from '../layout'
+
+const SONGS = ['title', 'artist', 'album', 'duration', 'queue'] as const
+const ALBUM_SONGS = ['track', ...SONGS] as const
 
 function emptyCatalog(): AggregateCatalogState<JellyfinItem> {
   return { error: '', pages: {}, revision: 0, status: 'loading', total: 0 }
@@ -75,20 +82,6 @@ export default component$(() => {
   const pager = useSignal<NoSerialize<AggregatePager<JellyfinItem>>>()
   const pages = useSignal<NoSerialize<JellyfinPageCache>>()
   const visibleRange = useSignal({ start: 0, end: 0 })
-  const containerRef = useSignal<HTMLDivElement>()
-  const grid = useStore({ numCols: 4, rowHeight: 260 })
-  useVisibleTask$(({ cleanup, track }) => {
-    const container = track(() => containerRef.value)
-    if (!container) return
-    const observer = new ResizeObserver(([entry]) => {
-      const width = entry.contentRect.width
-      if (width <= 0) return
-      grid.numCols = Math.max(1, Math.floor((width + 16) / 196))
-      grid.rowHeight = (width - (grid.numCols - 1) * 16) / grid.numCols + 62
-    })
-    observer.observe(container)
-    cleanup(() => observer.disconnect())
-  })
   const generation = useSignal(0)
   const playbackGeneration = useSignal(0)
   const queryPlaybackPage = $((query: JellyfinQuery) => pages.value?.load(query) ?? jellyfinQuery(query))
@@ -293,6 +286,24 @@ export default component$(() => {
       if (request === playbackGeneration.value) state.pendingAlbum = ''
     }
   })
+  const rememberScroll = $((top: number) => {
+    state.scrollTop = top
+  })
+  const loadRange = $((start: number, end: number) => {
+    visibleRange.value = { start, end }
+    return pager.value?.ensureRange(start, end)
+  })
+  const queueSong = $(async (item: JellyfinItem) => {
+    try {
+      await actions.enqueueSong(jellyfinSong(item))
+    } catch (error) {
+      state.playbackError = jellyfinError(error)
+    }
+  })
+  const showResults =
+    !state.loading && state.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
+  const trackColumns = state.album ? ALBUM_SONGS : SONGS
+
   return (
     <section class="desktop-page jellyfin-workspace" aria-labelledby="jellyfin-title">
       <PageToolbar title="Jellyfin" id="jellyfin-title">
@@ -395,22 +406,17 @@ export default component$(() => {
             <span class="sr-only" role="status">
               Loading music…
             </span>
-            <div class="jellyfin-skeleton" data-layout={state.kind === 'albums' ? 'grid' : 'rows'} aria-hidden="true">
-              {Array.from({ length: 12 }, (_, index) =>
-                state.kind === 'albums' ? (
-                  <div class="album-card album-card-loading" key={index}>
-                    <div class="album-card-cover" />
-                    <div class="album-card-details">
-                      <span class="album-card-loading-line" />
-                    </div>
-                  </div>
-                ) : (
+            {state.kind === 'albums' ? (
+              <AlbumGrid count={12} renderItem={AlbumCardPlaceholder} />
+            ) : (
+              <div class="jellyfin-skeleton" aria-hidden="true">
+                {Array.from({ length: 12 }, (_, index) => (
                   <div key={index}>
                     <span class="album-card-loading-line" />
                   </div>
-                )
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </>
         )}
         {!state.loading &&
@@ -477,160 +483,98 @@ export default component$(() => {
             )}
           </div>
         )}
-        {!state.loading && state.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state) && (
-          <div
-            class={['jellyfin-virtual-results', state.kind === 'albums' && 'jellyfin-album-results']}
-            ref={containerRef}
-          >
-            {state.kind === 'tracks' && (
-              <div class="jellyfin-list-header">
-                <span>#</span>
-                <span>Title</span>
-                <span>Album</span>
-                <span>Time</span>
-                <span />
+        {showResults && (
+          <div class="jellyfin-virtual-results">
+            {state.kind === 'albums' ? (
+              <AlbumGrid
+                key={state.viewKey}
+                count={catalog.total}
+                initialScrollTop={state.restoreTop}
+                onScrollPositionChange={rememberScroll}
+                onRangeChange={loadRange}
+                renderItem={component$(({ index, priority }) => {
+                  const album = aggregateItemAt(catalog, index)
+                  if (!album) return <AlbumCardPlaceholder />
+                  const artist = artistDestination(album.artist)
+                  return (
+                    <AlbumCard
+                      key={album.id}
+                      title={album.name}
+                      artist={album.artist}
+                      artwork={album.artwork}
+                      year={album.year?.toString()}
+                      priority={priority}
+                      busy={state.pendingAlbum === album.id}
+                      artistDestination={artist && { ...artist, source: 'jellyfin' }}
+                      onOpen$={$(() => open(album, index))}
+                      onPlay$={$(() => playAlbum(album))}
+                    />
+                  )
+                })}
+              />
+            ) : state.kind === 'artists' ? (
+              <div class="min-h-0 flex-1">
+                <VirtualList
+                  key={state.viewKey}
+                  numItems={catalog.total}
+                  itemHeight={BROWSE_ROW_HEIGHT}
+                  initialScrollTop={state.restoreTop}
+                  onScrollPositionChange={rememberScroll}
+                  onRangeChange={loadRange}
+                  renderItem={component$(({ index, style }) => {
+                    const artist = aggregateItemAt(catalog, index)
+                    if (!artist) return <div style={style} />
+                    return (
+                      <BrowseRow
+                        key={artist.id}
+                        style={style}
+                        label={artist.name}
+                        ariaLabel={`Open artist ${artist.name}`}
+                        onClick$={() => open(artist, index)}
+                      />
+                    )
+                  })}
+                />
+              </div>
+            ) : (
+              <div class="jellyfin-songs" data-album={state.album ? 'true' : undefined}>
+                <SongTable
+                  key={state.viewKey}
+                  label={state.album ? `${state.albumName} tracks` : 'Jellyfin songs'}
+                  count={catalog.total}
+                  initialScrollTop={state.restoreTop}
+                  onScrollPositionChange={rememberScroll}
+                  onRangeChange={loadRange}
+                  renderItem={component$(({ index, style }) => {
+                    const item = aggregateItemAt(catalog, index)
+                    if (!item) return <div style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
+                    return (
+                      <SongRow
+                        key={item.id}
+                        index={index}
+                        style={style}
+                        song={jellyfinSong(item)}
+                        columns={trackColumns}
+                        playing={store.playback.current?.id === item.id}
+                        onPlay$={$(() => open(item, index))}
+                        onQueue$={$(() => queueSong(item))}
+                      />
+                    )
+                  })}
+                  renderHeader={component$(() =>
+                    trackColumns.map((column) =>
+                      column === 'queue' ? (
+                        <span key={column} role="columnheader" aria-label="Queue" />
+                      ) : (
+                        <span key={column} role="columnheader" class="songs-column-label">
+                          {SONG_COLUMNS.find((candidate) => candidate.id === column)?.label}
+                        </span>
+                      )
+                    )
+                  )}
+                />
               </div>
             )}
-            <VirtualList
-              key={state.viewKey}
-              numItems={state.kind === 'albums' ? Math.ceil(catalog.total / grid.numCols) : catalog.total}
-              itemHeight={state.kind === 'albums' ? grid.rowHeight : state.kind === 'tracks' ? 56 : 48}
-              overscan={state.kind === 'albums' ? 2 : 8}
-              initialScrollTop={state.restoreTop}
-              onScrollPositionChange={$((top) => {
-                state.scrollTop = top
-              })}
-              onRangeChange={$(async (start, end) => {
-                const cols = state.kind === 'albums' ? grid.numCols : 1
-                const range = { start: start * cols, end: Math.min(catalog.total - 1, (end + 1) * cols - 1) }
-                visibleRange.value = range
-                await pager.value?.ensureRange(range.start, range.end)
-              })}
-              renderItem={component$(({ index: rowIndex, style }: { index: number; style: ListItemStyle }) => {
-                const cols = state.kind === 'albums' ? grid.numCols : 1
-                const indexes = Array.from({ length: cols }, (_, i) => rowIndex * cols + i).filter(
-                  (i) => i < catalog.total
-                )
-                return (
-                  <div
-                    style={{
-                      ...style,
-                      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                      height: `${state.kind === 'albums' ? grid.rowHeight : state.kind === 'tracks' ? 56 : 48}px`,
-                    }}
-                    class={state.kind === 'albums' ? 'jellyfin-virtual-album-row' : 'jellyfin-virtual-list-row'}
-                  >
-                    {indexes.map((index) => {
-                      const item = aggregateItemAt(catalog, index)
-                      if (!item) return <div key={index} class="jellyfin-loading-item" aria-label="Loading music" />
-                      return item.kind === 'albums' ? (
-                        <article class="album-card" key={item.id}>
-                          <button
-                            class="album-card-cover"
-                            type="button"
-                            aria-label={`Open album ${item.name}`}
-                            onClick$={() => open(item, index)}
-                          >
-                            <span class="jellyfin-cover-fallback" aria-hidden="true">
-                              <MusicNote width="24px" height="24px" />
-                            </span>
-                            {item.artwork && (
-                              <img
-                                src={item.artwork}
-                                width="240"
-                                height="240"
-                                alt=""
-                                loading="lazy"
-                                decoding="async"
-                                onError$={(_, image) => (image.hidden = true)}
-                              />
-                            )}
-                          </button>
-                          <div class="album-card-details">
-                            <div class="album-card-heading">
-                              <button
-                                class="album-card-title"
-                                type="button"
-                                onClick$={() => open(item, index)}
-                                title={item.name}
-                              >
-                                {item.name}
-                              </button>
-                              <AlbumPlayButton
-                                name={item.name}
-                                artist={item.artist}
-                                busy={state.pendingAlbum === item.id}
-                                onPlay$={$(() => playAlbum(item))}
-                              />
-                            </div>
-                            <span class="album-card-artist" title={item.artist}>
-                              {item.artist || 'Unknown artist'}
-                            </span>
-                          </div>
-                        </article>
-                      ) : (
-                        <div
-                          class={`jellyfin-row ${item.kind === 'artists' ? 'jellyfin-artist-row' : ''}`}
-                          key={item.id}
-                        >
-                          <button
-                            type="button"
-                            class="jellyfin-open"
-                            onClick$={() => open(item, index)}
-                            aria-label={item.kind === 'artists' ? `Open artist ${item.name}` : `Play ${item.name}`}
-                          >
-                            {item.kind === 'artists' ? (
-                              <NavigationIcon name="artist" />
-                            ) : (
-                              <span class="jellyfin-track-number">
-                                {state.album ? item.trackNumber || index + 1 : index + 1}
-                              </span>
-                            )}
-                            <span class="jellyfin-track-title">
-                              <strong>{item.name}</strong>
-                              {item.kind === 'tracks' && <span>{item.artist}</span>}
-                            </span>
-                            {item.kind === 'tracks' && (
-                              <>
-                                <span class="jellyfin-track-album">{item.album}</span>
-                                <time>{item.duration}</time>
-                              </>
-                            )}
-                          </button>
-                          {item.kind === 'tracks' && (
-                            <button
-                              class="jellyfin-queue"
-                              type="button"
-                              aria-label={`Queue ${item.name}`}
-                              title="Add to queue"
-                              onClick$={async () => {
-                                try {
-                                  await actions.enqueueSong(jellyfinSong(item, item.artwork))
-                                } catch (error) {
-                                  state.error = jellyfinError(error)
-                                }
-                              }}
-                            >
-                              <svg
-                                aria-hidden="true"
-                                width="18"
-                                height="18"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="1.5"
-                              >
-                                <path d="M4 6h12M4 11h12M4 16h7M17 14v8M13 18h8" />
-                              </svg>
-                            </button>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )
-              })}
-            />
             {(catalog.error || state.error) && (
               <div class="jellyfin-scroll-error" role="alert">
                 <span>{state.error || catalog.error}</span>

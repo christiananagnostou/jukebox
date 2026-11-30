@@ -1,0 +1,129 @@
+import { component$, useComputed$, type QRL } from '@builder.io/qwik'
+
+import type { ListItemStyle, Song } from '~/App'
+import { trackMetadataDestinations } from '~/services/library-destination'
+import MetadataLink from './MetadataLink'
+import { songDuration, type SongColumnId } from './columns'
+import { SONG_ROW_HEIGHT } from './SongTable'
+import { SoundBars } from '../Shared/SoundBars'
+import { Star0 } from '../svg/Star0'
+import { Star1 } from '../svg/Star1'
+import { Star2 } from '../svg/Star2'
+
+function formatDateAdded(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+
+  return `${date.getMonth() + 1}-${date.getDate()}-${String(date.getFullYear()).slice(-2)}`
+}
+
+export type SongRowColumn = SongColumnId | 'queue'
+
+interface SongRowProps {
+  index: number
+  song: Song
+  style: ListItemStyle
+  columns: readonly SongRowColumn[]
+  selected?: boolean
+  playing?: boolean
+  onPlay$: QRL<() => void>
+  onRate$?: QRL<(rating: Song['favorRating']) => void>
+  onQueue$?: QRL<() => void>
+}
+
+export const SongRow = component$<SongRowProps>(
+  ({ index, song, columns, style, playing, selected, onPlay$, onRate$, onQueue$ }) => {
+    const nextRating = useComputed$(() => ((song.favorRating + 1) % 3) as Song['favorRating'])
+    const destinations = useComputed$(() => trackMetadataDestinations(song))
+
+    return (
+      <div
+        role="row"
+        aria-rowindex={index + 2}
+        data-selected={selected ? 'true' : undefined}
+        data-playing={playing ? 'true' : undefined}
+        style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }}
+        class="songs-grid songs-row"
+      >
+        <span role="cell">
+          <SoundBars show={Boolean(playing)} />
+        </span>
+        {columns.map((column) => (
+          <span key={column} role="cell" class="songs-cell" data-column={column}>
+            {column === 'title' && (
+              <button
+                type="button"
+                class="songs-title"
+                title={song.title}
+                aria-label={`Play ${song.title} by ${song.artist || 'Unknown artist'}`}
+                onClick$={onPlay$}
+              >
+                {song.title}
+              </button>
+            )}
+
+            {column === 'artist' &&
+              (destinations.value.artist ? (
+                <MetadataLink destination={destinations.value.artist} class="truncate" title={`Open ${song.artist}`}>
+                  {song.artist}
+                </MetadataLink>
+              ) : (
+                <span class="truncate">{song.artist || '-'}</span>
+              ))}
+
+            {column === 'album' &&
+              (destinations.value.album ? (
+                <MetadataLink destination={destinations.value.album} class="truncate" title={`Open ${song.album}`}>
+                  {song.album}
+                </MetadataLink>
+              ) : (
+                <span class="truncate">{song.album || '-'}</span>
+              ))}
+            {column === 'duration' && songDuration(song.duration)}
+            {column === 'track' && (song.trackNumber || '-')}
+            {column === 'hertz' && (song.sampleRate || '-')}
+            {column === 'date' && (song.date || '-')}
+            {column === 'date-added' && formatDateAdded(song.dateAdded)}
+            {column === 'fave' && onRate$ && (
+              <button
+                type="button"
+                class="songs-favorite"
+                aria-label={`Set favorite rating to ${nextRating.value}`}
+                title={`Favorite rating: ${song.favorRating}`}
+                onClick$={(event) => {
+                  event.stopPropagation()
+                  void onRate$(nextRating.value)
+                }}
+              >
+                {song.favorRating === 0 && <Star0 />}
+                {song.favorRating === 1 && <Star1 />}
+                {song.favorRating === 2 && <Star2 />}
+              </button>
+            )}
+            {column === 'queue' && onQueue$ && (
+              <button
+                type="button"
+                class="songs-queue"
+                aria-label={`Queue ${song.title}`}
+                title="Add to queue"
+                onClick$={onQueue$}
+              >
+                <svg
+                  aria-hidden="true"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                >
+                  <path d="M4 6h12M4 11h12M4 16h7M17 14v8M13 18h8" />
+                </svg>
+              </button>
+            )}
+          </span>
+        ))}
+      </div>
+    )
+  }
+)

@@ -46,7 +46,8 @@ async fn endpoint(
             assert_eq!(q.get("ParentId").unwrap(), "a1");
             assert_eq!(q.get("UserId").unwrap(), "a0");
             let query_kind = q.get("IncludeItemTypes").unwrap().as_str();
-            let id = q.get("Ids").map(String::as_str).unwrap_or("aa");
+            let id = q.get("Ids").map(String::as_str)
+                .unwrap_or(if query_kind == "MusicAlbum" { "ab" } else { "aa" });
             let kind = if uri.path() == "/Artists" {
                 assert_eq!(query_kind, "Audio");
                 "MusicArtist"
@@ -55,7 +56,28 @@ async fn endpoint(
             } else { query_kind };
             assert!(matches!(kind, "Audio" | "MusicAlbum" | "MusicArtist"));
             if q.get("SearchTerm").map(String::as_str) == Some("slow") { tokio::time::sleep(Duration::from_millis(100)).await; }
-            let items = if id == "bb" { vec![] } else { vec![serde_json::json!({"Id":id,"Type":if f.mixed.load(Ordering::SeqCst) { "Movie" } else {kind},"Name":"Synthetic track","Album":"Synthetic album","AlbumId": if kind == "Audio" { Some("ab") } else { None },"Artists":["Synthetic artist"],"RunTimeTicks":1200000000u64,"IndexNumber":1})] };
+            let image_tags = if q.get("EnableImages").map(String::as_str) == Some("true") {
+                assert_eq!(kind, "MusicAlbum");
+                assert_eq!(q.get("EnableImageTypes").map(String::as_str), Some("Primary"));
+                assert_eq!(q.get("ImageTypeLimit").map(String::as_str), Some("1"));
+                match q.get("SearchTerm").map(String::as_str) {
+                    Some("no cover") => serde_json::json!({}),
+                    Some("changed cover") => serde_json::json!({"Primary":"e2"}),
+                    _ => serde_json::json!({"Primary":"e1"}),
+                }
+            } else { serde_json::Value::Null };
+            let items = if id == "bb" { vec![] } else { vec![serde_json::json!({
+                "Id": id,
+                "Type": if f.mixed.load(Ordering::SeqCst) { "Movie" } else { kind },
+                "Name": "Synthetic track",
+                "Album": "Synthetic album",
+                "AlbumId": if kind == "Audio" { Some("ab") } else { None },
+                "Artists": ["Synthetic artist"],
+                "RunTimeTicks": 1200000000u64,
+                "IndexNumber": 1,
+                "ProductionYear": 2001,
+                "ImageTags": image_tags,
+            })] };
             if q.get("EnableTotalRecordCount").map(String::as_str) == Some("false") {
                 Json(serde_json::json!({"Items":items})).into_response()
             } else {
@@ -66,7 +88,14 @@ async fn endpoint(
             if headers.get("range").is_some() { (StatusCode::PARTIAL_CONTENT, [("content-type","audio/mpeg"),("content-range","bytes 0-3/10")], "0123").into_response() }
             else { ([("content-type","audio/mpeg")], "0123456789").into_response() }
         }
-        "/Items/ab/Images/Primary" => ([("content-type","image/png")], "synthetic-image").into_response(),
+        "/Items/ab/Images/Primary" => {
+            let image = if q.get("Tag").map(String::as_str) == Some("e2") {
+                "updated-image"
+            } else {
+                "synthetic-image"
+            };
+            ([("content-type","image/png")], image).into_response()
+        }
         "/Sessions/Logout" => StatusCode::NO_CONTENT.into_response(),
         _ => panic!("Unexpected nonmusic or unapproved endpoint: {}", uri.path()),
     }
@@ -365,6 +394,64 @@ fn artwork_uses_one_music_root_check_and_one_scoped_album_lookup() {
             .await
             .is_err());
         assert_eq!(*f.calls.lock().unwrap(), ["/UserViews", "/Items"]);
+        task.abort();
+    });
+}
+
+#[test]
+fn desktop_album_covers_reuse_catalog_authorization_and_cache_by_version() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(false).await;
+        let mut albums = tracks("a1");
+        albums.kind = "albums".into();
+        let url = |id: &str, tag: Option<&str>| format!("{id}?v={}", tag.unwrap_or_default());
+        let page = state.desktop_query(albums.clone(), url).await.unwrap();
+        let album = &page.items[0];
+        assert_eq!(album.year, Some(2001));
+        assert_eq!(
+            album.artwork.as_deref(),
+            Some(url(&album.id, Some("e1")).as_str())
+        );
+        f.calls.lock().unwrap().clear();
+
+        for _ in 0..2 {
+            let cover = state.desktop_artwork(&album.id, Some("e1")).await.unwrap();
+            assert_eq!(cover.headers()["cache-control"], "no-store");
+            assert_eq!(cover.headers()["content-type"], "image/png");
+            assert_eq!(
+                to_bytes(cover.into_body(), 64).await.unwrap(),
+                "synthetic-image"
+            );
+        }
+        assert_eq!(*f.calls.lock().unwrap(), ["/Items/ab/Images/Primary"]);
+
+        albums.search = "changed cover".into();
+        let updated = state.desktop_query(albums.clone(), url).await.unwrap();
+        assert_eq!(
+            updated.items[0].artwork.as_deref(),
+            Some(url(&album.id, Some("e2")).as_str())
+        );
+        let cover = state.desktop_artwork(&album.id, Some("e2")).await.unwrap();
+        assert_eq!(
+            to_bytes(cover.into_body(), 64).await.unwrap(),
+            "updated-image"
+        );
+
+        albums.search = "no cover".into();
+        assert!(state.desktop_query(albums, url).await.unwrap().items[0]
+            .artwork
+            .is_none());
+
+        f.calls.lock().unwrap().clear();
+        let other_root = album.id.replace("_a1_", "_b1_");
+        assert!(state
+            .desktop_artwork(&other_root, Some("e1"))
+            .await
+            .is_err());
+        assert_eq!(*f.calls.lock().unwrap(), ["/UserViews"]);
+
+        state.disconnect().await.unwrap();
+        assert!(state.desktop_artwork(&album.id, Some("e1")).await.is_err());
         task.abort();
     });
 }

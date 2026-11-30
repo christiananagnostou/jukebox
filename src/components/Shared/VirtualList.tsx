@@ -1,6 +1,7 @@
 import {
   type Component,
   type QRL,
+  type Signal,
   $,
   Slot,
   component$,
@@ -20,6 +21,7 @@ type Props = {
   overscan?: number
   onRangeChange?: QRL<(startIndex: number, endIndex: number) => void>
   scrollToRow?: number
+  viewportRef?: Signal<HTMLDivElement | undefined>
   initialScrollTop?: number
   onScrollPositionChange?: QRL<(scrollTop: number) => void>
 }
@@ -57,7 +59,8 @@ export function scrollTopForVirtualRow(
 export default component$((props: Props) => {
   const scrollTop = useSignal(0)
   const viewportHeight = useSignal(0)
-  const scrollRef = useSignal<HTMLDivElement>()
+  const ownScrollRef = useSignal<HTMLDivElement>()
+  const scrollRef = props.viewportRef ?? ownScrollRef
   const innerHeight = useComputed$(() => props.numItems * props.itemHeight)
   const range = useSignal(computeVirtualRange(0, 0, props.itemHeight, props.numItems, props.overscan ?? 10))
   const viewportReady = useComputed$(() => viewportHeight.value > 0)

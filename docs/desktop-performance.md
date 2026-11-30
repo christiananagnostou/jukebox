@@ -18,9 +18,14 @@ The first visit to an uncached view still depends on the Jellyfin server and
 connection. The byte counts cover JSON responses crossing the desktop IPC
 boundary, including discovery.
 
-- A cold album cover request now takes three upstream calls instead of five. A
-  track's album cover takes four instead of five. The Rust fixture checks the
-  sequence and rejects unexpected media types before fetching an image.
+- Desktop album covers reuse the authorization from a recent album page. In the
+  Rust fixture the first cover request takes one upstream call instead of three,
+  and a repeat takes zero. A session-scoped memory cache holds up to 192 covers
+  and 24 MiB, with a two-minute lifetime and cover versions from Jellyfin. Items
+  absent from a recent authorized page still use the scoped media checks.
+- The desktop browser suite checks that local and Jellyfin album grids have the
+  same scrollbar position and card spacing at desktop and narrower widths.
+  It also checks artwork after a virtual row is removed and mounted again.
 - Remote Listening uses two native reads on entry, zero on a return within
   15 seconds, and two when you select **Check status**. The two results can
   appear independently. Omitting peer details reduced one local Tailscale

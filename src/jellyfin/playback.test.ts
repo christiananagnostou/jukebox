@@ -38,6 +38,12 @@ describe('complete Jellyfin album playback', () => {
     )
   })
 
+  it('uses a track cover when the album has no artwork', async () => {
+    const item = { ...track(0), artwork: 'synthetic-track-cover' }
+    const songs = await loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [item], total: 1 }))
+    expect(songs[0].visualsPath).toBe(item.artwork)
+  })
+
   it('does not start stale playback when another selection supersedes an in-flight request', async () => {
     let cancelled = false
     const fetch = vi.fn(async () => {
