@@ -5,7 +5,6 @@ export * from '~/jellyfin/model'
 export const jellyfinStatus = () => invoke<JellyfinStatus>('jellyfin_status')
 export const jellyfinLibraries = () => invoke<JellyfinLibrary[]>('jellyfin_libraries')
 export const jellyfinQuery = (query: JellyfinQuery) => invoke<JellyfinPage>('jellyfin_query', { query })
-export const jellyfinArtworkUrls = (ids: string[]) => invoke<string[]>('jellyfin_artwork_urls', { ids })
 export const jellyfinDisconnect = () => invoke<void>('jellyfin_disconnect')
 export const jellyfinConnect = (connection: {
   server: string

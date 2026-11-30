@@ -127,3 +127,19 @@ cache actions; they do not render DOM. A small native gesture bridge starts audi
 synchronously and handles pointer capture and dialog motion. The persistent
 audio element stays outside changing library views. Keep this boundary when
 adding screens so navigation cannot restart playback.
+
+## Desktop workspace
+
+The desktop content uses the opaque `--app-content-surface` in `src/global.css`.
+The navigation, player, toolbar, and search retain their own surfaces. Keep
+heading text neutral and reserve the blue accent for active controls and focus.
+
+Use the shared page toolbar above scrollable content. In a list or tree, extend
+hover and selection to the edges of the row and use internal padding for the
+label. Folders expand in place and indent descendants. The tree supports arrows
+alongside the app's existing letter shortcuts.
+
+Jellyfin keeps the browse controls and viewport stable while data loads. Use
+still placeholders for an unvisited view and preserve available rows during
+refresh. Remote Listening shows each status as it arrives so a slow Tailscale
+check does not delay the local player status.

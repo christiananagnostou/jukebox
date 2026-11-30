@@ -1,4 +1,13 @@
-import { component$, createContextId, Slot, useContextProvider, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import {
+  component$,
+  createContextId,
+  Slot,
+  useComputed$,
+  useContextProvider,
+  useStore,
+  useVisibleTask$,
+} from '@builder.io/qwik'
+import { useLocation } from '@builder.io/qwik-city'
 import { invoke } from '@tauri-apps/api/core'
 import { audioDir } from '@tauri-apps/api/path'
 
@@ -13,7 +22,6 @@ import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
 import Nav from '~/components/nav'
 import Footer from '~/components/footer'
 import AudioSidebar from '~/components/audio-sidebar'
-import { StorageStore } from '~/hooks/useStoragePage'
 import { ArtistPageState } from '~/hooks/useArtistPage'
 import { LibraryStore } from '~/hooks/useLibraryPage'
 import { useAudioPlayer } from '~/hooks/useAudioPlayer'
@@ -58,7 +66,6 @@ export default component$(() => {
       },
       ...LibraryStore,
       ...ArtistPageState,
-      ...StorageStore,
       isTyping: false,
       showKeyShortcuts: false,
     },
@@ -67,7 +74,9 @@ export default component$(() => {
   useContextProvider(StoreContext, store)
 
   const audioActions = useAudioPlayer(store)
-  const libraryActions = useLibraryCatalog(store)
+  const location = useLocation()
+  const songsPage = useComputed$(() => /^\/songs\/?$/.test(location.url.pathname))
+  const libraryActions = useLibraryCatalog(store, songsPage)
   const storeActions: StoreActions = { ...audioActions, ...libraryActions }
   useContextProvider(StoreActionsContext, storeActions)
 

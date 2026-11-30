@@ -4,55 +4,85 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { privateRouteStatus, remotePlayerStatus } from '~/services/remote-status'
 import { getErrorMessage } from '~/utils/Errors'
 import { StoreContext } from '../layout'
-
-const unavailableRemoteStatus = (enabled: boolean): RemoteAccessStatus => ({
-  enabled,
-  error: 'Remote access status is unavailable',
-  port: 45321,
-  running: false,
-  url: 'http://127.0.0.1:45321',
-})
-
-const unavailableTailscaleStatus = (): TailscaleStatus => ({
-  connected: false,
-  error: 'Tailscale status is unavailable',
-  installed: false,
-  serveConfigured: false,
-  serveManaged: false,
-})
 
 export default component$(() => {
   const store = useContext(StoreContext)
   const state = useStore({
     remoteAccessBusy: false,
+    checkingLocal: false,
     tailscaleAction: '' as '' | 'refresh' | 'start' | 'stop',
     tailscaleActionError: '',
-    remoteAccess: unavailableRemoteStatus(store.settings.remoteAccessEnabled),
-    tailscale: unavailableTailscaleStatus(),
+    localStatusError: '',
+    routeStatusError: '',
+    remoteAccess: undefined as RemoteAccessStatus | undefined,
+    tailscale: undefined as TailscaleStatus | undefined,
+  })
+
+  const checkStatus = $(async (force = false) => {
+    if (state.remoteAccessBusy || state.checkingLocal || state.tailscaleAction) return
+    state.localStatusError = ''
+    state.routeStatusError = ''
+    const local = force ? undefined : remotePlayerStatus.fresh()
+    const route = force ? undefined : privateRouteStatus.fresh()
+    if (local) state.remoteAccess = local
+    if (route) state.tailscale = route
+    state.checkingLocal = !local
+    state.tailscaleAction = route ? '' : 'refresh'
+    await Promise.all([
+      !local &&
+        remotePlayerStatus
+          .read(force)
+          .then(
+            (status) => {
+              state.remoteAccess = status
+            },
+            (error) => {
+              state.localStatusError = getErrorMessage(error) || 'Could not check the local player.'
+            }
+          )
+          .finally(() => {
+            state.checkingLocal = false
+          }),
+      !route &&
+        privateRouteStatus
+          .read(force)
+          .then(
+            (status) => {
+              state.tailscale = status
+            },
+            (error) => {
+              state.routeStatusError = getErrorMessage(error) || 'Could not check Tailscale.'
+            }
+          )
+          .finally(() => {
+            state.tailscaleAction = ''
+          }),
+    ])
   })
 
   useVisibleTask$(() => {
-    void Promise.all([
-      invoke<RemoteAccessStatus>('get_remote_access_status').catch(() =>
-        unavailableRemoteStatus(store.settings.remoteAccessEnabled)
-      ),
-      invoke<TailscaleStatus>('get_tailscale_status').catch(unavailableTailscaleStatus),
-    ]).then(([remoteAccess, tailscale]) => {
-      state.remoteAccess = remoteAccess
-      state.tailscale = tailscale
-    })
+    void checkStatus()
   })
 
   const toggleRemoteAccess = $(async () => {
-    if (state.remoteAccessBusy) return
+    if (
+      state.remoteAccessBusy ||
+      state.checkingLocal ||
+      !state.remoteAccess ||
+      state.tailscaleAction === 'start' ||
+      state.tailscaleAction === 'stop'
+    )
+      return
     state.remoteAccessBusy = true
     state.tailscaleActionError = ''
     try {
       state.remoteAccess = await invoke<RemoteAccessStatus>('set_remote_access_enabled', {
         enabled: !state.remoteAccess.enabled,
       })
+      remotePlayerStatus.set(state.remoteAccess)
       store.settings.remoteAccessEnabled = state.remoteAccess.enabled
     } catch (error) {
       state.tailscaleActionError = getErrorMessage(error)
@@ -61,14 +91,14 @@ export default component$(() => {
     }
   })
 
-  const runTailscaleAction = $(async (action: 'refresh' | 'start' | 'stop') => {
-    if (state.tailscaleAction) return
+  const runTailscaleAction = $(async (action: 'start' | 'stop') => {
+    if (state.tailscaleAction || state.remoteAccessBusy || (action === 'start' && !state.remoteAccess?.running)) return
     state.tailscaleAction = action
     state.tailscaleActionError = ''
-    const command =
-      action === 'start' ? 'start_tailscale_serve' : action === 'stop' ? 'stop_tailscale_serve' : 'get_tailscale_status'
+    const command = action === 'start' ? 'start_tailscale_serve' : 'stop_tailscale_serve'
     try {
       state.tailscale = await invoke<TailscaleStatus>(command)
+      privateRouteStatus.set(state.tailscale)
     } catch (error) {
       state.tailscaleActionError = getErrorMessage(error)
     } finally {
@@ -76,35 +106,54 @@ export default component$(() => {
     }
   })
 
-  const privateAccessReady = useComputed$(() => state.remoteAccess.running && state.tailscale.serveConfigured)
+  const privateAccessReady = useComputed$(() =>
+    Boolean(state.remoteAccess?.running && state.tailscale?.serveConfigured)
+  )
+  const statusUnknown = useComputed$(() => !state.remoteAccess || !state.tailscale)
+  const statusCheckFailed = useComputed$(() => Boolean(state.localStatusError || state.routeStatusError))
 
   return (
     <section class="desktop-page" aria-labelledby="remote-heading">
       <PageToolbar title="Remote listening" id="remote-heading">
-        <button type="button" disabled={Boolean(state.tailscaleAction)} onClick$={() => runTailscaleAction('refresh')}>
-          {state.tailscaleAction === 'refresh' ? 'Checking…' : 'Check status'}
+        <button
+          type="button"
+          class="page-refresh-action"
+          aria-label="Check status"
+          disabled={Boolean(state.tailscaleAction) || state.checkingLocal || state.remoteAccessBusy}
+          aria-busy={state.checkingLocal || state.tailscaleAction === 'refresh'}
+          onClick$={() => checkStatus(true)}
+        >
+          {state.checkingLocal || state.tailscaleAction === 'refresh' ? 'Checking…' : 'Check status'}
         </button>
         <Link class="workspace-link" href="/settings/">
           All settings
         </Link>
       </PageToolbar>
       <div class="workspace-page remote-workspace">
-        <div class="remote-status-line" data-ready={privateAccessReady.value ? 'true' : 'false'}>
+        <div class="remote-status-line" role="status" data-ready={privateAccessReady.value ? 'true' : 'false'}>
           <span aria-hidden="true" />
           <div>
             <strong>
-              {privateAccessReady.value ? 'Private listening is ready' : 'Private listening is not connected'}
+              {statusCheckFailed.value
+                ? 'Could not confirm private listening status'
+                : statusUnknown.value
+                  ? 'Checking private listening…'
+                  : privateAccessReady.value
+                    ? 'Private listening is ready'
+                    : 'Private listening is not connected'}
             </strong>
             <p>
-              {privateAccessReady.value
-                ? 'Open the private address on another signed-in device.'
-                : 'Complete the two steps below. Jukebox never enables public Tailscale Funnel access.'}
+              {statusCheckFailed.value
+                ? 'Select Check status to try again.'
+                : privateAccessReady.value
+                  ? 'Open the private address on another signed-in device.'
+                  : 'Use the local player and Tailscale to listen on your other devices.'}
             </p>
           </div>
         </div>
 
         <ol class="remote-step-list">
-          <li data-complete={state.remoteAccess.running ? 'true' : 'false'}>
+          <li data-complete={state.remoteAccess?.running ? 'true' : 'false'}>
             <span class="remote-step-number">1</span>
             <div class="remote-step-body">
               <header>
@@ -116,10 +165,16 @@ export default component$(() => {
                   class="settings-switch"
                   type="button"
                   role="switch"
-                  aria-checked={state.remoteAccess.enabled}
+                  aria-checked={state.remoteAccess?.enabled ?? store.settings.remoteAccessEnabled}
                   aria-busy={state.remoteAccessBusy}
-                  disabled={state.remoteAccessBusy}
-                  data-checked={state.remoteAccess.enabled ? 'true' : 'false'}
+                  disabled={
+                    !state.remoteAccess ||
+                    state.checkingLocal ||
+                    state.remoteAccessBusy ||
+                    state.tailscaleAction === 'start' ||
+                    state.tailscaleAction === 'stop'
+                  }
+                  data-checked={(state.remoteAccess?.enabled ?? store.settings.remoteAccessEnabled) ? 'true' : 'false'}
                   onClick$={toggleRemoteAccess}
                 >
                   <span aria-hidden="true" />
@@ -127,22 +182,29 @@ export default component$(() => {
                 </button>
               </header>
 
-              {state.remoteAccess.enabled && (
-                <div class="remote-step-detail">
+              <div class="remote-step-detail">
+                {state.remoteAccess && (
                   <span class="remote-state-badge" data-ready={state.remoteAccess.running ? 'true' : 'false'}>
-                    {state.remoteAccess.running ? 'Local player running' : 'Local player starting'}
+                    {state.remoteAccess.running
+                      ? 'Local player running'
+                      : state.remoteAccess.error
+                        ? 'Local player unavailable'
+                        : state.remoteAccess.enabled
+                          ? 'Local player starting'
+                          : 'Local player stopped'}
                   </span>
-                  {state.remoteAccess.error && (
-                    <p class="settings-message" data-tone="error" role="alert">
-                      {state.remoteAccess.error}
-                    </p>
-                  )}
-                </div>
-              )}
+                )}
+                {!state.remoteAccess && !state.localStatusError && <p>Checking the local player…</p>}
+                {(state.localStatusError || state.remoteAccess?.error) && (
+                  <p class="settings-message" data-tone="error" role="alert">
+                    {state.localStatusError || state.remoteAccess?.error}
+                  </p>
+                )}
+              </div>
             </div>
           </li>
 
-          <li data-complete={state.tailscale.serveConfigured ? 'true' : 'false'}>
+          <li data-complete={state.tailscale?.serveConfigured ? 'true' : 'false'}>
             <span class="remote-step-number">2</span>
             <div class="remote-step-body">
               <header>
@@ -153,7 +215,13 @@ export default component$(() => {
               </header>
 
               <div class="remote-step-detail">
-                {!state.tailscale.installed ? (
+                {state.routeStatusError ? (
+                  <p class="settings-message" data-tone="error" role="alert">
+                    {state.routeStatusError}
+                  </p>
+                ) : !state.tailscale ? (
+                  <p>Checking Tailscale…</p>
+                ) : !state.tailscale.installed ? (
                   <p>
                     Install Tailscale on this computer and the listening device, then sign both into the same tailnet.
                   </p>
@@ -168,7 +236,7 @@ export default component$(() => {
                       <button
                         class="workspace-secondary-action"
                         type="button"
-                        disabled={Boolean(state.tailscaleAction)}
+                        disabled={Boolean(state.tailscaleAction) || state.remoteAccessBusy}
                         onClick$={() => runTailscaleAction('stop')}
                       >
                         {state.tailscaleAction === 'stop' ? 'Stopping…' : 'Stop private route'}
@@ -189,7 +257,9 @@ export default component$(() => {
                       <button
                         class="workspace-primary-action"
                         type="button"
-                        disabled={Boolean(state.tailscaleAction) || !state.remoteAccess.running}
+                        disabled={
+                          Boolean(state.tailscaleAction) || state.remoteAccessBusy || !state.remoteAccess?.running
+                        }
                         onClick$={() => runTailscaleAction('start')}
                       >
                         {state.tailscaleAction === 'start' ? 'Starting…' : 'Start private listening'}
@@ -197,7 +267,8 @@ export default component$(() => {
                     </div>
                   ) : (
                     <p class="settings-message" data-tone="warning">
-                      No private HTTPS port is available. Stop an unused Tailscale Serve endpoint, then check again.
+                      {state.tailscale.error ||
+                        'No private HTTPS port is available. Stop an unused endpoint, then check again.'}
                     </p>
                   )
                 ) : (

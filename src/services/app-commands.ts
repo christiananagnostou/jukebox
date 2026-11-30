@@ -51,8 +51,9 @@ export const KEYBOARD_COMMAND_GROUPS: readonly KeyboardCommandGroup[] = [
     commands: [
       { key: 'j', command: 'Move selection down' },
       { key: 'k', command: 'Move selection up' },
-      { key: 'h', command: 'Move left or up a folder' },
-      { key: 'l', command: 'Move right or open a folder' },
+      { key: 'h', command: 'Move left or collapse a folder' },
+      { key: 'l', command: 'Move right or expand a folder' },
+      { key: '↑ ↓ ← →', command: 'Navigate the focused folder tree' },
       { key: 'g', command: 'Move to the first song' },
       { key: 'G', command: 'Move to the last loaded song' },
     ],

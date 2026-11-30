@@ -23,6 +23,7 @@
     "lint": "eslint \"src/**/*.ts*\"",
     "pre-push": "npm run fmt.check && npm run check:public-source && npm run check:app-identity && npm run check:desktop-security && npm test && npm run build && npm run check:rust",
     "test": "vitest run",
+    "test.desktop": "playwright test -c playwright.desktop.config.ts",
     "test.mobile": "npm run build.mobile && playwright test -c playwright.mobile.config.ts",
     "tauri": "node scripts/run-tauri.mjs"
   },

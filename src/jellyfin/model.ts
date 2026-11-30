@@ -18,6 +18,7 @@ export interface JellyfinItem {
   duration: string
   trackNumber: number
   codec?: string
+  artwork?: string
 }
 export interface JellyfinQuery {
   library: string
@@ -37,7 +38,7 @@ export const jellyfinError = (error: unknown) =>
   typeof error === 'object' && error && 'message' in error && typeof error.message === 'string'
     ? error.message
     : 'Could not connect to Jellyfin. Try again.'
-export function jellyfinSong(item: JellyfinItem, artwork = ''): Song {
+export function jellyfinSong(item: JellyfinItem, artwork = item.artwork || ''): Song {
   return {
     id: item.id,
     title: item.name,

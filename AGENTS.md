@@ -71,6 +71,7 @@ Rust only:
 - npm test # Vitest unit, controller, component, and service-worker tests
 - npx vitest run path/to/file.test.ts # one test file
 - npx playwright install chromium webkit # compiled mobile browser prerequisites
+- npm run test.desktop # compiled desktop interactions and request budgets; run npm run build first
 - npm run test.mobile # synthetic-library playback/offline tests in both engines
 - npm run check:rust # builds mobile assets, then Rust format/tests/Clippy
 
@@ -82,6 +83,7 @@ Rust only:
 - npm run lint
 - npm run build.types
 - npm run build
+- npm run test.desktop (Web job, Chromium + WebKit)
 - npm run test.mobile (Web job, Chromium + WebKit)
 - npm run build.mobile before direct Cargo tests or lint
 - npm run tauri build (Ubuntu + macOS + Windows)

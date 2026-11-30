@@ -52,7 +52,9 @@ libraries. The library-discovery envelope is reduced to collection types and
 IDs; names and items are requested only for music roots. Jellyfin responses and
 audio bypass the offline cache. Downloads, server favorites, and server playlist
 editing are not supported yet. Desktop browsing uses infinite virtual scrolling,
-fetching only the visible window and retaining at most five 100-item pages.
+fetching 100-item pages around the visible window. Recently viewed pages are
+reused from memory for up to one minute while Jellyfin is open. **Refresh music**
+rechecks the available libraries and reloads the current view.
 Desktop playback uses the selected song's loaded 100-item window; mobile playback
 uses the loaded songs.
 Album play buttons and songs selected within an album queue the complete album
@@ -101,6 +103,12 @@ Useful checks:
 npm run pre-push
 ```
 
+Run `npm run test.desktop` after `npm run build` to exercise the compiled desktop
+interface in Chromium and WebKit. The suite uses synthetic data to check request
+counts, folder-tree navigation, row layout, and Remote Listening status.
+See [desktop performance checks](docs/desktop-performance.md) for the measured
+changes and how to repeat the checks.
+
 Build a desktop bundle with:
 
 ```sh
@@ -110,6 +118,10 @@ npm run tauri build
 ## Local data
 
 Jukebox stores its SQLite catalog, settings, and cached album art in the platform-specific application data directory. The Settings page controls close-on-X behavior and the default music folder, and provides scan and cleanup actions.
+
+In **Folders**, click a folder to expand it in place. Focus the tree to move with
+the arrow keys, or use `h`, `j`, `k`, and `l`. Press Enter to play the selection.
+The shared search field filters folders while you stay on the page.
 
 ## License
 

@@ -1,12 +1,6 @@
 import { $, component$, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, useNavigate } from '@builder.io/qwik-city'
-import {
-  jellyfinConnect,
-  jellyfinDisconnect,
-  jellyfinError,
-  jellyfinLibraries,
-  jellyfinStatus,
-} from '~/services/jellyfin'
+import { jellyfinConnect, jellyfinDisconnect, jellyfinError, jellyfinStatus } from '~/services/jellyfin'
 
 export const JellyfinConnection = component$(() => {
   const navigate = useNavigate()
@@ -50,8 +44,6 @@ export const JellyfinConnection = component$(() => {
       state.connected = status.connected
       state.mobile = status.mobileEnabled
       if (!status.connected) throw new Error('Sign-in did not complete. Try again.')
-      // Confirm discovery before promising a usable library.
-      await jellyfinLibraries()
       await navigate('/jellyfin/')
     } catch (error) {
       state.connected = (await jellyfinStatus().catch(() => ({ connected: false }))).connected

@@ -3,26 +3,14 @@ import { useLocation, useNavigate } from '@builder.io/qwik-city'
 
 import type { Store, StoreActions } from '~/App'
 import { matchesNavigationShortcut, NAVIGATION_COMMANDS } from '~/services/app-commands'
-import { lastLoadedLibraryIndex, librarySongAt, storageNodeAt } from '~/services/library-client'
+import { lastLoadedLibraryIndex, librarySongAt } from '~/services/library-client'
 
 import { useArtistPage } from './useArtistPage'
 import { useLibraryPage } from './useLibraryPage'
-import {
-  useStorageHighlightDown,
-  useStorageHighlightUp,
-  useStorageOpenNode,
-  useStorageOpenParent,
-  useStoragePlayNode,
-} from './useStoragePage'
 
 export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
   const nav = useNavigate()
   const location = useLocation()
-  const highlightDown = useStorageHighlightDown(store)
-  const highlightUp = useStorageHighlightUp(store)
-  const openNode = useStorageOpenNode(store)
-  const openParent = useStorageOpenParent(store)
-  const playNode = useStoragePlayNode(store, storeActions)
   const artistActions = useArtistPage(store, storeActions)
   const libraryActions = useLibraryPage(store, storeActions)
 
@@ -55,20 +43,6 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
         if (key === 'l') artistActions.moveCursorRight()
         if (key === 'h') artistActions.moveCursorLeft()
         if (key === 'Enter') artistActions.playHighlighted()
-      }
-
-      if (pathname === '/storage/') {
-        if (key === 'j') highlightDown()
-        if (key === 'k') highlightUp()
-        if (key === 'h') openParent()
-        if (key === 'l') {
-          const node = storageNodeAt(store.storageView.nodes, store.storageView.cursorIdx)
-          openNode(node)
-        }
-        if (key === 'Enter') {
-          const node = storageNodeAt(store.storageView.nodes, store.storageView.cursorIdx)
-          playNode(node)
-        }
       }
 
       if (key === 'n' || code === 'MediaTrackNext') void storeActions.nextSong()

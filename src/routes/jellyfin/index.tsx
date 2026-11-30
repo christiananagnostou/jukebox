@@ -11,14 +11,16 @@ import {
 import { Link, useLocation, type DocumentHead } from '@builder.io/qwik-city'
 import type { ListItemStyle } from '~/App'
 import AlbumPlayButton from '~/components/library/AlbumPlayButton'
+import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { loadJellyfinAlbum } from '~/jellyfin/playback'
 import VirtualList from '~/components/Shared/VirtualList'
 import {
   captureBrowseContext,
   applyBrowseSearch,
+  JellyfinPageCache,
   jellyfinPageFetcher,
+  jellyfinScopeKey,
   type JellyfinBrowseContext,
-  type JellyfinDisplayItem,
 } from '~/jellyfin/browse'
 import {
   AggregatePager,
@@ -29,7 +31,6 @@ import {
 import { MusicNote } from '~/components/svg/MusicNote'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import {
-  jellyfinArtworkUrls,
   jellyfinError,
   jellyfinItemId,
   jellyfinLibraries,
@@ -38,8 +39,13 @@ import {
   jellyfinStatus,
   type JellyfinItem,
   type JellyfinLibrary,
+  type JellyfinQuery,
 } from '~/services/jellyfin'
 import { StoreActionsContext, StoreContext } from '../layout'
+
+function emptyCatalog(): AggregateCatalogState<JellyfinItem> {
+  return { error: '', pages: {}, revision: 0, status: 'loading', total: 0 }
+}
 
 export default component$(() => {
   const actions = useContext(StoreActionsContext)
@@ -57,45 +63,47 @@ export default component$(() => {
     scrollTop: 0,
     restoreTop: 0,
     history: [] as JellyfinBrowseContext[],
+    viewKey: '',
     loading: true,
+    refreshing: false,
     connected: false,
     error: '',
     playbackError: '',
     pendingAlbum: '',
   })
-  const catalog = useStore<AggregateCatalogState<JellyfinDisplayItem>>({
-    error: '',
-    pages: {},
-    revision: 0,
-    status: 'loading',
-    total: 0,
-  })
-  const pager = useSignal<NoSerialize<AggregatePager<JellyfinDisplayItem>>>()
+  const catalog = useStore(emptyCatalog())
+  const pager = useSignal<NoSerialize<AggregatePager<JellyfinItem>>>()
+  const pages = useSignal<NoSerialize<JellyfinPageCache>>()
+  const visibleRange = useSignal({ start: 0, end: 0 })
   const containerRef = useSignal<HTMLDivElement>()
   const grid = useStore({ numCols: 4, rowHeight: 260 })
   useVisibleTask$(({ cleanup, track }) => {
     const container = track(() => containerRef.value)
     if (!container) return
-    const update = () => {
-      const width = container.clientWidth
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width
+      if (width <= 0) return
       grid.numCols = Math.max(1, Math.floor((width + 16) / 196))
-      grid.rowHeight = (width - (grid.numCols - 1) * 16) / grid.numCols + 84
-    }
-    const observer = new ResizeObserver(update)
+      grid.rowHeight = (width - (grid.numCols - 1) * 16) / grid.numCols + 62
+    })
     observer.observe(container)
-    update()
     cleanup(() => observer.disconnect())
   })
   const generation = useSignal(0)
   const playbackGeneration = useSignal(0)
-  const load = $(async (discover = false) => {
+  const queryPlaybackPage = $((query: JellyfinQuery) => pages.value?.load(query) ?? jellyfinQuery(query))
+  const load = $(async (discover = false, refresh = false) => {
     const request = ++generation.value
-    state.loading = true
+    const cache = (pages.value ??= noSerialize(new JellyfinPageCache(jellyfinQuery)))!
+    const keepVisible = refresh && !state.loading && catalog.total > 0
+    if (refresh) cache.clear()
+    const cached = !discover && state.library ? cache.snapshot(state, request) : undefined
+    state.loading = !keepVisible && !cached
+    state.refreshing = refresh
     state.error = ''
-    pager.value?.dispose()
-    catalog.pages = {}
-    catalog.total = 0
-    catalog.error = ''
+    const previousPager = pager.value
+    previousPager?.dispose()
+    pager.value = undefined
     try {
       if (discover || !state.library) {
         const status = await jellyfinStatus()
@@ -104,6 +112,8 @@ export default component$(() => {
         if (!status.connected) {
           state.roots = []
           state.library = ''
+          cache.clear()
+          Object.assign(catalog, emptyCatalog())
           return
         }
         const roots = await jellyfinLibraries()
@@ -111,22 +121,54 @@ export default component$(() => {
         state.roots = roots
         state.library = roots.find((root) => root.id === state.library)?.id || roots[0]?.id || ''
       }
-      if (!state.library) return
-      const controller = new AggregatePager(
-        catalog,
-        jellyfinPageFetcher(state, request, jellyfinQuery, jellyfinArtworkUrls)
-      )
-      pager.value = noSerialize(controller)
-      await controller.reset({ direction: 'asc', q: state.search })
+      if (!state.library) {
+        Object.assign(catalog, emptyCatalog())
+        return
+      }
+      const key = jellyfinScopeKey(state)
+      const query = { direction: 'asc', q: state.search } as const
+      const fetch = jellyfinPageFetcher(state, request, (request) => cache.load(request))
+      const controller = new AggregatePager(catalog, fetch)
+      if (keepVisible && state.viewKey === key) {
+        const next = emptyCatalog()
+        const refreshPager = new AggregatePager(next, fetch)
+        await refreshPager.reset(query)
+        if (request !== generation.value) return
+        if (next.total > 0) {
+          const start = Math.min(visibleRange.value.start, next.total - 1)
+          const end = Math.min(visibleRange.value.end, next.total - 1)
+          await refreshPager.ensureRange(start, end)
+        }
+        if (request !== generation.value) return
+        if (next.error) throw new Error(next.error)
+        controller.restore(query, next)
+      } else if (cached) {
+        controller.restore(query, cached)
+      } else {
+        state.loading = true
+        await controller.reset(query)
+      }
       if (request !== generation.value) return
-      if (catalog.error) throw { message: catalog.error }
+      state.viewKey = key
+      pager.value = noSerialize(controller)
+      if (catalog.error) throw new Error(catalog.error)
     } catch (error) {
       if (request !== generation.value) return
       state.error = jellyfinError(error)
-      const status = await jellyfinStatus().catch(() => ({ connected: false }))
-      if (request === generation.value) state.connected = status.connected
+      const status = await jellyfinStatus().catch(() => undefined)
+      if (request !== generation.value) return
+      if (status?.connected === false) {
+        state.connected = false
+        cache.clear()
+        Object.assign(catalog, emptyCatalog())
+      } else if (keepVisible && state.viewKey === jellyfinScopeKey(state)) {
+        pager.value = previousPager
+      }
     } finally {
-      if (request === generation.value) state.loading = false
+      if (request === generation.value) {
+        state.loading = false
+        state.refreshing = false
+      }
     }
   })
   useVisibleTask$(async ({ cleanup, track }) => {
@@ -148,6 +190,7 @@ export default component$(() => {
       generation.value++
       playbackGeneration.value++
       pager.value?.dispose()
+      pages.value?.clear()
     })
     await load(true)
   })
@@ -161,6 +204,14 @@ export default component$(() => {
     cleanup(() => clearTimeout(timeout))
   })
   const browse = $(async (kind: JellyfinItem['kind']) => {
+    if (
+      kind === state.kind &&
+      !state.album &&
+      !state.artist &&
+      !state.error &&
+      state.viewKey === jellyfinScopeKey({ ...state, search: store.searchTerm })
+    )
+      return
     Object.assign(state, {
       kind,
       album: '',
@@ -186,7 +237,7 @@ export default component$(() => {
             state.library,
             state.album,
             aggregateItemAt(catalog, index)?.artwork || '',
-            jellyfinQuery,
+            queryPlaybackPage,
             () => playbackGeneration.value !== request
           )
           if (request !== playbackGeneration.value) return
@@ -196,9 +247,7 @@ export default component$(() => {
           return
         }
         await actions.playTracks(
-          (catalog.pages[String(Math.floor(index / AGGREGATE_PAGE_SIZE))] || []).map((song) =>
-            jellyfinSong(song, song.artwork)
-          ),
+          (catalog.pages[String(Math.floor(index / AGGREGATE_PAGE_SIZE))] || []).map((song) => jellyfinSong(song)),
           index % AGGREGATE_PAGE_SIZE
         )
       } catch (error) {
@@ -222,7 +271,7 @@ export default component$(() => {
     }
     await load()
   })
-  const playAlbum = $(async (item: JellyfinDisplayItem) => {
+  const playAlbum = $(async (item: JellyfinItem) => {
     const request = ++playbackGeneration.value
     const library = state.library
     state.pendingAlbum = item.id
@@ -231,8 +280,8 @@ export default component$(() => {
       const songs = await loadJellyfinAlbum(
         library,
         jellyfinItemId(item.id),
-        item.artwork,
-        jellyfinQuery,
+        item.artwork || '',
+        queryPlaybackPage,
         () => playbackGeneration.value !== request
       )
       if (request !== playbackGeneration.value) return
@@ -245,9 +294,20 @@ export default component$(() => {
     }
   })
   return (
-    <section class="jellyfin-workspace" aria-labelledby="jellyfin-title">
-      <header class="jellyfin-toolbar">
-        <h1 id="jellyfin-title">Jellyfin</h1>
+    <section class="desktop-page jellyfin-workspace" aria-labelledby="jellyfin-title">
+      <PageToolbar title="Jellyfin" id="jellyfin-title">
+        {state.connected && (
+          <button
+            type="button"
+            class="page-refresh-action"
+            aria-label="Refresh music"
+            onClick$={() => load(true, true)}
+            disabled={state.loading || state.refreshing}
+            aria-busy={state.refreshing}
+          >
+            {state.refreshing ? 'Refreshing…' : 'Refresh music'}
+          </button>
+        )}
         <Link
           class="jellyfin-icon-link"
           href="/settings/library/"
@@ -256,8 +316,8 @@ export default component$(() => {
         >
           <NavigationIcon name="settings" />
         </Link>
-      </header>
-      {state.connected && state.roots.length > 0 && (
+      </PageToolbar>
+      {((state.connected && state.roots.length > 0) || (state.loading && !state.viewKey)) && (
         <div class="jellyfin-tools">
           <div class="jellyfin-browse-tools">
             <nav class="jellyfin-tabs" aria-label="Browse Jellyfin music">
@@ -265,6 +325,7 @@ export default component$(() => {
                 <button
                   key={kind}
                   type="button"
+                  disabled={!state.library}
                   aria-pressed={state.kind === kind && !state.album && !state.artist}
                   onClick$={() => browse(kind)}
                 >
@@ -330,28 +391,48 @@ export default component$(() => {
           </header>
         )}
         {state.loading && (
-          <div class="jellyfin-empty" role="status">
-            <p>Loading music…</p>
-          </div>
-        )}
-        {!state.loading && state.error && (
-          <div class="jellyfin-empty" role="alert">
-            <h2>Couldn’t load your music</h2>
-            <p>{state.error}</p>
-            <div class="jellyfin-empty-actions">
-              {state.connected ? (
-                <button class="jellyfin-action" type="button" onClick$={() => load(true)}>
-                  Try again
-                </button>
-              ) : (
-                <Link class="jellyfin-action" href="/settings/library/">
-                  Sign in
-                </Link>
+          <>
+            <span class="sr-only" role="status">
+              Loading music…
+            </span>
+            <div class="jellyfin-skeleton" data-layout={state.kind === 'albums' ? 'grid' : 'rows'} aria-hidden="true">
+              {Array.from({ length: 12 }, (_, index) =>
+                state.kind === 'albums' ? (
+                  <div class="album-card album-card-loading" key={index}>
+                    <div class="album-card-cover" />
+                    <div class="album-card-details">
+                      <span class="album-card-loading-line" />
+                    </div>
+                  </div>
+                ) : (
+                  <div key={index}>
+                    <span class="album-card-loading-line" />
+                  </div>
+                )
               )}
-              <Link href="/settings/library/">Connection settings</Link>
             </div>
-          </div>
+          </>
         )}
+        {!state.loading &&
+          state.error &&
+          (!state.connected || !catalog.total || state.viewKey !== jellyfinScopeKey(state)) && (
+            <div class="jellyfin-empty" role="alert">
+              <h2>Couldn’t load your music</h2>
+              <p>{state.error}</p>
+              <div class="jellyfin-empty-actions">
+                {state.connected ? (
+                  <button class="jellyfin-action" type="button" onClick$={() => load(true)}>
+                    Try again
+                  </button>
+                ) : (
+                  <Link class="jellyfin-action" href="/settings/library/">
+                    Sign in
+                  </Link>
+                )}
+                <Link href="/settings/library/">Connection settings</Link>
+              </div>
+            </div>
+          )}
         {!state.loading && !state.error && !state.connected && (
           <div class="jellyfin-empty">
             <NavigationIcon name="album" />
@@ -396,8 +477,11 @@ export default component$(() => {
             )}
           </div>
         )}
-        {!state.loading && !state.error && catalog.total > 0 && (
-          <div class="jellyfin-virtual-results" ref={containerRef}>
+        {!state.loading && state.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state) && (
+          <div
+            class={['jellyfin-virtual-results', state.kind === 'albums' && 'jellyfin-album-results']}
+            ref={containerRef}
+          >
             {state.kind === 'tracks' && (
               <div class="jellyfin-list-header">
                 <span>#</span>
@@ -408,7 +492,7 @@ export default component$(() => {
               </div>
             )}
             <VirtualList
-              key={generation.value}
+              key={state.viewKey}
               numItems={state.kind === 'albums' ? Math.ceil(catalog.total / grid.numCols) : catalog.total}
               itemHeight={state.kind === 'albums' ? grid.rowHeight : state.kind === 'tracks' ? 56 : 48}
               overscan={state.kind === 'albums' ? 2 : 8}
@@ -418,7 +502,9 @@ export default component$(() => {
               })}
               onRangeChange={$(async (start, end) => {
                 const cols = state.kind === 'albums' ? grid.numCols : 1
-                await pager.value?.ensureRange(start * cols, Math.min(catalog.total - 1, (end + 1) * cols - 1))
+                const range = { start: start * cols, end: Math.min(catalog.total - 1, (end + 1) * cols - 1) }
+                visibleRange.value = range
+                await pager.value?.ensureRange(range.start, range.end)
               })}
               renderItem={component$(({ index: rowIndex, style }: { index: number; style: ListItemStyle }) => {
                 const cols = state.kind === 'albums' ? grid.numCols : 1
@@ -545,15 +631,15 @@ export default component$(() => {
                 )
               })}
             />
-            {catalog.error && (
+            {(catalog.error || state.error) && (
               <div class="jellyfin-scroll-error" role="alert">
-                <span>{catalog.error}</span>
+                <span>{state.error || catalog.error}</span>
                 <button
                   type="button"
                   onClick$={async () => {
                     const top = state.scrollTop
                     state.restoreTop = top
-                    await load(true)
+                    await load(true, true)
                   }}
                 >
                   Try again
@@ -564,7 +650,7 @@ export default component$(() => {
         )}
       </div>
       {state.connected && !state.error && catalog.total > 0 && (
-        <footer class="jellyfin-pagination">
+        <footer class="jellyfin-count">
           <span>
             {catalog.total.toLocaleString()} {state.kind === 'tracks' ? 'songs' : state.kind}
           </span>

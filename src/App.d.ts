@@ -42,15 +42,6 @@ export interface Store {
     selectedAlbumKey: string
   }
 
-  storageView: {
-    cursorIdx: number
-    nodes: AggregateCatalogState<StorageNode>
-    parent: string
-    rootDisplayPath: string
-    rootId: number | null
-    rootName: string
-  }
-
   isTyping: boolean
   showKeyShortcuts: boolean
 }

@@ -46,12 +46,21 @@ async fn endpoint(
             assert_eq!(q.get("ParentId").unwrap(), "a1");
             assert_eq!(q.get("UserId").unwrap(), "a0");
             let query_kind = q.get("IncludeItemTypes").unwrap().as_str();
-            let kind = if uri.path() == "/Artists" { assert_eq!(query_kind, "Audio"); "MusicArtist" } else { query_kind };
+            let id = q.get("Ids").map(String::as_str).unwrap_or("aa");
+            let kind = if uri.path() == "/Artists" {
+                assert_eq!(query_kind, "Audio");
+                "MusicArtist"
+            } else if query_kind == "Audio,MusicAlbum" {
+                if id == "ab" { "MusicAlbum" } else { "Audio" }
+            } else { query_kind };
             assert!(matches!(kind, "Audio" | "MusicAlbum" | "MusicArtist"));
             if q.get("SearchTerm").map(String::as_str) == Some("slow") { tokio::time::sleep(Duration::from_millis(100)).await; }
-            let id = q.get("Ids").map(String::as_str).unwrap_or("aa");
             let items = if id == "bb" { vec![] } else { vec![serde_json::json!({"Id":id,"Type":if f.mixed.load(Ordering::SeqCst) { "Movie" } else {kind},"Name":"Synthetic track","Album":"Synthetic album","AlbumId": if kind == "Audio" { Some("ab") } else { None },"Artists":["Synthetic artist"],"RunTimeTicks":1200000000u64,"IndexNumber":1})] };
-            Json(serde_json::json!({"TotalRecordCount":items.len(),"Items":items})).into_response()
+            if q.get("EnableTotalRecordCount").map(String::as_str) == Some("false") {
+                Json(serde_json::json!({"Items":items})).into_response()
+            } else {
+                Json(serde_json::json!({"TotalRecordCount":items.len(),"Items":items})).into_response()
+            }
         }
         "/Audio/aa/stream.mp3" => {
             if headers.get("range").is_some() { (StatusCode::PARTIAL_CONTENT, [("content-type","audio/mpeg"),("content-range","bytes 0-3/10")], "0123").into_response() }
@@ -310,6 +319,52 @@ fn music_only_browse_search_range_stream_and_disconnect() {
             .unwrap()
             .iter()
             .any(|path| path.contains("b1") || path.contains("c1") || path.contains("d1")));
+        task.abort();
+    });
+}
+
+#[test]
+fn artwork_uses_one_music_root_check_and_one_scoped_album_lookup() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(true).await;
+        let session = state.session(true).await.unwrap();
+        f.calls.lock().unwrap().clear();
+        let album_id = session.identity("a1", "ab");
+        assert_eq!(
+            state
+                .media(&album_id, true, &HeaderMap::new(), true)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            *f.calls.lock().unwrap(),
+            ["/UserViews", "/Items", "/Items/ab/Images/Primary"]
+        );
+
+        f.calls.lock().unwrap().clear();
+        let track_id = session.identity("a1", "aa");
+        assert_eq!(
+            state
+                .media(&track_id, true, &HeaderMap::new(), true)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            *f.calls.lock().unwrap(),
+            ["/UserViews", "/Items", "/Items", "/Items/ab/Images/Primary"]
+        );
+
+        f.calls.lock().unwrap().clear();
+        f.mixed.store(true, Ordering::SeqCst);
+        assert!(state
+            .media(&album_id, true, &HeaderMap::new(), true)
+            .await
+            .is_err());
+        assert_eq!(*f.calls.lock().unwrap(), ["/UserViews", "/Items"]);
         task.abort();
     });
 }
