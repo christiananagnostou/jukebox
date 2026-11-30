@@ -1,7 +1,8 @@
 export interface Store {
   libraryCatalog: LibraryCatalogState
   playback: PlaybackViewState
-  searchTerm: string
+  searchTerms: Record<string, string>
+  searchSummary?: { key: string; text: string }
   settings: Settings
   bootstrap: BootstrapState
   sync: SyncState
@@ -151,6 +152,11 @@ export interface AlbumSummary {
   visualsPath: string
 }
 
+export interface JellyfinArtistCredit {
+  id: string
+  name: string
+}
+
 export interface Song {
   id: string
   path: string
@@ -158,6 +164,8 @@ export interface Song {
   title: string
   album: string
   artist: string
+  jellyfinAlbumId?: string
+  jellyfinArtists?: JellyfinArtistCredit[]
   genre: string
   bpm: number
   compilation: number
@@ -183,6 +191,7 @@ export interface QueuedSong {
 export interface PlaybackSource {
   kind: 'album' | 'artist' | 'collection' | 'folder' | 'library' | 'playlist'
   label: string
+  jellyfinCollectionId?: string
 }
 
 export interface Metadata {

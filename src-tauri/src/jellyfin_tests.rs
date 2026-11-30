@@ -73,6 +73,8 @@ async fn endpoint(
                 "Album": "Synthetic album",
                 "AlbumId": if kind == "Audio" { Some("ab") } else { None },
                 "Artists": ["Synthetic artist"],
+                "ArtistItems": if kind == "Audio" { Some(serde_json::json!([{"Id":"ac","Name":"Synthetic artist"}])) } else { None },
+                "AlbumArtists": if kind == "MusicAlbum" { Some(serde_json::json!([{"Id":"ac","Name":"Synthetic artist"}])) } else { None },
                 "RunTimeTicks": 1200000000u64,
                 "IndexNumber": 1,
                 "ProductionYear": 2001,
@@ -452,6 +454,54 @@ fn desktop_album_covers_reuse_catalog_authorization_and_cache_by_version() {
 
         state.disconnect().await.unwrap();
         assert!(state.desktop_artwork(&album.id, Some("e1")).await.is_err());
+        task.abort();
+    });
+}
+
+#[test]
+fn direct_collection_links_resolve_exact_albums_and_scoped_artist_credits() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(false).await;
+        let s = state.session(false).await.unwrap();
+        let artwork_url = |id: &str, _tag: Option<&str>| id.to_owned();
+        let track = state
+            .desktop_query(tracks("a1"), artwork_url)
+            .await
+            .unwrap()
+            .items
+            .remove(0);
+        let album_id = s.identity("a1", "ab");
+        let artist_id = s.identity("a1", "ac");
+        assert_eq!(track.album_id.as_deref(), Some(album_id.as_str()));
+        assert_eq!(track.artists[0].id, artist_id);
+        let album = state
+            .collection(&album_id, "album", artwork_url)
+            .await
+            .unwrap();
+        let same_title = state
+            .collection(&s.identity("a1", "af"), "album", artwork_url)
+            .await
+            .unwrap();
+        assert_eq!(album.name, same_title.name);
+        assert_ne!(album.id, same_title.id);
+        assert_eq!(album.artists[0].id, artist_id);
+        assert_eq!(album.artwork.as_deref(), Some(album_id.as_str()));
+        let artist = state
+            .collection(&artist_id, "artist", artwork_url)
+            .await
+            .unwrap();
+        assert_eq!(artist.name, "Synthetic artist");
+        assert_eq!(artist.id, artist_id);
+        assert!(state
+            .collection(&s.identity("a1", "ad"), "artist", artwork_url)
+            .await
+            .is_err());
+        f.calls.lock().unwrap().clear();
+        assert!(state
+            .collection(&s.identity("b1", "ac"), "artist", artwork_url)
+            .await
+            .is_err());
+        assert_eq!(*f.calls.lock().unwrap(), ["/UserViews"]);
         task.abort();
     });
 }

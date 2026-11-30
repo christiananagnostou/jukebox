@@ -1,15 +1,28 @@
-import type { AlbumSummary } from '~/App'
+import type { AlbumSummary, Song } from '~/App'
+import { parseJellyfinId } from '~/jellyfin/model'
 import type { TrackQuery } from '~/services/library-client'
 
 const MAX_EXACT_METADATA_LENGTH = 1_024
 
-export type LibraryDestination = (
+export type LocalLibraryDestination =
   { kind: 'artist'; artist: string } | { kind: 'album'; album: string; artist?: string }
-) & { source?: 'jellyfin' }
+
+export interface JellyfinDestination {
+  kind: LocalLibraryDestination['kind']
+  source: 'jellyfin'
+  id: string
+}
+
+export type LibraryDestination = LocalLibraryDestination | JellyfinDestination
 
 export interface TrackMetadataDestinations {
   album?: LibraryDestination
   artist?: LibraryDestination
+}
+
+export interface ArtistCredit {
+  name: string
+  destination?: LibraryDestination
 }
 
 function isValidExactMetadata(value: string): boolean {
@@ -23,21 +36,21 @@ function readSingleParameter(parameters: URLSearchParams, name: string): string 
   return values[0]
 }
 
-export function artistDestination(artist: string): LibraryDestination | undefined {
+export function artistDestination(artist: string): LocalLibraryDestination | undefined {
   return isValidExactMetadata(artist) ? { kind: 'artist', artist } : undefined
 }
 
-export function albumDestination(artist: string, album: string): LibraryDestination | undefined {
+export function albumDestination(artist: string, album: string): LocalLibraryDestination | undefined {
   return isValidExactMetadata(artist) && isValidExactMetadata(album) ? { kind: 'album', album, artist } : undefined
 }
 
-export function compilationAlbumDestination(album: string): LibraryDestination | undefined {
+export function compilationAlbumDestination(album: string): LocalLibraryDestination | undefined {
   return isValidExactMetadata(album) ? { kind: 'album', album } : undefined
 }
 
 export function albumSummaryDestination(
   album: Pick<AlbumSummary, 'artistValue' | 'isCompilation' | 'value'>
-): LibraryDestination | undefined {
+): LocalLibraryDestination | undefined {
   return album.isCompilation
     ? compilationAlbumDestination(album.value)
     : albumDestination(album.artistValue, album.value)
@@ -50,26 +63,50 @@ export function albumSummaryTrackQuery(
   return destination ? focusedCollectionQuery(destination) : undefined
 }
 
-export function trackMetadataDestinations(track: {
+type TrackMetadata = {
   id?: string
   album: string
   artist: string
   compilation?: number
-}): TrackMetadataDestinations {
-  const destinations: TrackMetadataDestinations = {
+  jellyfinAlbumId?: Song['jellyfinAlbumId']
+  jellyfinArtists?: Song['jellyfinArtists']
+}
+
+export function jellyfinDestination(kind: JellyfinDestination['kind'], id: string | undefined) {
+  return id && parseJellyfinId(id) ? ({ kind, id, source: 'jellyfin' } as const) : undefined
+}
+
+export function trackMetadataDestinations(track: TrackMetadata): TrackMetadataDestinations {
+  if (track.id?.startsWith('jf_')) {
+    const artist = track.jellyfinArtists?.find((credit) => credit.name === track.artist)
+    return {
+      album: jellyfinDestination('album', track.jellyfinAlbumId),
+      artist: jellyfinDestination('artist', artist?.id),
+    }
+  }
+  return {
     album: track.compilation ? compilationAlbumDestination(track.album) : albumDestination(track.artist, track.album),
     artist: artistDestination(track.artist),
   }
+}
+
+export function artistCredits(track: Pick<TrackMetadata, 'id' | 'artist' | 'jellyfinArtists'>): ArtistCredit[] {
   if (track.id?.startsWith('jf_')) {
-    if (destinations.album) destinations.album.source = 'jellyfin'
-    if (destinations.artist) destinations.artist.source = 'jellyfin'
+    if (!track.jellyfinArtists?.length) return [{ name: track.artist, destination: undefined }]
+    return track.jellyfinArtists.map((credit) => ({
+      name: credit.name,
+      destination: jellyfinDestination('artist', credit.id),
+    }))
   }
-  return destinations
+  return [{ name: track.artist, destination: artistDestination(track.artist) }]
+}
+
+export function jellyfinBrowseHref(view: 'albums' | 'artists' | 'tracks') {
+  return `/jellyfin/#view=${view}`
 }
 
 export function libraryDestinationHref(destination: LibraryDestination): string {
-  if (destination.source === 'jellyfin')
-    return `/jellyfin/?${new URLSearchParams({ view: destination.kind === 'album' ? 'albums' : 'artists', search: destination.kind === 'album' ? destination.album : destination.artist })}`
+  if ('source' in destination) return `/jellyfin/${destination.kind}/#${new URLSearchParams({ id: destination.id })}`
   const parameters = new URLSearchParams()
   if (destination.artist) parameters.set('artist', destination.artist)
   if (destination.kind === 'album') parameters.set('album', destination.album)
@@ -82,8 +119,8 @@ export function libraryDestinationParameters(url: URL): URLSearchParams {
 
 export function parseLibraryDestination(
   parameters: URLSearchParams,
-  expectedKind: LibraryDestination['kind']
-): LibraryDestination | undefined {
+  expectedKind: LocalLibraryDestination['kind']
+): LocalLibraryDestination | undefined {
   if (expectedKind === 'artist') {
     const artist = readSingleParameter(parameters, 'artist')
     if (!artist) return undefined
@@ -97,16 +134,23 @@ export function parseLibraryDestination(
   return artist ? { kind: 'album', album, artist } : { kind: 'album', album }
 }
 
-export function focusedCollectionQuery(destination: LibraryDestination): Omit<TrackQuery, 'cursor' | 'limit'> {
+export function parseJellyfinDestination(url: URL, kind: JellyfinDestination['kind']) {
+  return jellyfinDestination(kind, readSingleParameter(libraryDestinationParameters(url), 'id'))
+}
+
+export function focusedCollectionQuery(
+  destination: LocalLibraryDestination,
+  search = ''
+): Omit<TrackQuery, 'cursor' | 'limit'> {
   return {
     ...(destination.kind === 'album' ? { album: destination.album } : {}),
     ...(destination.artist ? { artist: destination.artist } : {}),
     direction: 'asc',
-    q: '',
+    q: search.trim(),
     sort: destination.kind === 'album' ? 'track' : 'default',
   }
 }
 
-export function libraryDestinationLabel(destination: LibraryDestination): string {
+export function libraryDestinationLabel(destination: LocalLibraryDestination): string {
   return destination.kind === 'album' ? destination.album : destination.artist
 }

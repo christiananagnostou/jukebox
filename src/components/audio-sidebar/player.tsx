@@ -3,10 +3,16 @@ import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { Song } from '~/App'
+import { ArtistCredits } from '~/components/library/ArtistCredits'
 import MetadataLink from '~/components/library/MetadataLink'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { updateFavoriteRating } from '~/services/library-db'
-import { trackMetadataDestinations } from '~/services/library-destination'
+import {
+  artistCredits,
+  jellyfinBrowseHref,
+  libraryDestinationHref,
+  trackMetadataDestinations,
+} from '~/services/library-destination'
 import {
   DEFAULT_VOLUME_PERCENT,
   PLAYBACK_ACCESS_ERROR_MESSAGE,
@@ -72,6 +78,13 @@ export default component$(() => {
   const favoriteState = useStore({ busy: false, error: '' })
   const current = useComputed$(() => store.playback.current)
   const destinations = useComputed$(() => (current.value ? trackMetadataDestinations(current.value) : {}))
+  const songLibraryHref = useComputed$(() =>
+    current.value?.id.startsWith('jf_') ? jellyfinBrowseHref('tracks') : '/songs/'
+  )
+  const trackHref = useComputed$(() => {
+    const album = destinations.value.album
+    return album && 'source' in album ? libraryDestinationHref(album) : songLibraryHref.value
+  })
   const nextFavorite = useComputed$(() =>
     current.value ? (((current.value.favorRating + 1) % 3) as Song['favorRating']) : 0
   )
@@ -134,7 +147,7 @@ export default component$(() => {
             </MetadataLink>
           ) : (
             <PlaybackLink
-              href="/songs/"
+              href={songLibraryHref.value}
               ariaLabel={`Find ${current.value.title} in the library`}
               title="Find in library"
               class="playback-artwork-link mx-auto block max-w-[240px] overflow-hidden rounded-sm bg-slate-900 shadow-[0_14px_32px_rgba(0,0,0,0.22)]"
@@ -156,18 +169,14 @@ export default component$(() => {
               class="playback-track-title truncate text-base font-semibold leading-6 text-slate-100"
               title={current.value.title}
             >
-              <PlaybackLink href="/songs/">{current.value.title}</PlaybackLink>
+              <PlaybackLink href={trackHref.value}>{current.value.title}</PlaybackLink>
             </h2>
           ) : (
             <h2 class="truncate text-base font-semibold leading-6 text-slate-100">Nothing playing</h2>
           )}
           {current.value?.artist ? (
             <p class="playback-track-artist truncate text-xs leading-5 text-slate-400" title={current.value.artist}>
-              {destinations.value.artist ? (
-                <MetadataLink destination={destinations.value.artist}>{current.value.artist}</MetadataLink>
-              ) : (
-                current.value.artist
-              )}
+              <ArtistCredits credits={artistCredits(current.value)} />
             </p>
           ) : (
             <p class="truncate text-xs leading-5 text-slate-400">Choose a track from your library</p>

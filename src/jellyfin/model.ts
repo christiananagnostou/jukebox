@@ -1,4 +1,4 @@
-import type { Song } from '~/App'
+import type { JellyfinArtistCredit, Song } from '~/App'
 
 export interface JellyfinLibrary {
   id: string
@@ -15,6 +15,8 @@ export interface JellyfinItem {
   kind: 'tracks' | 'albums' | 'artists'
   album: string
   artist: string
+  artists?: JellyfinArtistCredit[]
+  albumId?: string
   duration: string
   trackNumber: number
   year?: number
@@ -34,7 +36,12 @@ export interface JellyfinPage {
   items: JellyfinItem[]
   total: number
 }
-export const jellyfinItemId = (id: string) => /^jf_[a-f0-9]{16}_[a-fA-F0-9-]+_([a-fA-F0-9-]+)$/.exec(id)?.[1] || ''
+export function parseJellyfinId(id: string | undefined) {
+  const match = /^jf_([a-f0-9]{16})_([a-fA-F0-9-]{1,64})_([a-fA-F0-9-]{1,64})$/.exec(id || '')
+  return match ? { namespace: match[1], library: match[2], item: match[3] } : undefined
+}
+
+export const jellyfinItemId = (id: string) => parseJellyfinId(id)?.item || ''
 export const jellyfinError = (error: unknown) =>
   typeof error === 'object' && error && 'message' in error && typeof error.message === 'string'
     ? error.message
@@ -46,6 +53,8 @@ export function jellyfinSong(item: JellyfinItem, artwork = item.artwork || ''): 
     file: item.name,
     album: item.album,
     artist: item.artist,
+    jellyfinAlbumId: item.albumId,
+    jellyfinArtists: item.artists,
     duration: item.duration,
     trackNumber: item.trackNumber,
     path: '',

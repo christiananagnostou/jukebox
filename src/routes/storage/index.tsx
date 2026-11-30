@@ -60,12 +60,15 @@ export default component$(() => {
   useVisibleTask$(({ cleanup }) => {
     const folders = new FolderTree(tree)
     controller.value = noSerialize(folders)
-    void folders.reset({ direction: store.sorting.endsWith('-desc') ? 'desc' : 'asc', q: store.searchTerm })
+    void folders.reset({
+      direction: store.sorting.endsWith('-desc') ? 'desc' : 'asc',
+      q: store.searchTerms.local ?? '',
+    })
     cleanup(() => folders.dispose())
   })
 
   useVisibleTask$(({ cleanup, track }) => {
-    const q = track(() => store.searchTerm)
+    const q = track(() => store.searchTerms.local ?? '')
     const sorting = track(() => store.sorting)
     const revision = track(() => store.libraryCatalog.refreshKey)
     const reload = revision !== refreshKey.value
@@ -164,8 +167,10 @@ export default component$(() => {
       >
         {!rows.value.length && (
           <p class="folder-tree-empty" role="status">
-            {store.searchTerm ? 'No files or folders match this search.' : 'Add a music folder to browse it here.'}
-            {!store.searchTerm && (
+            {store.searchTerms.local
+              ? 'No files or folders match this search.'
+              : 'Add a music folder to browse it here.'}
+            {!store.searchTerms.local && (
               <Link class="metadata-link" href="/settings/library/">
                 Manage folders
               </Link>

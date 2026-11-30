@@ -7,7 +7,7 @@ import {
   useStore,
   useVisibleTask$,
 } from '@builder.io/qwik'
-import { useLocation } from '@builder.io/qwik-city'
+import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import { invoke } from '@tauri-apps/api/core'
 import { audioDir } from '@tauri-apps/api/path'
 
@@ -46,7 +46,7 @@ export default component$(() => {
       },
       playback: createPlaybackViewState(),
       sorting: 'default',
-      searchTerm: '',
+      searchTerms: {},
       settings: {
         closeOnX: false,
         musicFolder: '',
@@ -75,6 +75,17 @@ export default component$(() => {
 
   const audioActions = useAudioPlayer(store)
   const location = useLocation()
+  const navigate = useNavigate()
+  useVisibleTask$(
+    () => {
+      // The packaged static shell cannot see a link's parameters on first render.
+      const url = new URL(window.location.href)
+      if (url.hash !== location.url.hash || url.search !== location.url.search) {
+        void navigate(url, { replaceState: true, scroll: false })
+      }
+    },
+    { strategy: 'document-ready' }
+  )
   const songsPage = useComputed$(() => /^\/songs\/?$/.test(location.url.pathname))
   const libraryActions = useLibraryCatalog(store, songsPage)
   const storeActions: StoreActions = { ...audioActions, ...libraryActions }

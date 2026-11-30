@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { jellyfinError, jellyfinItemId, jellyfinSong } from './jellyfin'
 import { trackArtwork, streamUrl } from '../mobile/model'
-import { libraryDestinationHref, trackMetadataDestinations } from './library-destination'
+import {
+  artistCredits,
+  libraryDestinationHref,
+  parseJellyfinDestination,
+  trackMetadataDestinations,
+} from './library-destination'
 
 const id = 'jf_1234567890abcdef_a1_aa'
+const albumId = 'jf_1234567890abcdef_a1_ab'
+const artistId = 'jf_1234567890abcdef_a1_ac'
 describe('Jellyfin playback identity', () => {
   it('maps music into the existing player without server credentials or file paths', () => {
     const song = jellyfinSong({
@@ -11,7 +18,9 @@ describe('Jellyfin playback identity', () => {
       name: 'Synthetic song',
       kind: 'tracks',
       album: 'Synthetic album',
+      albumId,
       artist: 'Synthetic artist',
+      artists: [{ name: 'Synthetic artist', id: artistId }],
       duration: '2:00',
       trackNumber: 1,
     })
@@ -22,7 +31,28 @@ describe('Jellyfin playback identity', () => {
     expect(trackArtwork(song)).toBe(`/api/jellyfin/${id}/artwork`)
     expect(streamUrl({ ...song, id: 'local-1' })).toBe('/api/tracks/local-1/stream')
     const destination = trackMetadataDestinations(song).album!
-    expect(libraryDestinationHref(destination)).toContain('/jellyfin/?view=albums&search=')
+    const href = libraryDestinationHref(destination)
+    expect(href).toBe(`/jellyfin/album/#id=${albumId}`)
+    expect(parseJellyfinDestination(new URL(href, 'https://jukebox.invalid'), 'album')).toEqual(destination)
+    expect(libraryDestinationHref(trackMetadataDestinations(song).artist!)).toBe(`/jellyfin/artist/#id=${artistId}`)
+  })
+  it('links each credited performer and keeps unlinked metadata readable', () => {
+    const credits = artistCredits({
+      id,
+      artist: 'Singer, Jr., Band',
+      jellyfinArtists: [
+        { name: 'Singer, Jr.', id: artistId },
+        { name: 'Band', id: '' },
+      ],
+    })
+    expect(credits).toEqual([
+      { name: 'Singer, Jr.', destination: { kind: 'artist', id: artistId, source: 'jellyfin' } },
+      { name: 'Band', destination: undefined },
+    ])
+    expect(trackMetadataDestinations({ id, artist: 'Singer, Jr.', album: 'A duplicate title' })).toEqual({
+      album: undefined,
+      artist: undefined,
+    })
   })
   it('rejects arbitrary paths and malformed identities', () => {
     expect(jellyfinItemId(id)).toBe('aa')

@@ -1,7 +1,8 @@
 import { component$, useComputed$, type QRL } from '@builder.io/qwik'
 
 import type { ListItemStyle, Song } from '~/App'
-import { trackMetadataDestinations } from '~/services/library-destination'
+import { artistCredits, trackMetadataDestinations } from '~/services/library-destination'
+import { ArtistCredits } from './ArtistCredits'
 import MetadataLink from './MetadataLink'
 import { songDuration, type SongColumnId } from './columns'
 import { SONG_ROW_HEIGHT } from './SongTable'
@@ -62,14 +63,7 @@ export const SongRow = component$<SongRowProps>(
               </button>
             )}
 
-            {column === 'artist' &&
-              (destinations.value.artist ? (
-                <MetadataLink destination={destinations.value.artist} class="truncate" title={`Open ${song.artist}`}>
-                  {song.artist}
-                </MetadataLink>
-              ) : (
-                <span class="truncate">{song.artist || '-'}</span>
-              ))}
+            {column === 'artist' && <ArtistCredits credits={artistCredits(song)} class="truncate" fallback="-" />}
 
             {column === 'album' &&
               (destinations.value.album ? (

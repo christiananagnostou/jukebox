@@ -31,18 +31,34 @@ function song(id: string, album = 'Kind of Blue', artist = 'Miles Davis'): Song 
 
 describe('playbackSourceCopy', () => {
   it('keeps Jellyfin album, artist and library navigation within the remote source', () => {
-    const songs = [song('jf_1234567890abcdef_a1_aa')]
+    const albumId = 'jf_1234567890abcdef_a1_ab'
+    const artistId = 'jf_1234567890abcdef_a1_ac'
+    const songs = [
+      {
+        ...song('jf_1234567890abcdef_a1_aa'),
+        jellyfinAlbumId: albumId,
+        jellyfinArtists: [{ name: 'Miles Davis', id: artistId }],
+      },
+    ]
     expect(playbackSourceCopy({ kind: 'album', label: 'Kind of Blue' }, songs).href).toBe(
-      '/jellyfin/?view=albums&search=Kind+of+Blue'
+      `/jellyfin/album/#id=${albumId}`
     )
-    expect(playbackSourceCopy(undefined, songs).href).toBe('/jellyfin/?view=albums&search=Kind+of+Blue')
+    expect(playbackSourceCopy(undefined, songs).href).toBe(`/jellyfin/album/#id=${albumId}`)
     expect(playbackSourceCopy({ kind: 'artist', label: 'Miles Davis' }, songs).href).toBe(
-      '/jellyfin/?view=artists&search=Miles+Davis'
+      `/jellyfin/artist/#id=${artistId}`
     )
-    expect(playbackSourceCopy({ kind: 'library', label: 'Library' }, songs).href).toBe('/jellyfin/')
+    expect(playbackSourceCopy({ kind: 'library', label: 'Library' }, songs).href).toBe('/jellyfin/#view=tracks')
     expect(playbackSourceCopy({ kind: 'album', label: 'Kind of Blue' }, [...songs, song('local')]).href).toBe(
       '/albums/'
     )
+  })
+
+  it('keeps identical album titles from different remote records distinct', () => {
+    const songs = [
+      { ...song('jf_1234567890abcdef_a1_aa'), jellyfinAlbumId: 'jf_1234567890abcdef_a1_ab' },
+      { ...song('jf_1234567890abcdef_a1_ba'), jellyfinAlbumId: 'jf_1234567890abcdef_a1_bb' },
+    ]
+    expect(playbackSourceCopy(undefined, songs).href).toBe('/jellyfin/#view=albums')
   })
   it.each([
     [{ kind: 'album', label: 'Kind of Blue' }, 'From Kind of Blue', 'Continuing this album'],

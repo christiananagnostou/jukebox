@@ -211,6 +211,7 @@ fn main() {
             jellyfin::jellyfin_status,
             jellyfin::jellyfin_libraries,
             jellyfin::jellyfin_query,
+            jellyfin::jellyfin_collection,
             upsert_songs,
             delete_songs,
             clear_library_songs,

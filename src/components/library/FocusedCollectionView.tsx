@@ -14,6 +14,7 @@ import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { LibraryCatalogState, ListItemStyle, Song } from '~/App'
+import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import MetadataLink from '~/components/library/MetadataLink'
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
@@ -24,9 +25,10 @@ import {
   libraryDestinationHref,
   libraryDestinationLabel,
   trackMetadataDestinations,
-  type LibraryDestination,
+  type LocalLibraryDestination,
 } from '~/services/library-destination'
 import { LibraryPager, libraryPlaybackAt, librarySongAt } from '~/services/library-client'
+import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 
 const TRACK_ROW_HEIGHT = 40
@@ -49,12 +51,13 @@ function trackPosition(song: Song): string {
 }
 
 interface FocusedCollectionViewProps {
-  destination: LibraryDestination
+  destination: LocalLibraryDestination
 }
 
 export default component$<FocusedCollectionViewProps>((props) => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
+  const { term, setTerm } = useLibrarySearch()
   const catalog = useStore(collectionState())
   const pager = useSignal<NoSerialize<LibraryPager>>()
   const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
@@ -73,7 +76,7 @@ export default component$<FocusedCollectionViewProps>((props) => {
   useVisibleTask$(({ cleanup }) => {
     const controller = new LibraryPager(catalog)
     pager.value = noSerialize(controller)
-    void controller.resetQuery(focusedCollectionQuery(props.destination))
+    void controller.resetQuery(focusedCollectionQuery(props.destination, term.value))
 
     cleanup(() => {
       controller.dispose()
@@ -81,14 +84,15 @@ export default component$<FocusedCollectionViewProps>((props) => {
     })
   })
 
-  useTask$(({ track }) => {
-    const kind = track(() => props.destination.kind)
-    const artist = track(() => props.destination.artist)
-    const album = track(() => (props.destination.kind === 'album' ? props.destination.album : ''))
-    const destination: LibraryDestination =
-      kind === 'album' ? (artist ? { album, artist, kind } : { album, kind }) : { artist: artist ?? '', kind }
+  useTask$(({ track, cleanup }) => {
+    const destination = track(() => props.destination)
+    const search = track(() => term.value)
     actionError.value = ''
-    void pager.value?.resetQuery(focusedCollectionQuery(destination))
+    const timeout = setTimeout(
+      () => void pager.value?.resetQuery(focusedCollectionQuery(destination, search)),
+      LIBRARY_SEARCH_DELAY_MS
+    )
+    cleanup(() => clearTimeout(timeout))
   })
 
   useTask$(({ track }) => {
@@ -193,8 +197,19 @@ export default component$<FocusedCollectionViewProps>((props) => {
       <div class="focused-collection-tracks">
         {catalog.status === 'ready' && catalog.total === 0 ? (
           <div class="focused-collection-empty">
-            <p>No available tracks remain in this {props.destination.kind}.</p>
-            <Link href="/settings/library/">Review library folders</Link>
+            {term.value ? (
+              <>
+                <p>No songs match your search.</p>
+                <button type="button" onClick$={() => setTerm('')}>
+                  Clear search
+                </button>
+              </>
+            ) : (
+              <>
+                <p>No available tracks remain in this {props.destination.kind}.</p>
+                <Link href="/settings/library/">Review library folders</Link>
+              </>
+            )}
           </div>
         ) : (
           <VirtualList

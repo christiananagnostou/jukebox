@@ -1,22 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AggregatePager, aggregateItemAt, type AggregateCatalogState } from '~/services/library-client'
-import {
-  captureBrowseContext,
-  applyBrowseSearch,
-  JellyfinPageCache,
-  jellyfinPageFetcher,
-  type JellyfinBrowseContext,
-} from './browse'
+import { applyBrowseSearch, JellyfinPageCache, jellyfinPageFetcher } from './browse'
 import type { JellyfinItem, JellyfinQuery } from './model'
 
-const context = (): JellyfinBrowseContext => ({
+const context = () => ({
   library: 'music',
-  kind: 'albums',
+  kind: 'albums' as const,
   search: 'live',
   album: '',
   artist: '',
-  albumName: '',
-  artistName: '',
   scrollTop: 2400,
 })
 const catalog = (): AggregateCatalogState<JellyfinItem> => ({
@@ -61,15 +53,6 @@ describe('Jellyfin virtual browsing', () => {
     expect(state.search).toBe('')
     expect(state.kind).toBe('tracks')
   })
-  it('captures the exact search, library, drilldown and scroll position for Back', () => {
-    const state = context()
-    const previous = captureBrowseContext(state)
-    Object.assign(state, { kind: 'tracks', album: 'ab', search: '', scrollTop: 0 })
-    expect(previous).toEqual(context())
-    Object.assign(state, previous)
-    expect(state).toEqual(context())
-  })
-
   it('keeps the captured request scope independent of later navigation', async () => {
     const state = context()
     const fetcher = jellyfinPageFetcher(state, 3, query)

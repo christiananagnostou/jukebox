@@ -58,3 +58,23 @@ test('library pages share a recessed canvas and built-in playlist rows fill thei
     await expect(page.locator('.app-navigation')).toHaveCSS('background-color', 'rgb(23, 23, 31)')
   }
 })
+
+test('an exact local album keeps its own search filter and opens directly', async ({ page }) => {
+  await mockDesktop(page)
+  await page.goto('/albums/')
+  const search = page.getByRole('searchbox', { name: 'Search your music library' })
+  await search.fill('browse term')
+  await page.getByRole('link', { name: 'Open album Local Album 1', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Local Album 1', exact: true })).toBeVisible()
+  await expect(search).toHaveValue('')
+  await expect(search).toHaveAttribute('placeholder', 'Search this album')
+  await search.fill('detail term')
+  await expect.poll(async () => (await recordedCalls(page)).some((call) =>
+    call.command === 'query_tracks' && (call.args.query as { q: string; album: string }).q === 'detail term' &&
+    (call.args.query as { q: string; album: string }).album === 'Local Album 1'
+  )).toBe(true)
+  await page.goBack()
+  await expect(search).toHaveValue('browse term')
+  await page.goto('/albums/view/#artist=Local+artist&album=Local+Album+1')
+  await expect(page.getByRole('heading', { name: 'Local Album 1', exact: true })).toBeVisible()
+})

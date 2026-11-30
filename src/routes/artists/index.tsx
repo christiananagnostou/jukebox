@@ -47,7 +47,7 @@ export default component$(() => {
     artistPager.value = noSerialize(artists)
     albumPager.value = noSerialize(albums)
     trackPager.value = noSerialize(tracks)
-    void artists.reset({ direction, q: store.searchTerm })
+    void artists.reset({ direction, q: store.searchTerms.local ?? '' })
 
     cleanup(() => {
       artists.dispose()
@@ -60,7 +60,7 @@ export default component$(() => {
   })
 
   useTask$(({ cleanup, track }) => {
-    const searchTerm = track(() => store.searchTerm)
+    const searchTerm = track(() => store.searchTerms.local ?? '')
     const sorting = track(() => store.sorting)
     const nextDirection = sorting === 'artist-desc' ? 'desc' : 'asc'
     const timeout = setTimeout(() => {
