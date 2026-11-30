@@ -6,23 +6,36 @@ export const MAX_OFFLINE_TRACK_BYTES = 32 * 1024 * 1024
 export const createLibraryClient = (fetcher = fetch, now = Date.now) => {
   const entries = new Map()
   const pending = new Map()
-  let revision = ''
+  let revision = -1
   return {
-    clear: () => entries.clear(),
+    clear() {
+      entries.clear()
+      pending.clear()
+      revision = -1
+    },
     async get(url, { refresh = false } = {}) {
       const cached = entries.get(url)
       if (!refresh && cached && now() - cached.saved < 45_000) return cached.response.clone()
+      if (refresh) {
+        entries.delete(url)
+        pending.delete(url)
+      }
       if (pending.has(url)) return (await pending.get(url)).clone()
-      const request = (async () => {
+      const request = Promise.resolve().then(async () => {
         const controller = new AbortController()
         const timeout = setTimeout(() => controller.abort(), 8_000)
         try {
           const response = await fetcher(url, { signal: controller.signal })
-          if (response.ok) {
-            const body = await response.clone().json()
-            const nextRevision = response.headers.get('x-jukebox-catalog-revision') || String(body.revision ?? '')
-            if (revision && nextRevision && revision !== nextRevision) entries.clear()
-            if (nextRevision) revision = nextRevision
+          if (response.ok && response.headers.get('x-jukebox-offline') !== 'true') {
+            const header = response.headers.get('x-jukebox-catalog-revision')
+            const nextRevision = Number(header ?? (await response.clone().json()).revision)
+            if (pending.get(url) !== request || !Number.isSafeInteger(nextRevision) || nextRevision < revision) {
+              return response
+            }
+            if (nextRevision > revision) {
+              entries.clear()
+              revision = nextRevision
+            }
             entries.delete(url)
             entries.set(url, { saved: now(), response: response.clone() })
             while (entries.size > 40) entries.delete(entries.keys().next().value)
@@ -30,9 +43,9 @@ export const createLibraryClient = (fetcher = fetch, now = Date.now) => {
           return response
         } finally {
           clearTimeout(timeout)
-          pending.delete(url)
+          if (pending.get(url) === request) pending.delete(url)
         }
-      })()
+      })
       pending.set(url, request)
       return (await request).clone()
     },

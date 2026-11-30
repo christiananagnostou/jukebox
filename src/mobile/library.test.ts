@@ -54,19 +54,44 @@ describe('mobile HTTP library controller', () => {
     expect(s.revision).toBe('2')
     expect(String(fetcher.mock.calls[1][0])).not.toContain('cursor=')
   })
-  it('marks offline results and coalesces fresh repeated navigation', async () => {
+  it('offers offline results without treating their revision as authoritative', async () => {
     const fetcher = vi
       .fn<typeof fetch>()
-      .mockResolvedValue(
+      .mockResolvedValueOnce(
         Response.json({ items: [], total: 0, revision: 1 }, { headers: { 'x-jukebox-offline': 'true' } })
       )
+      .mockResolvedValueOnce(page('Online', 2))
+    const revision = vi.fn()
+    const s = initialLibrary()
+    const controller = new LibraryController(s, fetcher, revision)
+    await controller.load()
+    expect(s.offline).toBe(true)
+    expect(revision).not.toHaveBeenCalled()
+
+    await controller.load()
+    await controller.load()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(s.offline).toBe(false)
+    expect(revision.mock.calls).toEqual([['2'], ['2']])
+  })
+
+  it.each([false, true])('keeps the submitted search when fetching more (refresh=%s)', async (refresh) => {
+    const first = { ...(await page('First').json()), total: 2 }
+    const next = await page('Next').json()
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(first))
+      .mockResolvedValueOnce(Response.json(next))
+      .mockResolvedValueOnce(page('Submitted'))
     const s = initialLibrary()
     const controller = new LibraryController(s, fetcher)
+    s.search = 'committed'
     await controller.load()
+    s.search = 'draft'
+    await controller.load(!refresh, refresh)
+    expect(String(fetcher.mock.calls[1][0])).toBe(`/api/albums?limit=50&q=committed&offset=${refresh ? 0 : 1}`)
+    expect(s.search).toBe('draft')
     await controller.load()
-    expect(fetcher).toHaveBeenCalledTimes(1)
-    expect(s.offline).toBe(true)
-    await controller.load(false, true)
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(String(fetcher.mock.calls[2][0])).toBe('/api/albums?limit=50&q=draft&offset=0')
   })
 })

@@ -343,60 +343,6 @@ impl LibraryState {
         roots::set_library_root_enabled(&self.repository.pool(), id, enabled).await
     }
 
-    pub async fn start_library_scan(
-        &self,
-        root_id: i64,
-        app: tauri::AppHandle,
-    ) -> Result<LibraryScan, LibraryError> {
-        self.ensure_initialized().await?;
-        self.scanner.start(root_id, app).await
-    }
-
-    pub async fn cancel_library_scan(&self, scan_id: i64) -> Result<LibraryScan, LibraryError> {
-        self.ensure_initialized().await?;
-        self.scanner.cancel(scan_id).await
-    }
-
-    pub async fn get_library_scan(&self, scan_id: i64) -> Result<LibraryScan, LibraryError> {
-        self.ensure_initialized().await?;
-        self.scanner.get(scan_id).await
-    }
-
-    pub async fn prepare_library_scan(
-        &self,
-        scan_id: i64,
-        app: tauri::AppHandle,
-    ) -> Result<LibraryReconciliation, LibraryError> {
-        self.ensure_initialized().await?;
-        self.reconciliation.start(scan_id, app).await
-    }
-
-    pub async fn cancel_library_reconciliation(
-        &self,
-        scan_id: i64,
-    ) -> Result<LibraryReconciliation, LibraryError> {
-        self.ensure_initialized().await?;
-        self.reconciliation.cancel(scan_id).await
-    }
-
-    pub async fn get_library_reconciliation(
-        &self,
-        scan_id: i64,
-    ) -> Result<LibraryReconciliation, LibraryError> {
-        self.ensure_initialized().await?;
-        self.reconciliation.get(scan_id).await
-    }
-
-    pub async fn apply_library_reconciliation(
-        &self,
-        scan_id: i64,
-    ) -> Result<LibraryReconciliation, LibraryError> {
-        self.ensure_initialized().await?;
-        let reconciliation = self.reconciliation.apply(scan_id).await?;
-        self.collect_artwork_cache().await;
-        Ok(reconciliation)
-    }
-
     pub(crate) async fn collect_artwork_cache(&self) {
         let Some(cache) = &self.artwork_cache else {
             return;
@@ -671,64 +617,6 @@ pub async fn set_library_root_enabled(
     library.set_library_root_enabled(id, enabled).await?;
     library.sync_library_root_watcher(id, app, enabled).await?;
     library.get_library_root(id).await
-}
-
-#[tauri::command]
-pub async fn start_library_scan(
-    library: tauri::State<'_, LibraryState>,
-    app: tauri::AppHandle,
-    root_id: i64,
-) -> Result<LibraryScan, LibraryError> {
-    library.start_library_scan(root_id, app).await
-}
-
-#[tauri::command]
-pub async fn cancel_library_scan(
-    library: tauri::State<'_, LibraryState>,
-    scan_id: i64,
-) -> Result<LibraryScan, LibraryError> {
-    library.cancel_library_scan(scan_id).await
-}
-
-#[tauri::command]
-pub async fn get_library_scan(
-    library: tauri::State<'_, LibraryState>,
-    scan_id: i64,
-) -> Result<LibraryScan, LibraryError> {
-    library.get_library_scan(scan_id).await
-}
-
-#[tauri::command]
-pub async fn prepare_library_scan(
-    library: tauri::State<'_, LibraryState>,
-    app: tauri::AppHandle,
-    scan_id: i64,
-) -> Result<LibraryReconciliation, LibraryError> {
-    library.prepare_library_scan(scan_id, app).await
-}
-
-#[tauri::command]
-pub async fn cancel_library_reconciliation(
-    library: tauri::State<'_, LibraryState>,
-    scan_id: i64,
-) -> Result<LibraryReconciliation, LibraryError> {
-    library.cancel_library_reconciliation(scan_id).await
-}
-
-#[tauri::command]
-pub async fn get_library_reconciliation(
-    library: tauri::State<'_, LibraryState>,
-    scan_id: i64,
-) -> Result<LibraryReconciliation, LibraryError> {
-    library.get_library_reconciliation(scan_id).await
-}
-
-#[tauri::command]
-pub async fn apply_library_reconciliation(
-    library: tauri::State<'_, LibraryState>,
-    scan_id: i64,
-) -> Result<LibraryReconciliation, LibraryError> {
-    library.apply_library_reconciliation(scan_id).await
 }
 
 #[cfg(test)]

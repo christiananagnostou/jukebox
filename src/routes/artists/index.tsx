@@ -26,7 +26,7 @@ import {
   loadTrackSelection,
   queryAlbums,
   queryArtists,
-  type TrackQuery,
+  type TrackQueryScope,
 } from '~/services/library-client'
 import { albumSummaryTrackQuery } from '~/services/library-destination'
 import { StoreActionsContext, StoreContext } from '../layout'
@@ -126,7 +126,7 @@ export default component$(() => {
     void artistPager.value?.reload()
   })
 
-  const playSelection = $(async (query: Omit<TrackQuery, 'cursor' | 'limit'>, song?: Song) => {
+  const playSelection = $(async (query: TrackQueryScope, song?: Song) => {
     try {
       const songs = await loadTrackSelection(query)
       const playlistIndex = song ? songs.findIndex((item) => item.id === song.id) : 0

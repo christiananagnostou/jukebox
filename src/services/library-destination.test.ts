@@ -40,6 +40,7 @@ describe('library destinations', () => {
     expect(albumSummaryDestination(supernatural)).toEqual({ album: 'Supernatural', kind: 'album' })
     expect(albumSummaryTrackQuery(supernatural)).toEqual({
       album: 'Supernatural',
+      compilation: true,
       direction: 'asc',
       q: '',
       sort: 'track',
@@ -50,6 +51,7 @@ describe('library destinations', () => {
     expect(albumSummaryTrackQuery({ artistValue: 'Santana', isCompilation: false, value: 'Supernatural' })).toEqual({
       album: 'Supernatural',
       artist: 'Santana',
+      compilation: false,
       direction: 'asc',
       q: '',
       sort: 'track',
@@ -106,6 +108,7 @@ describe('library destinations', () => {
     expect(parseLibraryDestination(libraryDestinationParameters(url), 'album')).toEqual(destination)
     expect(focusedCollectionQuery(destination)).toEqual({
       album: 'Disneyland Park Official Album (c) 2001',
+      compilation: true,
       direction: 'asc',
       q: '',
       sort: 'track',
@@ -148,6 +151,7 @@ describe('library destinations', () => {
     expect(focusedCollectionQuery({ album: 'Homogenic', artist: 'Björk', kind: 'album' })).toEqual({
       album: 'Homogenic',
       artist: 'Björk',
+      compilation: false,
       direction: 'asc',
       q: '',
       sort: 'track',

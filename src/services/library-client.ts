@@ -28,17 +28,21 @@ export interface TrackQuery {
   artist?: string
   availability?: 'available' | 'unavailable' | 'any'
   codec?: string
+  compilation?: boolean
   cursor?: string
   direction: 'asc' | 'desc'
   genre?: string
   limit: number
   minFavoriteRating?: Song['favorRating']
+  offset?: number
   pathPrefix?: string
   q: string
   rootId?: number
   sort: NativeTrackSort
   year?: number
 }
+
+export type TrackQueryScope = Omit<TrackQuery, 'cursor' | 'offset' | 'limit'>
 
 export type TrackFacet = 'codec' | 'genre' | 'year'
 
@@ -75,37 +79,6 @@ export interface StorageQuery {
   parent: string
   q: string
   rootId?: number
-}
-
-interface NativeTrackSummary {
-  album: string
-  artist: string
-  bpm: number
-  codec: string
-  compilation: number
-  date: string
-  dateAdded: string
-  duration: string
-  encoder: string
-  favorRating: Song['favorRating']
-  file: string
-  genre: string
-  id: string
-  path: string
-  sampleRate: string
-  side: number
-  startTime: number
-  title: string
-  trackNumber: number
-  trackTotal: number
-  visualsPath: string
-}
-
-interface NativeTrackPage {
-  items: NativeTrackSummary[]
-  nextCursor?: string
-  revision: number
-  total: number
 }
 
 export interface TrackPage {
@@ -150,18 +123,22 @@ export type TrackPageFetcher = (query: TrackQuery) => Promise<TrackPage>
 export type AggregatePageFetcher<Item> = (query: AggregateQuery) => Promise<AggregatePage<Item>>
 export type StoragePageFetcher = (query: StorageQuery) => Promise<AggregatePage<StorageNode>>
 
-function toSong(track: NativeTrackSummary): Song {
-  return track
-}
-
 export async function resolvePlaybackTracks(trackIds: string[]): Promise<Song[]> {
-  const tracks = await invoke<NativeTrackSummary[]>('resolve_playback_tracks', { trackIds })
-  return tracks.map(toSong)
+  const batchSize = 10_000
+  if (trackIds.length <= batchSize) return invoke('resolve_playback_tracks', { trackIds })
+
+  const tracks: Song[] = []
+  for (let offset = 0; offset < trackIds.length; offset += batchSize) {
+    const batch = await invoke<Song[]>('resolve_playback_tracks', {
+      trackIds: trackIds.slice(offset, offset + batchSize),
+    })
+    tracks.push(...batch)
+  }
+  return tracks
 }
 
-export async function queryTracks(query: TrackQuery): Promise<TrackPage> {
-  const page = await invoke<NativeTrackPage>('query_tracks', { query })
-  return { ...page, items: page.items.map(toSong) }
+export function queryTracks(query: TrackQuery): Promise<TrackPage> {
+  return invoke('query_tracks', { query })
 }
 
 export function queryBuiltInCollection(query: BuiltInCollectionQuery): Promise<BuiltInCollectionPage> {
@@ -429,7 +406,7 @@ export function aggregateItemAt<Item>(state: AggregateCatalogState<Item>, index:
   return state.pages[String(pageIndex)]?.[index % AGGREGATE_PAGE_SIZE]
 }
 
-export function catalogQuery(searchTerm: string, sorting: Store['sorting']): Omit<TrackQuery, 'cursor' | 'limit'> {
+export function catalogQuery(searchTerm: string, sorting: Store['sorting']): TrackQueryScope {
   if (sorting === 'default') return { direction: 'asc', q: searchTerm, sort: 'default' }
 
   const direction = sorting.endsWith('-desc') ? 'desc' : 'asc'
@@ -460,9 +437,9 @@ function libraryErrorMessage(error: unknown): string {
 }
 
 export class LibraryPager {
-  private readonly cursors = new Map<number, string | null>([[0, null]])
+  private readonly cursors = new Map<number, string>()
   private generation = 0
-  private query: Omit<TrackQuery, 'cursor' | 'limit'> = catalogQuery('', 'default')
+  private query: TrackQueryScope = catalogQuery('', 'default')
   private queryKey = ''
   private queue = Promise.resolve()
 
@@ -475,7 +452,7 @@ export class LibraryPager {
     return this.resetQuery(catalogQuery(searchTerm, sorting))
   }
 
-  resetQuery(query: Omit<TrackQuery, 'cursor' | 'limit'>): Promise<void> {
+  resetQuery(query: TrackQueryScope): Promise<void> {
     const queryKey = JSON.stringify(query)
     if (queryKey === this.queryKey && this.state.status !== 'error') return this.queue
 
@@ -512,38 +489,36 @@ export class LibraryPager {
 
   private async loadRange(startPage: number, endPage: number, generation: number): Promise<void> {
     try {
-      for (let pageIndex = 0; pageIndex <= endPage; pageIndex += 1) {
+      for (let pageIndex = startPage; pageIndex <= endPage; pageIndex += 1) {
         if (generation !== this.generation) return
         if (this.state.pages[String(pageIndex)]) continue
-        if (pageIndex < startPage && this.cursors.has(pageIndex + 1)) continue
-
         const cursor = this.cursors.get(pageIndex)
-        if (cursor === undefined) return
         const page = await this.fetchPage({
           ...this.query,
           cursor: cursor || undefined,
+          offset: cursor || pageIndex === 0 ? undefined : pageIndex * LIBRARY_PAGE_SIZE,
           limit: LIBRARY_PAGE_SIZE,
         })
         if (generation !== this.generation) return
+        if (this.state.revision && page.revision !== this.state.revision) {
+          return this.enqueueRange(0, 0, this.beginQuery())
+        }
 
         this.state.pages[String(pageIndex)] = page.items
         this.state.revision = page.revision
         this.state.total = page.total
         if (page.nextCursor) this.cursors.set(pageIndex + 1, page.nextCursor)
-        if (!page.nextCursor && page.items.length === LIBRARY_PAGE_SIZE) {
-          this.cursors.delete(pageIndex + 1)
-        }
+        else this.cursors.delete(pageIndex + 1)
+        this.evictDistantPages(startPage, endPage)
       }
       if (generation !== this.generation) return
-      this.evictDistantPages(startPage, endPage)
       this.state.loadedSongCount = Object.values(this.state.pages).reduce((total, page) => total + page.length, 0)
       this.state.error = ''
       this.state.status = 'ready'
     } catch (error) {
       if (generation !== this.generation) return
       if (libraryErrorCode(error) === 'stale_cursor') {
-        await this.loadRange(0, 0, this.beginQuery())
-        return
+        return this.enqueueRange(0, 0, this.beginQuery())
       }
       this.state.error = libraryErrorMessage(error)
       this.state.status = 'error'
@@ -552,8 +527,8 @@ export class LibraryPager {
 
   private beginQuery(): number {
     this.generation += 1
+    this.queue = Promise.resolve()
     this.cursors.clear()
-    this.cursors.set(0, null)
     this.state.error = ''
     this.state.loadedSongCount = 0
     this.state.pages = {}
@@ -572,6 +547,9 @@ export class LibraryPager {
     const keep = new Set(retained.map(String))
     for (const pageIndex of Object.keys(this.state.pages)) {
       if (!keep.has(pageIndex)) delete this.state.pages[pageIndex]
+    }
+    for (const cursorIndex of this.cursors.keys()) {
+      if (!keep.has(String(cursorIndex - 1))) this.cursors.delete(cursorIndex)
     }
   }
 }
@@ -599,7 +577,7 @@ export function lastLoadedLibraryIndex(state: LibraryCatalogState): number {
 }
 
 export async function loadTrackSelection(
-  query: Omit<TrackQuery, 'cursor' | 'limit'>,
+  query: TrackQueryScope,
   fetchPage: TrackPageFetcher = queryTracks
 ): Promise<Song[]> {
   const songs: Song[] = []

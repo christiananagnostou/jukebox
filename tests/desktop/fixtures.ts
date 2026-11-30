@@ -217,6 +217,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     Object.assign(window, {
       jukeboxCalls: calls,
       __TAURI_INTERNALS__: {
+        metadata: { currentWebview: { label: 'main' } },
         invoke,
         transformCallback: () => 1,
         convertFileSrc: (value: string) => value,

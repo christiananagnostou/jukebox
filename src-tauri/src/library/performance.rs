@@ -32,6 +32,10 @@ fn reference_100k_library_performance() {
             limit: 100,
             ..TrackQuery::default()
         };
+        let last_page = TrackQuery {
+            offset: Some(REFERENCE_TRACKS as u32 - browse.limit),
+            ..browse.clone()
+        };
         let search = TrackQuery {
             limit: 100,
             q: "Needle".to_owned(),
@@ -57,6 +61,7 @@ fn reference_100k_library_performance() {
 
         let query_budgets = [
             measure_query(&library, "browse_first_page", browse).await,
+            measure_query(&library, "browse_last_page", last_page).await,
             measure_query(&library, "fts_search", search).await,
             measure_query(&library, "browse_continuation", continuation).await,
             measure_query(&library, "indexed_filters", filtered).await,

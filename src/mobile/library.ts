@@ -6,6 +6,7 @@ import { jellyfinItemId, type JellyfinPage } from '../jellyfin/model'
 /** HTTP adapter only: no Qwik, native IPC, rendering, or playback side effects. */
 export class LibraryController {
   private generation = 0
+  private committedSearch = ''
   private client
   constructor(
     readonly state: LibraryModel,
@@ -35,7 +36,7 @@ export class LibraryController {
     this.invalidate()
     await this.load()
   }
-  private async remotePage(generation: number): Promise<Response> {
+  private async remotePage(generation: number, search: string): Promise<Response> {
     const s = this.state
     if (!s.musicLibrary) {
       const fetcher = this.fetcher
@@ -54,7 +55,7 @@ export class LibraryController {
     const params = new URLSearchParams({
       library: s.musicLibrary,
       kind: s.view,
-      search: s.search,
+      search,
       album: jellyfinItemId(s.album),
       artist: jellyfinItemId(s.artist),
       offset: String(s.offset),
@@ -122,12 +123,14 @@ export class LibraryController {
     const s = this.state
     const generation = ++this.generation
     if (refresh) this.client.clear()
+    if (!append && !refresh) this.committedSearch = s.search
+    const search = this.committedSearch
     if (!append)
       Object.assign(s, { cursor: '', offset: 0, total: 0, revision: '', tracks: [], albums: [], artists: [] })
     s.loading = true
     s.error = ''
     s.more = false
-    const params = new URLSearchParams({ limit: '50', q: s.search })
+    const params = new URLSearchParams({ limit: '50', q: search })
     if (s.view === 'tracks') {
       if (s.cursor) params.set('cursor', s.cursor)
       if (s.album) params.set('album', s.album)
@@ -139,7 +142,7 @@ export class LibraryController {
     try {
       const response =
         s.source === 'jellyfin'
-          ? await this.remotePage(generation)
+          ? await this.remotePage(generation, search)
           : await this.client.get(`/api/${s.view}?${params}`, { refresh })
       if (generation !== this.generation) return
       if (response.status === 409 && append) return this.load(false, true)
@@ -165,7 +168,7 @@ export class LibraryController {
       }
       s.revision = revision
       s.offline = response.headers.get('x-jukebox-offline') === 'true'
-      this.onRevision(revision)
+      if (!s.offline && revision) this.onRevision(revision)
     } catch (error) {
       if (generation === this.generation)
         s.error = error instanceof Error ? error.message : 'Could not load the library.'

@@ -43,7 +43,6 @@ export interface Store {
     selectedAlbumKey: string
   }
 
-  isTyping: boolean
   showKeyShortcuts: boolean
 }
 

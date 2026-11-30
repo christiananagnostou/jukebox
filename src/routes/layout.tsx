@@ -66,7 +66,6 @@ export default component$(() => {
       },
       ...LibraryStore,
       ...ArtistPageState,
-      isTyping: false,
       showKeyShortcuts: false,
     },
     { deep: true }

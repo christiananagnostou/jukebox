@@ -3,7 +3,6 @@ import {
   component$,
   noSerialize,
   useComputed$,
-  useContext,
   useSignal,
   useStore,
   useVisibleTask$,
@@ -31,7 +30,6 @@ import {
   skippedM3uEntries,
 } from '~/services/m3u-workflow'
 import { getErrorMessage } from '~/utils/Errors'
-import { StoreContext } from '~/routes/layout'
 import { PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS } from './styles'
 
 const ISSUE_ROW_HEIGHT = 44
@@ -47,7 +45,6 @@ function catalogState(): M3uIssueCatalogState {
 }
 
 export default component$((props: M3uImportViewProps) => {
-  const store = useContext(StoreContext)
   const catalog = useStore(catalogState())
   const lease = useSignal<NoSerialize<M3uImportLease>>()
   const pager = useSignal<NoSerialize<M3uIssuePager>>()
@@ -74,7 +71,6 @@ export default component$((props: M3uImportViewProps) => {
       catalog.status = 'ready'
     }
     cleanup(() => {
-      store.isTyping = false
       controller.dispose()
       lease.value = undefined
       pager.value = undefined
@@ -163,8 +159,6 @@ export default component$((props: M3uImportViewProps) => {
               maxLength={200}
               required
               onInput$={(_, input) => (state.name = input.value)}
-              onFocus$={() => (store.isTyping = true)}
-              onBlur$={() => (store.isTyping = false)}
             />
           </label>
         </form>

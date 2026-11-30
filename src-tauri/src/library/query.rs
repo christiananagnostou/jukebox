@@ -51,11 +51,13 @@ pub struct TrackQuery {
     pub artist: Option<String>,
     pub availability: TrackAvailability,
     pub codec: Option<String>,
+    pub compilation: Option<bool>,
     pub cursor: Option<String>,
     pub direction: SortDirection,
     pub genre: Option<String>,
     pub limit: u32,
     pub min_favorite_rating: Option<i64>,
+    pub offset: Option<u32>,
     pub path_prefix: Option<String>,
     pub q: String,
     pub root_id: Option<i64>,
@@ -70,11 +72,13 @@ impl Default for TrackQuery {
             artist: None,
             availability: TrackAvailability::default(),
             codec: None,
+            compilation: None,
             cursor: None,
             direction: SortDirection::default(),
             genre: None,
             limit: default_page_size(),
             min_favorite_rating: None,
+            offset: None,
             path_prefix: None,
             q: String::new(),
             root_id: None,
@@ -90,12 +94,14 @@ pub(crate) struct NormalizedTrackQuery {
     pub artist: Option<String>,
     pub availability: TrackAvailability,
     pub codec: Option<String>,
+    pub compilation: Option<bool>,
     pub cursor: Option<String>,
     pub direction: SortDirection,
     pub fingerprint: String,
     pub genre: Option<String>,
     pub limit: u32,
     pub min_favorite_rating: Option<i64>,
+    pub offset: Option<u32>,
     pub path_prefix: Option<String>,
     pub q: String,
     pub root_id: Option<i64>,
@@ -108,6 +114,11 @@ impl TrackQuery {
         if self.limit == 0 {
             return Err(LibraryError::invalid_query(
                 "Track page size must be at least one.",
+            ));
+        }
+        if self.cursor.is_some() && self.offset.is_some() {
+            return Err(LibraryError::invalid_query(
+                "Choose a track cursor or an offset.",
             ));
         }
 
@@ -163,7 +174,7 @@ impl TrackQuery {
                 validate_relative_path(path_prefix)?;
             }
         }
-        let fingerprint_source = serde_json::json!({
+        let mut fingerprint_source = serde_json::json!({
             "album": self.album,
             "artist": self.artist,
             "availability": self.availability,
@@ -178,6 +189,9 @@ impl TrackQuery {
             "sort": self.sort,
             "year": self.year,
         });
+        if let Some(compilation) = self.compilation {
+            fingerprint_source["compilation"] = serde_json::Value::Bool(compilation);
+        }
         let fingerprint = format!("{:x}", md5::compute(fingerprint_source.to_string()));
 
         Ok(NormalizedTrackQuery {
@@ -185,12 +199,14 @@ impl TrackQuery {
             artist: self.artist.clone(),
             availability: self.availability,
             codec: self.codec.clone(),
+            compilation: self.compilation,
             cursor: self.cursor.clone(),
             direction: self.direction,
             fingerprint,
             genre: self.genre.clone(),
             limit,
             min_favorite_rating: self.min_favorite_rating,
+            offset: self.offset,
             path_prefix: self.path_prefix.clone(),
             q,
             root_id: self.root_id,

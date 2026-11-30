@@ -190,6 +190,9 @@ impl LibraryRepository {
         page_query
             .push(" LIMIT ")
             .push_bind(i64::from(query.limit) + 1);
+        if let Some(offset) = query.offset {
+            page_query.push(" OFFSET ").push_bind(i64::from(offset));
+        }
 
         let rows = page_query
             .build()
@@ -293,6 +296,13 @@ pub(super) fn push_track_filters(
     let mut has_filter = push_search(builder, search, false);
     has_filter = push_exact_filter(builder, "artist", query.artist.as_deref(), has_filter);
     has_filter = push_exact_filter(builder, "album", query.album.as_deref(), has_filter);
+    if let Some(compilation) = query.compilation {
+        builder
+            .push(if has_filter { " AND " } else { " WHERE " })
+            .push("(compilation <> 0) = ")
+            .push_bind(compilation);
+        has_filter = true;
+    }
     if excluded != Some(FilterExclusion::Codec) {
         has_filter = push_nocase_filter(builder, "codec", query.codec.as_deref(), has_filter);
     }
@@ -706,6 +716,95 @@ mod tests {
             assert_eq!(ids.len(), 23);
             assert_eq!(unique.len(), 23);
             assert!(revisions.iter().all(|revision| *revision == 24));
+        });
+    }
+
+    #[test]
+    fn direct_seeks_and_their_cursors_match_ordered_slices() {
+        run_async(async {
+            let repository = repository().await;
+            for sort in [
+                TrackSort::Default,
+                TrackSort::Album,
+                TrackSort::Artist,
+                TrackSort::Date,
+                TrackSort::DateAdded,
+                TrackSort::Favorite,
+                TrackSort::SampleRate,
+                TrackSort::Title,
+                TrackSort::Track,
+            ] {
+                for direction in [SortDirection::Asc, SortDirection::Desc] {
+                    let query = TrackQuery {
+                        sort,
+                        direction,
+                        limit: 100,
+                        ..TrackQuery::default()
+                    };
+                    let all = repository.query_tracks(query.clone()).await.unwrap();
+                    for offset in [0_u32, 1, 5, 20, 23, 90] {
+                        let query = TrackQuery {
+                            offset: Some(offset),
+                            limit: 3,
+                            ..query.clone()
+                        };
+                        let page = repository.query_tracks(query.clone()).await.unwrap();
+                        let start = (offset as usize).min(all.items.len());
+                        let end = (start + 3).min(all.items.len());
+                        assert_eq!(
+                            page.items,
+                            all.items[start..end],
+                            "{sort:?} {direction:?} {offset}"
+                        );
+                        assert_eq!(page.total, all.total);
+                        assert_eq!(page.revision, all.revision);
+                        assert_eq!(page.next_cursor.is_some(), end < all.items.len());
+                        if let Some(cursor) = page.next_cursor {
+                            let next = repository
+                                .query_tracks(TrackQuery {
+                                    cursor: Some(cursor),
+                                    offset: None,
+                                    ..query
+                                })
+                                .await
+                                .unwrap();
+                            assert_eq!(next.items, all.items[end..(end + 3).min(all.items.len())]);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn exact_album_filters_partition_mixed_same_name_rows() {
+        run_async(async {
+            let repository = repository().await;
+            let query = TrackQuery {
+                album: Some("Album".into()),
+                limit: 100,
+                ..TrackQuery::default()
+            };
+            let all = repository.query_tracks(query.clone()).await.unwrap();
+            for (compilation, artist) in [(true, None), (false, Some("Artist".into()))] {
+                let page = repository
+                    .query_tracks(TrackQuery {
+                        compilation: Some(compilation),
+                        artist,
+                        ..query.clone()
+                    })
+                    .await
+                    .unwrap();
+                let expected: Vec<_> = all
+                    .items
+                    .iter()
+                    .filter(|item| (item.compilation != 0) == compilation)
+                    .cloned()
+                    .collect();
+                assert!(!expected.is_empty());
+                assert_eq!(page.items, expected);
+                assert_eq!(page.total as usize, expected.len());
+            }
         });
     }
 

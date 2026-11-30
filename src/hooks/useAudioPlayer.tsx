@@ -108,6 +108,7 @@ export function createPlaybackController(
   resolveTracks: TrackResolver = resolvePlaybackTracks
 ): PlaybackController {
   const queuedSongs = new Map<string, Song>()
+  const pendingQueueEntries = new Set<string>()
   let undoEntryIds = new Set<string>()
   let transitionTask: Promise<void> | undefined
   let scheduledTransition: ScheduledTransition | undefined
@@ -173,7 +174,7 @@ export function createPlaybackController(
       undoEntryIds.clear()
     }
     for (const entryId of queuedSongs.keys()) {
-      if (!retainedEntryIds.has(entryId)) queuedSongs.delete(entryId)
+      if (!retainedEntryIds.has(entryId) && !pendingQueueEntries.has(entryId)) queuedSongs.delete(entryId)
     }
   }
 
@@ -317,11 +318,14 @@ export function createPlaybackController(
     if (snapshot.transitionPending) {
       snapshot = await bridge.dispatch({ type: 'rejectTransition', code: 'unknown', recoverable: true })
     }
+    const selections = snapshot.current ? [snapshot.current, ...snapshot.history] : snapshot.history
     const trackIds = [
-      ...snapshot.context.trackIds,
-      ...snapshot.queue.map((entry) => entry.trackId),
-      ...(snapshot.current ? [snapshot.current.trackId] : []),
-    ].filter((trackId, index, all) => all.indexOf(trackId) === index)
+      ...new Set([
+        ...snapshot.context.trackIds,
+        ...snapshot.queue.map((entry) => entry.trackId),
+        ...selections.map((entry) => entry.trackId),
+      ]),
+    ]
     let context = snapshot.context.trackIds.length ? [] : store.playback.context
     if (trackIds.length) {
       const resolved = await resolveTracks(trackIds)
@@ -332,9 +336,9 @@ export function createPlaybackController(
         const track = byId.get(entry.trackId)
         if (track) queuedSongs.set(entry.entryId, track)
       }
-      if (snapshot.current?.queueEntryId) {
-        const track = byId.get(snapshot.current.trackId)
-        if (track) queuedSongs.set(snapshot.current.queueEntryId, track)
+      for (const { queueEntryId, trackId } of selections) {
+        const track = byId.get(trackId)
+        if (queueEntryId && track) queuedSongs.set(queueEntryId, track)
       }
     }
     mirrorSnapshot(snapshot, { context, replaceContext: true })
@@ -402,7 +406,6 @@ export function createPlaybackController(
       await bridge.dispatch({ type: 'replaceContext', autoplay: false, startIndex: 0, trackIds: [] })
       await bridge.dispatch({ type: 'clearUpcoming' })
       const snapshot = await bridge.dispatch({ type: 'discardQueueUndo' })
-      queuedSongs.clear()
       undoEntryIds.clear()
       mirrorSnapshot(snapshot, { context: [], replaceContext: true })
     },
@@ -410,11 +413,14 @@ export function createPlaybackController(
       await waitForTransition()
       const entryId = createQueueId()
       queuedSongs.set(entryId, song)
+      pendingQueueEntries.add(entryId)
       try {
         await dispatchQueueEdit({ type: 'enqueue', entries: [{ entryId, trackId: song.id }] })
       } catch (error) {
         queuedSongs.delete(entryId)
         throw error
+      } finally {
+        pendingQueueEntries.delete(entryId)
       }
     },
     handleEnded: () => runTransition({ type: 'ended' }),

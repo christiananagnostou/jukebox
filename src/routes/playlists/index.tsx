@@ -434,8 +434,6 @@ export default component$(() => {
                 maxLength={200}
                 placeholder="New playlist"
                 onInput$={(_, input) => (state.createName = input.value)}
-                onFocus$={() => (store.isTyping = true)}
-                onBlur$={() => (store.isTyping = false)}
               />
               <button class={BUTTON_CLASS} type="submit" disabled={!state.createName.trim() || busy.value}>
                 Create
@@ -640,8 +638,6 @@ export default component$(() => {
                       value={state.renameName}
                       maxLength={200}
                       onInput$={(_, input) => (state.renameName = input.value)}
-                      onFocus$={() => (store.isTyping = true)}
-                      onBlur$={() => (store.isTyping = false)}
                     />
                     <button class={BUTTON_CLASS} type="submit" disabled={!state.renameName.trim() || busy.value}>
                       Save
@@ -668,8 +664,6 @@ export default component$(() => {
                       value={state.duplicateName}
                       maxLength={200}
                       onInput$={(_, input) => (state.duplicateName = input.value)}
-                      onFocus$={() => (store.isTyping = true)}
-                      onBlur$={() => (store.isTyping = false)}
                     />
                     <button class={BUTTON_CLASS} type="submit" disabled={!state.duplicateName.trim() || busy.value}>
                       Create copy

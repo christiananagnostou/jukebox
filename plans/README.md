@@ -78,6 +78,8 @@ Plan 062 is a corrective prerequisite discovered during native playback QA. It h
 
 Plan 063 resolved a separate native-QA finding: blocking filesystem discovery could delay refresh cancellation and playback access. Discovery, metadata, and playback probes now have independent bounded ownership, prompt cancellation, late-worker rejection, and deterministic stalled-operation coverage before the private PWA expands playback surfaces.
 
+[Plan 071](071-state-invariant-audit.md) records the state audit, checks against historical regressions, and the recommended sequence before a query-cache migration.
+
 ## Strategic roadmap status
 
 | Plan                                              | Outcome                                                         | Status on 2026-08-30                                                                                                                                                                                                                                                                                                             |

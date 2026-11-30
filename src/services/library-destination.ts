@@ -1,6 +1,6 @@
 import type { AlbumSummary, Song } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/model'
-import type { TrackQuery } from '~/services/library-client'
+import type { TrackQueryScope } from '~/services/library-client'
 
 const MAX_EXACT_METADATA_LENGTH = 1_024
 
@@ -58,7 +58,7 @@ export function albumSummaryDestination(
 
 export function albumSummaryTrackQuery(
   album: Pick<AlbumSummary, 'artistValue' | 'isCompilation' | 'value'>
-): Omit<TrackQuery, 'cursor' | 'limit'> | undefined {
+): TrackQueryScope | undefined {
   const destination = albumSummaryDestination(album)
   return destination ? focusedCollectionQuery(destination) : undefined
 }
@@ -138,12 +138,9 @@ export function parseJellyfinDestination(url: URL, kind: JellyfinDestination['ki
   return jellyfinDestination(kind, readSingleParameter(libraryDestinationParameters(url), 'id'))
 }
 
-export function focusedCollectionQuery(
-  destination: LocalLibraryDestination,
-  search = ''
-): Omit<TrackQuery, 'cursor' | 'limit'> {
+export function focusedCollectionQuery(destination: LocalLibraryDestination, search = ''): TrackQueryScope {
   return {
-    ...(destination.kind === 'album' ? { album: destination.album } : {}),
+    ...(destination.kind === 'album' ? { album: destination.album, compilation: !destination.artist } : {}),
     ...(destination.artist ? { artist: destination.artist } : {}),
     direction: 'asc',
     q: search.trim(),

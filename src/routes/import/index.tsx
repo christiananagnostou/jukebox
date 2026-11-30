@@ -1,11 +1,10 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 
 import { useLibraryImporter } from '~/hooks/useLibraryImporter'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { StoreContext } from '../layout'
-import { pickMusicFolders } from '~/services/dialog-client'
+import { listenForMusicDrops, pickMusicFolders } from '~/services/dialog-client'
 import { getErrorMessage } from '~/utils/Errors'
 
 export default component$(() => {
@@ -58,13 +57,14 @@ export default component$(() => {
   })
 
   useVisibleTask$(({ cleanup }) => {
-    let unlisten: UnlistenFn | undefined
-    void listen<string[]>('tauri://file-drop', (event) => {
-      if (event.payload?.length) void runImport(event.payload)
-    }).then((stopListening) => {
-      unlisten = stopListening
-    })
-    cleanup(() => unlisten?.())
+    cleanup(
+      listenForMusicDrops(
+        (paths) => void runImport(paths),
+        (error) => {
+          state.error = getErrorMessage(error) || 'Drag and drop is unavailable. Choose folders to import.'
+        }
+      )
+    )
   })
 
   const busy = useComputed$(() => Boolean(state.action) || store.sync.status === 'importing')
