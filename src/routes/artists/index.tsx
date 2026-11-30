@@ -127,16 +127,21 @@ export default component$(() => {
   })
 
   const playSelection = $(async (query: TrackQueryScope, song?: Song) => {
+    store.bootstrap.libraryError = ''
     try {
-      const songs = await loadTrackSelection(query)
-      const playlistIndex = song ? songs.findIndex((item) => item.id === song.id) : 0
-      if (playlistIndex < 0 || !songs[playlistIndex]) return
-      const selectedSong = songs[playlistIndex]
-      storeActions.playTracks(songs, playlistIndex, {
-        kind: query.album ? 'album' : 'artist',
-        label: query.album ? selectedSong.album : selectedSong.artist,
-      })
-      store.bootstrap.libraryError = ''
+      await storeActions.playSelection(
+        $(async (signal: AbortSignal) => {
+          const songs = await loadTrackSelection(query, { signal })
+          const index = song ? songs.findIndex((item) => item.id === song.id) : 0
+          const selected = songs[index]
+          if (!selected) return
+          return {
+            songs,
+            index,
+            source: { kind: query.album ? 'album' : 'artist', label: query.album ? selected.album : selected.artist },
+          }
+        })
+      )
     } catch {
       store.bootstrap.libraryError = 'Jukebox could not prepare that selection for playback.'
     }

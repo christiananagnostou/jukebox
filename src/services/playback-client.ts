@@ -59,6 +59,7 @@ export type PlaybackCommand =
   | { type: 'markUnavailable'; trackId: string }
   | { type: 'reportError'; code: PlaybackErrorCode; recoverable: boolean }
   | { type: 'commitTransition' }
+  | { type: 'cancelTransition' }
   | { type: 'rejectTransition'; code: PlaybackErrorCode; recoverable: boolean }
   | { type: 'clearError' }
   | { type: 'setVolume'; muted: boolean; volumePercent: number }
@@ -72,7 +73,12 @@ export interface PlaybackPositionState {
 export interface PlaybackBridge {
   dispatch(command: PlaybackCommand): Promise<PlaybackSnapshot>
   getSnapshot(): Promise<PlaybackSnapshot>
-  observePosition(trackId: string, positionMs: number, durationMs: number): Promise<PlaybackPositionState>
+  observePosition(
+    trackId: string,
+    positionMs: number,
+    durationMs: number,
+    discontinuity?: boolean
+  ): Promise<PlaybackPositionState>
 }
 
 interface PlaybackCommandError {
@@ -104,15 +110,20 @@ export class NativePlaybackBridge implements PlaybackBridge {
     })
   }
 
-  observePosition(trackId: string, positionMs: number, durationMs: number): Promise<PlaybackPositionState> {
+  observePosition(
+    trackId: string,
+    positionMs: number,
+    durationMs: number,
+    discontinuity = false
+  ): Promise<PlaybackPositionState> {
     return this.serialize(async () => {
       const snapshot = this.latest || (await this.reload())
       try {
-        return await this.invokePosition(trackId, positionMs, durationMs, snapshot.revision)
+        return await this.invokePosition(trackId, positionMs, durationMs, snapshot.revision, discontinuity)
       } catch (error) {
         if (!isStaleRevision(error)) throw error
         const reloaded = await this.reload()
-        return this.invokePosition(trackId, positionMs, durationMs, reloaded.revision)
+        return this.invokePosition(trackId, positionMs, durationMs, reloaded.revision, discontinuity)
       }
     })
   }
@@ -129,10 +140,11 @@ export class NativePlaybackBridge implements PlaybackBridge {
     trackId: string,
     positionMs: number,
     durationMs: number,
-    expectedRevision: number
+    expectedRevision: number,
+    discontinuity: boolean
   ): Promise<PlaybackPositionState> {
     const position = await invoke<PlaybackPositionState>('observe_playback_position', {
-      observation: { durationMs, expectedRevision, positionMs, trackId },
+      observation: { durationMs, expectedRevision, positionMs, trackId, ...(discontinuity ? { discontinuity } : {}) },
     })
     if (this.latest && position.revision >= this.latest.revision) {
       this.latest = {

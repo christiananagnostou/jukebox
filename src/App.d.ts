@@ -193,6 +193,16 @@ export interface PlaybackSource {
   jellyfinCollectionId?: string
 }
 
+export interface PlaybackRequest {
+  index: number
+  songs: Song[]
+  source?: PlaybackSource
+}
+
+export type PlaybackPreparation = (
+  signal: AbortSignal
+) => PlaybackRequest | undefined | Promise<PlaybackRequest | undefined>
+
 export interface Metadata {
   id: string
   codec: string
@@ -222,6 +232,7 @@ export interface StoreActions {
   enqueueSong: QRL<(song: Song) => Promise<void>>
   moveQueuedSong: QRL<(entryId: string, beforeEntryId?: string | null) => Promise<void>>
   playSong: QRL<(song: Song, index: number, source?: PlaybackSource) => Promise<void> | undefined>
+  playSelection: QRL<(prepare: QRL<PlaybackPreparation>) => Promise<void>>
   playTracks: QRL<(songs: Song[], index: number, source?: PlaybackSource) => Promise<void> | undefined>
   pauseSong: QRL<() => Promise<void> | undefined>
   resumeSong: QRL<() => Promise<void> | undefined>

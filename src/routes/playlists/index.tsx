@@ -62,7 +62,6 @@ export default component$(() => {
   const entries = useStore(catalogState<PlaylistEntry>())
   const playlistPager = useSignal<NoSerialize<PlaylistPager>>()
   const entryPager = useSignal<NoSerialize<PlaylistEntryPager>>()
-  const playbackRequest = useSignal(0)
   const state = useStore({
     action: '',
     confirmDelete: false,
@@ -368,31 +367,28 @@ export default component$(() => {
     const playback = playlistPagePlaybackAt(entries, index)
     const entry = playlistEntryAt(entries, index)
     if (!playback || !entry) return
-    const request = ++playbackRequest.value
+    const label = state.selectedName
     state.error = ''
     state.notice = ''
     try {
-      const songs = await resolvePlaybackTracks(playback.trackIds)
-      if (request !== playbackRequest.value) return
-      let playlistIndex = playback.playlistIndex
-      if (songs[playlistIndex]?.id !== entry.songId) {
-        const targetOccurrence = playback.trackIds
-          .slice(0, playback.playlistIndex + 1)
-          .filter((trackId) => trackId === entry.songId).length
-        let occurrence = 0
-        playlistIndex = songs.findIndex((song) => {
-          if (song.id !== entry.songId) return false
-          occurrence += 1
-          return occurrence === targetOccurrence
+      await storeActions.playSelection(
+        $(async (signal: AbortSignal) => {
+          const songs = await resolvePlaybackTracks(playback.trackIds)
+          if (signal.aborted) return
+          let playlistIndex = playback.playlistIndex
+          if (songs[playlistIndex]?.id !== entry.songId) {
+            const targetOccurrence = playback.trackIds
+              .slice(0, playback.playlistIndex + 1)
+              .filter((trackId) => trackId === entry.songId).length
+            let occurrence = 0
+            playlistIndex = songs.findIndex((song) => song.id === entry.songId && ++occurrence === targetOccurrence)
+          }
+          if (!songs[playlistIndex]) throw new Error('That playlist entry is no longer available.')
+          return { songs, index: playlistIndex, source: { kind: 'playlist', label } }
         })
-      }
-      const selectedSong = songs[playlistIndex]
-      if (!selectedSong) throw new Error('That playlist entry is no longer available.')
-      await storeActions.playTracks(songs, playlistIndex, { kind: 'playlist', label: state.selectedName })
+      )
     } catch (error) {
-      if (request === playbackRequest.value) {
-        state.error = playlistErrorMessage(error, 'Jukebox could not prepare that playlist page for playback.')
-      }
+      state.error = playlistErrorMessage(error, 'Jukebox could not prepare that playlist page for playback.')
     }
   })
 

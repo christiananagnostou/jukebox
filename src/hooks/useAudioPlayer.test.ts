@@ -85,7 +85,7 @@ class FakePlaybackBridge implements PlaybackBridge {
 
   async dispatch(command: PlaybackCommand): Promise<PlaybackSnapshot> {
     this.commands.push(command)
-    if (this.rollback && command.type !== 'commitTransition' && command.type !== 'rejectTransition') {
+    if (this.rollback && !['commitTransition', 'cancelTransition', 'rejectTransition'].includes(command.type)) {
       throw { code: 'transition_pending' }
     }
 
@@ -96,15 +96,17 @@ class FakePlaybackBridge implements PlaybackBridge {
       this.snapshot.revision += 1
       return cloneSnapshot(this.snapshot)
     }
-    if (command.type === 'rejectTransition') {
+    if (command.type === 'rejectTransition' || command.type === 'cancelTransition') {
       if (!this.rollback) throw { code: 'no_pending_transition' }
       const revision = this.snapshot.revision + 1
       this.snapshot = this.rollback.snapshot
       this.queueUndo = this.rollback.queueUndo
       this.rollback = undefined
-      this.snapshot.error = { code: command.code, recoverable: command.recoverable }
+      if (command.type === 'rejectTransition') {
+        this.snapshot.error = { code: command.code, recoverable: command.recoverable }
+        this.snapshot.status = 'paused'
+      }
       this.snapshot.revision = revision
-      this.snapshot.status = 'paused'
       this.snapshot.transitionPending = false
       return cloneSnapshot(this.snapshot)
     }
@@ -270,7 +272,12 @@ class FakePlaybackBridge implements PlaybackBridge {
       command.type === 'previous' ||
       command.type === 'ended' ||
       command.type === 'markUnavailable'
-    if (changed && needsConfirmation && selectionChanged && this.snapshot.current) {
+    if (
+      changed &&
+      needsConfirmation &&
+      (selectionChanged || command.type === 'replaceContext') &&
+      this.snapshot.current
+    ) {
       this.rollback = { queueUndo: beforeQueueUndo, snapshot: before }
       this.snapshot.transitionPending = true
     }
@@ -441,16 +448,84 @@ describe('native-backed playback controller', () => {
     const latestRequest = controller.playTracks([latest], 0)
 
     await expect(supersededRequest).resolves.toBeUndefined()
+    await latestRequest
     firstPlay.resolve()
-    await Promise.all([firstRequest, latestRequest])
+    await firstRequest
 
     expect(store.playback.current?.id).toBe('latest')
+    expect(bridge.commands.map((command) => command.type)).toContain('cancelTransition')
     expect(store.playback.context.map((track) => track.id)).toEqual(['latest'])
     expect(transport.loadedSources.map(({ songId }) => songId)).toEqual(['first', 'latest'])
     expect(bridge.commands.filter((command) => command.type === 'replaceContext')).toEqual([
       { type: 'replaceContext', autoplay: true, startIndex: 0, trackIds: ['first'] },
       { type: 'replaceContext', autoplay: true, startIndex: 0, trackIds: ['latest'] },
     ])
+  })
+
+  it('only publishes the latest choice for every order of deferred collections and stale failures', async () => {
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]
+    for (const order of orders) {
+      for (const failureMask of [0, 1, 2, 3]) {
+        const { bridge, controller, store, transport } = setup()
+        await controller.initialize()
+        const songs = [song('first'), song('second'), song('latest')]
+        const gates = songs.map(() => deferred())
+        const signals: AbortSignal[] = []
+        const requests = songs.map((current, index) =>
+          controller.playSelection(async (signal) => {
+            signals.push(signal)
+            await gates[index].promise
+            if (failureMask & (1 << index)) throw new Error('stale request')
+            return { songs: [current], index: 0, source: { kind: 'album', label: current.album } }
+          })
+        )
+        expect(signals.map((signal) => signal.aborted)).toEqual([true, true, false])
+        for (const index of order) {
+          gates[index].resolve()
+          await requests[index]
+        }
+        expect(transport.loadedSources.map((item) => item.songId)).toEqual(['latest'])
+        expect(store.playback.current).toBe(songs[2])
+        expect(bridge.commands.map((command) => command.type)).toEqual(['replaceContext', 'commitTransition'])
+      }
+    }
+  })
+
+  it('starts a newer track before older media authorization settles', async () => {
+    for (const fail of [false, true]) {
+      const unavailable = deferred()
+      const bridge = new FakePlaybackBridge()
+      const transport = new FakeAudioTransport()
+      const store = playbackStore()
+      const controller = createPlaybackController(
+        store,
+        transport,
+        async (track) => {
+          if (track.id === 'slow') {
+            await unavailable.promise
+            if (fail) throw new Error('old authorization')
+          }
+          return track.path
+        },
+        bridge
+      )
+      const older = controller.playTracks([song('slow')], 0)
+      await flushPromises()
+      await controller.playTracks([song('fast')], 0)
+      expect(transport.loadedSongId).toBe('fast')
+      unavailable.resolve()
+      await older
+      expect(store.playback.current?.id).toBe('fast')
+      expect(store.playback.error).toBe('')
+      expect(bridge.commands.map((command) => command.type)).toEqual(['replaceContext', 'commitTransition'])
+    }
   })
 
   it('commits track metadata, context, and source as one playback view', async () => {
@@ -472,6 +547,7 @@ describe('native-backed playback controller', () => {
     await controller.initialize()
     await controller.playTracks([first], 0, firstSource)
 
+    const cleanup = bindPlaybackEvents(store, transport, controller)
     const secondPlay = deferred()
     transport.queuePlay(secondPlay.promise)
     const request = controller.playTracks([second], 0, secondSource)
@@ -484,6 +560,11 @@ describe('native-backed playback controller', () => {
     })
 
     transport.duration = 192.733
+    transport.currentTime = 8
+    transport.emit('durationchange')
+    transport.emit('timeupdate')
+    transport.emit('pause')
+    expect(store.playback).toMatchObject({ current: first, currentTime: 0, duration: 0, isPaused: false })
     secondPlay.resolve()
     await request
 
@@ -499,6 +580,7 @@ describe('native-backed playback controller', () => {
       title: "It's In The Rain",
       visualsPath: '',
     })
+    cleanup()
   })
 
   it('hydrates restored metadata without opening media until playback is requested', async () => {

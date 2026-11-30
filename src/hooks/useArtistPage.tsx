@@ -26,48 +26,39 @@ export const ArtistPageState: Pick<Store, 'artistView'> = {
 }
 
 export function useArtistPage(store: Store, storeActions: StoreActions) {
-  const _playAllAlbumsShown = $(async () => {
-    const artist = aggregateItemAt(store.artistView.artists, store.artistView.artistIdx)
-    if (!artist) return
-    store.artistView.albumIdx = 0
-    const songs = await loadTrackSelection({
-      artist: artist.value,
-      direction: 'asc',
-      q: store.searchTerms.local ?? '',
-      sort: 'default',
-    })
-    if (songs[0]) storeActions.playTracks(songs, 0, { kind: 'artist', label: artist.name })
-  })
-
-  const _playShownAlbum = $(async () => {
-    const album = aggregateItemAt(store.artistView.albums, store.artistView.albumIdx)
-    if (!album) return
-    const query = albumSummaryTrackQuery(album)
-    if (!query) return
-    const songs = await loadTrackSelection(query)
-    if (songs[0]) storeActions.playTracks(songs, 0, { kind: 'album', label: album.name })
-  })
-
-  const _playTrack = $(async () => {
-    const song = librarySongAt(store.artistView.tracks, store.artistView.trackIdx)
-    if (!song) return
-    const album = aggregateItemAt(store.artistView.albums, store.artistView.albumIdx)
-    if (!album) return
-    const query = albumSummaryTrackQuery(album)
-    if (!query) return
-    const songs = await loadTrackSelection(query)
-    const playlistIndex = songs.findIndex((track) => track.id === song.id)
-    if (playlistIndex >= 0) {
-      storeActions.playTracks(songs, playlistIndex, { kind: 'album', label: album.name })
-    }
-  })
-
   const playHighlighted = $(async () => {
+    const { cursorCol, artistIdx, albumIdx, trackIdx } = store.artistView
+    store.bootstrap.libraryError = ''
     try {
-      if (store.artistView.cursorCol === 0) await _playAllAlbumsShown()
-      if (store.artistView.cursorCol === 1) await _playShownAlbum()
-      if (store.artistView.cursorCol === 2) await _playTrack()
-      store.bootstrap.libraryError = ''
+      if (cursorCol === 0) {
+        const artist = aggregateItemAt(store.artistView.artists, artistIdx)
+        if (!artist) return
+        store.artistView.albumIdx = 0
+        const q = store.searchTerms.local ?? ''
+        await storeActions.playSelection(
+          $(async (signal: AbortSignal) => ({
+            songs: await loadTrackSelection({ artist: artist.value, direction: 'asc', q, sort: 'default' }, { signal }),
+            index: 0,
+            source: { kind: 'artist', label: artist.name },
+          }))
+        )
+        return
+      }
+      const album = aggregateItemAt(store.artistView.albums, albumIdx)
+      const query = album && albumSummaryTrackQuery(album)
+      if (!album || !query) return
+      const track = cursorCol === 2 ? librarySongAt(store.artistView.tracks, trackIdx) : undefined
+      if (cursorCol === 2 && !track) return
+      await storeActions.playSelection(
+        $(async (signal: AbortSignal) => {
+          const songs = await loadTrackSelection(query, { signal })
+          return {
+            songs,
+            index: track ? songs.findIndex((song) => song.id === track.id) : 0,
+            source: { kind: 'album', label: album.name },
+          }
+        })
+      )
     } catch {
       store.bootstrap.libraryError = 'Jukebox could not prepare that selection for playback.'
     }
