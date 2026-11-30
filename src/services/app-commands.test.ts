@@ -4,7 +4,7 @@ import { isNavigationRouteActive, matchesNavigationShortcut, NAVIGATION_COMMANDS
 
 describe('navigation commands', () => {
   it('keeps route shortcuts unique and memorable', () => {
-    const routeCommands = NAVIGATION_COMMANDS.filter((command) => command.href)
+    const routeCommands = NAVIGATION_COMMANDS.filter((command) => command.href && command.shortcut)
     const shortcuts = routeCommands.map((command) => command.shortcut)
 
     expect(new Set(shortcuts).size).toBe(shortcuts.length)

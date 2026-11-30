@@ -3,7 +3,9 @@ import type { TrackQuery } from '~/services/library-client'
 
 const MAX_EXACT_METADATA_LENGTH = 1_024
 
-export type LibraryDestination = { kind: 'artist'; artist: string } | { kind: 'album'; album: string; artist?: string }
+export type LibraryDestination = (
+  { kind: 'artist'; artist: string } | { kind: 'album'; album: string; artist?: string }
+) & { source?: 'jellyfin' }
 
 export interface TrackMetadataDestinations {
   album?: LibraryDestination
@@ -49,17 +51,25 @@ export function albumSummaryTrackQuery(
 }
 
 export function trackMetadataDestinations(track: {
+  id?: string
   album: string
   artist: string
   compilation?: number
 }): TrackMetadataDestinations {
-  return {
+  const destinations: TrackMetadataDestinations = {
     album: track.compilation ? compilationAlbumDestination(track.album) : albumDestination(track.artist, track.album),
     artist: artistDestination(track.artist),
   }
+  if (track.id?.startsWith('jf_')) {
+    if (destinations.album) destinations.album.source = 'jellyfin'
+    if (destinations.artist) destinations.artist.source = 'jellyfin'
+  }
+  return destinations
 }
 
 export function libraryDestinationHref(destination: LibraryDestination): string {
+  if (destination.source === 'jellyfin')
+    return `/jellyfin/?${new URLSearchParams({ view: destination.kind === 'album' ? 'albums' : 'artists', search: destination.kind === 'album' ? destination.album : destination.artist })}`
   const parameters = new URLSearchParams()
   if (destination.artist) parameters.set('artist', destination.artist)
   if (destination.kind === 'album') parameters.set('album', destination.album)

@@ -7,6 +7,7 @@
 /.mobile-ssr
 /test-results
 /playwright-report
+/.impeccable/review
 
 # Development
 node_modules

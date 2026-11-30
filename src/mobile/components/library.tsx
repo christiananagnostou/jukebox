@@ -12,6 +12,33 @@ export const Library = component$(() => {
           <h1>Jukebox</h1>
           <span class="library-caption">Your music, everywhere.</span>
         </div>
+        <label class="library-source">
+          Music source
+          <select
+            aria-label="Music source"
+            value={state.source}
+            onChange$={(_, input) => runtime.value?.library.selectSource(input.value as 'local' | 'jellyfin')}
+          >
+            <option value="local">Local library</option>
+            <option value="jellyfin">Jellyfin music</option>
+          </select>
+        </label>
+        {state.source === 'jellyfin' && state.musicLibraries.length > 1 && (
+          <label class="library-source">
+            Music library
+            <select
+              aria-label="Music library"
+              value={state.musicLibrary}
+              onChange$={(_, input) => runtime.value?.library.selectSource('jellyfin', input.value)}
+            >
+              {state.musicLibraries.map((library) => (
+                <option key={library.id} value={library.id}>
+                  {library.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <form id="search-form" role="search" preventdefault:submit onSubmit$={() => runtime.value?.search()}>
           <Icon name="search" />
           <input
@@ -32,7 +59,9 @@ export const Library = component$(() => {
           <button id="back" class="icon-button" type="button" aria-label="Back" onClick$={() => runtime.value?.back()}>
             <Icon name="back" />
           </button>
-          <strong id="context-label">{detail([state.album, state.artist])}</strong>
+          <strong id="context-label">
+            {detail([state.albumLabel || state.album, state.artistLabel || state.artist])}
+          </strong>
         </div>
         <div class="section-heading">
           <h2 id="view-title">{libraryTitle(state)}</h2>
@@ -88,7 +117,7 @@ export const Library = component$(() => {
               <Artwork class="artist-art" />
               <span class="item-copy">
                 <strong>{artist.name}</strong>
-                <span>
+                <span hidden={state.source === 'jellyfin'}>
                   {artist.albumCount} album{artist.albumCount === 1 ? '' : 's'} · {artist.trackCount} track
                   {artist.trackCount === 1 ? '' : 's'}
                 </span>

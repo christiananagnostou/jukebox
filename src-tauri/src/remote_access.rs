@@ -357,6 +357,16 @@ impl RemoteAccessState {
 }
 
 impl HttpState {
+    fn jellyfin(&self) -> crate::jellyfin::JellyfinState {
+        match &self.music_root {
+            MusicRootSource::App(app) => app
+                .state::<crate::jellyfin::JellyfinState>()
+                .inner()
+                .clone(),
+            #[cfg(test)]
+            MusicRootSource::Fixed(_) => crate::jellyfin::JellyfinState::default(),
+        }
+    }
     fn new(app: tauri::AppHandle) -> Result<Self, String> {
         let library = app.state::<LibraryState>().inner().clone();
         let pool = library.pool();
@@ -401,7 +411,45 @@ fn router(state: HttpState) -> Router {
         .route("/api/artwork", get(album_artwork))
         .route("/api/tracks/{id}/artwork", get(track_artwork))
         .route("/api/tracks/{id}/stream", get(stream_track))
+        .route("/api/jellyfin/libraries", get(jellyfin_libraries))
+        .route("/api/jellyfin/items", get(jellyfin_items))
+        .route("/api/jellyfin/{id}/stream", get(jellyfin_stream))
+        .route("/api/jellyfin/{id}/artwork", get(jellyfin_artwork))
         .with_state(state)
+}
+
+async fn jellyfin_libraries(
+    State(state): State<HttpState>,
+) -> Result<Response, crate::jellyfin::JellyfinError> {
+    Ok((
+        [("cache-control", "no-store")],
+        Json(state.jellyfin().libraries(true).await?),
+    )
+        .into_response())
+}
+async fn jellyfin_items(
+    State(state): State<HttpState>,
+    Query(query): Query<crate::jellyfin::MusicQuery>,
+) -> Result<Response, crate::jellyfin::JellyfinError> {
+    Ok((
+        [("cache-control", "no-store")],
+        Json(state.jellyfin().query(query, true).await?),
+    )
+        .into_response())
+}
+async fn jellyfin_stream(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, crate::jellyfin::JellyfinError> {
+    state.jellyfin().media(&id, false, &headers, true).await
+}
+async fn jellyfin_artwork(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, crate::jellyfin::JellyfinError> {
+    state.jellyfin().media(&id, true, &headers, true).await
 }
 
 async fn index() -> impl IntoResponse {

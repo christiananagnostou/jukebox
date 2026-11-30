@@ -48,15 +48,23 @@ function repeatLabel(mode: 'off' | 'one' | 'all'): string {
   return 'Repeat off'
 }
 
-const PlayerArtwork = component$<{ src: string }>(({ src }) =>
-  src ? (
-    <img src={src} alt="" width={240} height={240} decoding="async" class="aspect-square w-full object-contain" />
-  ) : (
-    <span class="aspect-square w-full grid place-items-center bg-slate-800 text-slate-600">
-      <MusicNote height="18%" width="18%" />
-    </span>
-  )
-)
+const PlayerArtwork = component$<{ src: string }>(({ src }) => (
+  <span class="relative aspect-square w-full grid place-items-center bg-slate-800 text-slate-600">
+    <MusicNote height="18%" width="18%" />
+    {src && (
+      <img
+        key={src}
+        src={src}
+        alt=""
+        width={240}
+        height={240}
+        decoding="async"
+        class="absolute inset-0 aspect-square w-full object-contain"
+        onError$={(_, image) => (image.hidden = true)}
+      />
+    )}
+  </span>
+))
 
 export default component$(() => {
   const store = useContext(StoreContext)
@@ -70,6 +78,8 @@ export default component$(() => {
 
   const albumArt = useComputed$(() => {
     const visualsPath = current.value?.visualsPath
+    if (current.value?.id.startsWith('jf_') && /^http:\/\/127\.0\.0\.1:\d+\/art\//.test(visualsPath || ''))
+      return visualsPath || ''
     return visualsPath ? convertFileSrc(visualsPath) : ''
   })
 
@@ -96,9 +106,15 @@ export default component$(() => {
         <button
           type="button"
           class="playback-interactive grid h-8 w-8 place-items-center rounded text-lg"
-          disabled={!current.value || favoriteState.busy}
+          disabled={!current.value || favoriteState.busy || current.value.id.startsWith('jf_')}
           aria-label={current.value ? `Set favorite rating to ${nextFavorite.value}` : 'No track selected'}
-          title={current.value ? `Favorite rating: ${current.value.favorRating}` : 'No track selected'}
+          title={
+            current.value?.id.startsWith('jf_')
+              ? 'Jellyfin favorites are managed on your server'
+              : current.value
+                ? `Favorite rating: ${current.value.favorRating}`
+                : 'No track selected'
+          }
           onClick$={() => setFavorite(nextFavorite.value)}
         >
           {current.value?.favorRating === 1 ? <Star1 /> : current.value?.favorRating === 2 ? <Star2 /> : <Star0 />}

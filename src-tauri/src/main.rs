@@ -46,6 +46,7 @@ mod catalog_mutations;
 mod database;
 mod diagnostics;
 mod import_paths;
+mod jellyfin;
 mod library;
 mod metadata;
 mod playback;
@@ -109,9 +110,15 @@ fn main() {
             })?;
             app.manage(library.clone());
             app.manage(M3uState::default());
+            let jellyfin = jellyfin::JellyfinState::persistent(&app.config().identifier);
+            if let Err(error) = tauri::async_runtime::block_on(jellyfin.restore()) {
+                diagnostics.record_error("jellyfin", error.code, "phase=credential_restore");
+            }
+            app.manage(jellyfin.clone());
             let playback_server = tauri::async_runtime::block_on(PlaybackAssetServer::start(
                 library.pool(),
                 diagnostics.clone(),
+                jellyfin,
             ))
             .map_err(std::io::Error::other)?;
             app.manage(playback_server);
@@ -199,6 +206,12 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            jellyfin::jellyfin_connect,
+            jellyfin::jellyfin_disconnect,
+            jellyfin::jellyfin_status,
+            jellyfin::jellyfin_libraries,
+            jellyfin::jellyfin_query,
+            jellyfin::jellyfin_artwork_urls,
             upsert_songs,
             delete_songs,
             clear_library_songs,

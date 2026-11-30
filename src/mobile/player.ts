@@ -36,7 +36,7 @@ export class PlayerController {
     readonly state: PlayerModel,
     readonly audio: HTMLAudioElement,
     private storage: Storage | null,
-    private fetcher: typeof fetch = fetch
+    private fetcher: typeof fetch = (...args) => fetch(...args)
   ) {
     this.listen(audio, 'playing', () => {
       this.failed = false
@@ -297,7 +297,8 @@ export class PlayerController {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 5000)
     try {
-      const response = await this.fetcher(streamUrl(track), {
+      const fetcher = this.fetcher
+      const response = await fetcher(streamUrl(track), {
         headers: { Range: 'bytes=0-0' },
         cache: 'no-store',
         signal: controller.signal,
@@ -320,6 +321,10 @@ export class PlayerController {
   }
   async updateOffline() {
     const track = this.state.active
+    if (track?.id.startsWith('jf_')) {
+      this.state.offline = 'unavailable'
+      return
+    }
     if (!track || this.downloadPending) return
     const epoch = this.epoch
     try {
@@ -331,6 +336,7 @@ export class PlayerController {
   }
   async toggleOffline() {
     const track = this.state.active
+    if (track?.id.startsWith('jf_')) return
     if (!track || this.downloadPending) return
     this.downloadPending = true
     this.state.offline = 'saving'

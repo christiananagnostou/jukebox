@@ -28,6 +28,7 @@ const PLAYBACK_ACCESS_TIMEOUT: Duration = Duration::from_secs(2);
 struct PlaybackHttpState {
     pool: SqlitePool,
     token: String,
+    jellyfin: crate::jellyfin::JellyfinState,
 }
 
 pub struct PlaybackAssetServer {
@@ -38,7 +39,11 @@ pub struct PlaybackAssetServer {
 }
 
 impl PlaybackAssetServer {
-    pub async fn start(pool: SqlitePool, diagnostics: DiagnosticsState) -> Result<Self, String> {
+    pub async fn start(
+        pool: SqlitePool,
+        diagnostics: DiagnosticsState,
+        jellyfin: crate::jellyfin::JellyfinState,
+    ) -> Result<Self, String> {
         let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .map_err(|_| PLAYBACK_SERVER_ERROR.to_owned())?;
@@ -50,6 +55,7 @@ impl PlaybackAssetServer {
         let router = playback_router(PlaybackHttpState {
             pool,
             token: token.clone(),
+            jellyfin,
         });
         tokio::spawn(async move {
             if axum::serve(listener, router).await.is_err() {
@@ -66,6 +72,10 @@ impl PlaybackAssetServer {
 
     fn source_url(&self, track_id: &str) -> String {
         format!("{}/media/{}/{}", self.base_url, self.token, track_id)
+    }
+
+    pub fn artwork_url(&self, track_id: &str) -> String {
+        format!("{}/art/{}/{}", self.base_url, self.token, track_id)
     }
 
     #[cfg(test)]
@@ -130,7 +140,23 @@ fn playback_token() -> Result<String, String> {
 fn playback_router(state: PlaybackHttpState) -> Router {
     Router::new()
         .route("/media/{token}/{track_id}", get(stream_playback_asset))
+        .route("/art/{token}/{track_id}", get(jellyfin_artwork))
         .with_state(state)
+}
+
+async fn jellyfin_artwork(
+    State(state): State<PlaybackHttpState>,
+    AxumPath((token, id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    if token != state.token {
+        return Err(ApiError::not_found());
+    }
+    state
+        .jellyfin
+        .media(&id, true, &headers, false)
+        .await
+        .map_err(|_| ApiError::not_found())
 }
 
 async fn stream_playback_asset(
@@ -140,6 +166,13 @@ async fn stream_playback_asset(
 ) -> Result<Response, ApiError> {
     if token != state.token {
         return Err(ApiError::not_found());
+    }
+    if track_id.starts_with("jf_") {
+        return state
+            .jellyfin
+            .media(&track_id, false, &headers, false)
+            .await
+            .map_err(|_| ApiError::not_found());
     }
     let path = resolve_playback_asset(&state.pool, &track_id)
         .await
@@ -218,6 +251,9 @@ pub async fn authorize_playback_asset(
     diagnostics: tauri::State<'_, DiagnosticsState>,
     track_id: String,
 ) -> Result<String, String> {
+    if track_id.starts_with("jf_") && valid_track_id(&track_id) {
+        return Ok(server.source_url(&track_id));
+    }
     let path = resolve_playback_asset(&library.pool(), &track_id)
         .await
         .inspect_err(|_| {
@@ -474,6 +510,7 @@ mod tests {
             let app = playback_router(PlaybackHttpState {
                 pool,
                 token: "private-token".to_owned(),
+                jellyfin: crate::jellyfin::JellyfinState::default(),
             });
 
             let response = app

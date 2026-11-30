@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { Settings, SettingsSnapshot } from '~/App'
 import { SettingsShell } from '~/components/settings/SettingsShell'
+import { JellyfinConnection } from '~/components/settings/JellyfinConnection'
 import { pickMusicFolders } from '~/services/dialog-client'
 import { clearLibrarySongs } from '~/services/library-db'
 import {
@@ -186,6 +187,7 @@ export default component$(() => {
         </button>
         <Link href="/import/">Import music</Link>
       </div>
+      <JellyfinConnection />
       <section class="settings-control-group" aria-labelledby="music-folders-heading">
         <header class="settings-group-header">
           <div>

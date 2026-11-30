@@ -1,0 +1,375 @@
+use super::*;
+use axum::{
+    extract::{Query, State},
+    http::Uri,
+    routing::any,
+    Json, Router,
+};
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Clone, Default)]
+struct Fixture {
+    expired: Arc<AtomicBool>,
+    mixed: Arc<AtomicBool>,
+    calls: Arc<std::sync::Mutex<Vec<String>>>,
+}
+async fn endpoint(
+    State(f): State<Fixture>,
+    uri: Uri,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    f.calls.lock().unwrap().push(uri.path().to_owned());
+    if uri.path() == "/Users/AuthenticateByName" {
+        return Json(serde_json::json!({"AccessToken":"synthetic-token","User":{"Id":"a0"}}))
+            .into_response();
+    }
+    if f.expired.load(Ordering::SeqCst) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    // A client-identification Authorization header must also carry the account token.
+    // A permissive fixture accepting only the legacy X-Emby-Token masked live sign-in failures.
+    if !headers
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|h| h.contains(", Token=\"synthetic-token\""))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    match uri.path() {
+        "/UserViews" => Json(serde_json::json!({"Items":[{"Id":"a1","CollectionType":"music"},{"Id":"b1","CollectionType":"books","Name":{"must":"never deserialize"}},{"Id":"c1","CollectionType":"movies"},{"Id":"d1","CollectionType":"photos"}]})).into_response(),
+        "/Items" | "/Artists" => {
+            if q.get("Ids").map(String::as_str) == Some("a1") { return Json(serde_json::json!({"Items":[{"Id":"a1","Type":"CollectionFolder","Name":"Synthetic Music"}],"TotalRecordCount":1})).into_response(); }
+            assert_eq!(q.get("ParentId").unwrap(), "a1");
+            assert_eq!(q.get("UserId").unwrap(), "a0");
+            let query_kind = q.get("IncludeItemTypes").unwrap().as_str();
+            let kind = if uri.path() == "/Artists" { assert_eq!(query_kind, "Audio"); "MusicArtist" } else { query_kind };
+            assert!(matches!(kind, "Audio" | "MusicAlbum" | "MusicArtist"));
+            if q.get("SearchTerm").map(String::as_str) == Some("slow") { tokio::time::sleep(Duration::from_millis(100)).await; }
+            let id = q.get("Ids").map(String::as_str).unwrap_or("aa");
+            let items = if id == "bb" { vec![] } else { vec![serde_json::json!({"Id":id,"Type":if f.mixed.load(Ordering::SeqCst) { "Movie" } else {kind},"Name":"Synthetic track","Album":"Synthetic album","AlbumId": if kind == "Audio" { Some("ab") } else { None },"Artists":["Synthetic artist"],"RunTimeTicks":1200000000u64,"IndexNumber":1})] };
+            Json(serde_json::json!({"TotalRecordCount":items.len(),"Items":items})).into_response()
+        }
+        "/Audio/aa/stream.mp3" => {
+            if headers.get("range").is_some() { (StatusCode::PARTIAL_CONTENT, [("content-type","audio/mpeg"),("content-range","bytes 0-3/10")], "0123").into_response() }
+            else { ([("content-type","audio/mpeg")], "0123456789").into_response() }
+        }
+        "/Items/ab/Images/Primary" => ([("content-type","image/png")], "synthetic-image").into_response(),
+        "/Sessions/Logout" => StatusCode::NO_CONTENT.into_response(),
+        _ => panic!("Unexpected nonmusic or unapproved endpoint: {}", uri.path()),
+    }
+}
+async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::task::JoinHandle<()>) {
+    let f = Fixture::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new().fallback(any(endpoint)).with_state(f.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let state = JellyfinState::default();
+    state
+        .connect(
+            url,
+            "synthetic-user".into(),
+            "synthetic-password".into(),
+            true,
+            mobile,
+        )
+        .await
+        .unwrap();
+    (state, f, task)
+}
+fn tracks(library: &str) -> MusicQuery {
+    MusicQuery {
+        library: library.into(),
+        kind: "tracks".into(),
+        search: String::new(),
+        album: String::new(),
+        artist: String::new(),
+        offset: 0,
+        limit: 50,
+    }
+}
+
+#[test]
+fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
+    tauri::async_runtime::block_on(async {
+        let (state, _, task) = fixture(true).await;
+        let id = state.query(tracks("a1"), false).await.unwrap().items[0]
+            .id
+            .clone();
+        let saved = state.1.load().unwrap().unwrap();
+        assert!(!saved.contains("synthetic-password"));
+        let restored = JellyfinState(Arc::default(), state.1.clone());
+        restored.restore().await.unwrap();
+        assert!(restored.status().await.connected);
+        assert!(restored.status().await.mobile_enabled);
+        assert_eq!(
+            restored.query(tracks("a1"), true).await.unwrap().items[0].id,
+            id
+        );
+        restored.disconnect().await.unwrap();
+        assert!(state.1.load().unwrap().is_none());
+        let restarted = JellyfinState(Arc::default(), state.1.clone());
+        restarted.restore().await.unwrap();
+        assert!(!restarted.status().await.connected);
+        task.abort();
+    });
+}
+
+#[test]
+fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(false).await;
+        let restored = JellyfinState(Arc::default(), state.1.clone());
+        restored.restore().await.unwrap();
+        assert!(!restored.status().await.mobile_enabled);
+        f.expired.store(true, Ordering::SeqCst);
+        assert_eq!(
+            restored
+                .query(tracks("a1"), false)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "expired"
+        );
+        assert!(state.1.load().unwrap().is_none());
+        task.abort();
+
+        let (state, _, task) = fixture(false).await;
+        task.abort();
+        let _ = task.await;
+        let restored = JellyfinState(Arc::default(), state.1.clone());
+        restored.restore().await.unwrap();
+        assert_eq!(
+            restored
+                .query(tracks("a1"), false)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "unavailable"
+        );
+        assert!(restored.status().await.connected);
+        assert!(restored.1.load().unwrap().is_some());
+        restored.disconnect().await.unwrap();
+    });
+}
+
+#[test]
+fn malformed_saved_sessions_report_a_warning_without_connecting() {
+    tauri::async_runtime::block_on(async {
+        let state = JellyfinState::default();
+        state.1.save("{invalid").unwrap();
+        assert!(state.restore().await.is_err());
+        let status = state.status().await;
+        assert!(!status.connected);
+        assert!(status.warning.is_some());
+        state.disconnect().await.unwrap();
+        assert!(state.status().await.warning.is_none());
+    });
+}
+
+struct FailingCredentials;
+impl CredentialStore for FailingCredentials {
+    fn load(&self) -> Result<Option<String>, ()> {
+        Ok(None)
+    }
+    fn save(&self, _: &str) -> Result<(), ()> {
+        Err(())
+    }
+    fn clear(&self) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+struct LockedCredentials {
+    inner: MemoryCredentials,
+    locked: AtomicBool,
+}
+impl CredentialStore for LockedCredentials {
+    fn load(&self) -> Result<Option<String>, ()> {
+        self.inner.load()
+    }
+    fn save(&self, value: &str) -> Result<(), ()> {
+        self.inner.save(value)
+    }
+    fn clear(&self) -> Result<(), ()> {
+        if self.locked.load(Ordering::SeqCst) {
+            Err(())
+        } else {
+            self.inner.clear()
+        }
+    }
+}
+
+#[test]
+fn failed_credential_deletion_keeps_sign_out_retryable_and_truthful() {
+    tauri::async_runtime::block_on(async {
+        let (original, _, task) = fixture(false).await;
+        let store = Arc::new(LockedCredentials {
+            inner: MemoryCredentials::default(),
+            locked: AtomicBool::new(true),
+        });
+        store.save(&original.1.load().unwrap().unwrap()).unwrap();
+        let state = JellyfinState(Arc::default(), store.clone());
+        state.restore().await.unwrap();
+        assert_eq!(
+            state.disconnect().await.err().unwrap().code,
+            "credential_store"
+        );
+        assert!(state.status().await.connected);
+        assert!(state.status().await.warning.is_some());
+        store.locked.store(false, Ordering::SeqCst);
+        state.disconnect().await.unwrap();
+        assert!(!state.status().await.connected);
+        assert!(store.load().unwrap().is_none());
+        task.abort();
+    });
+}
+
+#[test]
+fn secure_save_failure_does_not_claim_persistent_sign_in() {
+    tauri::async_runtime::block_on(async {
+        let (fixture_state, _, task) = fixture(false).await;
+        let server = fixture_state.session(false).await.unwrap().base.to_string();
+        let state = JellyfinState(Arc::default(), Arc::new(FailingCredentials));
+        let error = state
+            .connect(
+                server,
+                "synthetic-user".into(),
+                "synthetic-password".into(),
+                true,
+                false,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "credential_store");
+        assert!(!state.status().await.connected);
+        task.abort();
+    });
+}
+
+#[test]
+fn music_only_browse_search_range_stream_and_disconnect() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(true).await;
+        let roots = state.libraries(true).await.unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].id, "a1");
+        let mut query = tracks("a1");
+        query.search = "Synthetic".into();
+        let page = state.query(query, true).await.unwrap();
+        assert_eq!(page.items[0].duration, "2:00");
+        assert!(!serde_json::to_string(&page)
+            .unwrap()
+            .contains("synthetic-token"));
+        let id = &page.items[0].id;
+        let mut headers = HeaderMap::new();
+        headers.insert("range", "bytes=0-3".parse().unwrap());
+        let response = state.media(id, false, &headers, true).await.unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap(),
+            "0123"
+        );
+        let response = state
+            .media(id, true, &HeaderMap::new(), true)
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["content-type"], "image/png");
+        assert!(f
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path == "/Items/ab/Images/Primary"));
+        state.disconnect().await.unwrap();
+        assert!(!state.status().await.connected);
+        assert_eq!(
+            state
+                .media(id, false, &HeaderMap::new(), false)
+                .await
+                .err()
+                .unwrap()
+                .code,
+            "disconnected"
+        );
+        assert!(!f
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.contains("b1") || path.contains("c1") || path.contains("d1")));
+        task.abort();
+    });
+}
+
+#[test]
+fn rejects_nonmusic_roots_items_and_forged_streams() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(false).await;
+        assert_eq!(
+            state.libraries(true).await.err().unwrap().code,
+            "disconnected"
+        );
+        for root in ["b1", "c1", "d1", "../../outside"] {
+            assert!(state.query(tracks(root), false).await.is_err());
+        }
+        assert!(!f.calls.lock().unwrap().iter().any(|path| path == "/Items"));
+        let id = state.query(tracks("a1"), false).await.unwrap().items[0]
+            .id
+            .clone();
+        let forged = id.replace("_aa", "_bb");
+        assert!(state
+            .media(&forged, false, &HeaderMap::new(), false)
+            .await
+            .is_err());
+        assert!(!f
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.starts_with("/Audio/")));
+        f.mixed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            state.query(tracks("a1"), false).await.err().unwrap().code,
+            "invalid_response"
+        );
+        task.abort();
+    });
+}
+
+#[test]
+fn expires_sessions_and_rejects_inflight_results_after_disconnect() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(true).await;
+        let cancel = state.session(false).await.unwrap().cancel;
+        f.expired.store(true, Ordering::SeqCst);
+        assert_eq!(
+            state.query(tracks("a1"), false).await.err().unwrap().code,
+            "expired"
+        );
+        assert!(!state.status().await.connected);
+        assert!(cancel.is_cancelled());
+        task.abort();
+        let (state, _, task) = fixture(true).await;
+        let concurrent = state.clone();
+        let mut query = tracks("a1");
+        query.search = "slow".into();
+        let pending = tokio::spawn(async move { concurrent.query(query, false).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        state.disconnect().await.unwrap();
+        assert_eq!(pending.await.unwrap().err().unwrap().code, "disconnected");
+        task.abort();
+    });
+}

@@ -27,12 +27,18 @@ wave.writeUInt16LE(16, 34)
 wave.write('data', 36)
 wave.writeUInt32LE(wave.length - 44, 40)
 let offline = false
+let jellyfinExpired = false
 const csp =
   "default-src 'none'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 http
   .createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost')
+      if (url.pathname === '/test/jellyfin-session' && req.method === 'POST') {
+        jellyfinExpired = url.searchParams.get('expired') === '1'
+        res.end('ok')
+        return
+      }
       if (url.pathname === '/test/network' && req.method === 'POST') {
         offline = url.searchParams.get('offline') === '1'
         res.end('ok')
@@ -48,7 +54,53 @@ http
         res.end()
         return
       }
-      if (/^\/api\/tracks\/\d+\/stream$/.test(url.pathname)) {
+      if (url.pathname.startsWith('/api/jellyfin/')) {
+        res.setHeader('Cache-Control', 'no-store')
+        if (jellyfinExpired) {
+          res.writeHead(401)
+          res.end('{}')
+          return
+        }
+        if (url.pathname === '/api/jellyfin/libraries') {
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify([{ id: 'a1', name: 'Synthetic Jellyfin music' }]))
+          return
+        }
+        if (url.pathname === '/api/jellyfin/items') {
+          const kind = url.searchParams.get('kind')
+          if (url.searchParams.get('library') !== 'a1' || !['tracks', 'albums', 'artists'].includes(kind)) {
+            res.writeHead(400)
+            res.end('{}')
+            return
+          }
+          const items =
+            kind === 'tracks'
+              ? [0, 1].map((i) => ({
+                  id: `jf_1234567890abcdef_a1_a${i}`,
+                  name: `Server song ${i + 1}`,
+                  kind,
+                  album: 'Server album',
+                  artist: 'Server artist',
+                  duration: '0:30',
+                  trackNumber: i + 1,
+                }))
+              : [
+                  {
+                    id: 'jf_1234567890abcdef_a1_aa',
+                    name: kind === 'albums' ? 'Server album' : 'Server artist',
+                    kind,
+                    album: '',
+                    artist: 'Server artist',
+                    duration: '',
+                    trackNumber: 0,
+                  },
+                ]
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ items, total: items.length }))
+          return
+        }
+      }
+      if (/^\/api\/(tracks\/\d+|jellyfin\/jf_[a-f0-9_]+)\/stream$/.test(url.pathname)) {
         const range = /bytes=(\d+)-(\d*)/.exec(req.headers.range || '')
         const start = range ? Number(range[1]) : 0
         const end = range?.[2] ? Math.min(Number(range[2]), wave.length - 1) : wave.length - 1

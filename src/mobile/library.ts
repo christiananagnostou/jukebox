@@ -1,6 +1,7 @@
 import { createLibraryClient } from '../../src-tauri/src/remote_access/data-cache.js'
 import { MAX_QUEUE_LENGTH, createPlayerState, replaceQueue } from '../../src-tauri/src/remote_access/player-core.js'
 import type { Album, Artist, LibraryModel, View } from './model'
+import { jellyfinItemId, type JellyfinPage } from '../jellyfin/model'
 
 /** HTTP adapter only: no Qwik, native IPC, rendering, or playback side effects. */
 export class LibraryController {
@@ -8,7 +9,7 @@ export class LibraryController {
   private client
   constructor(
     readonly state: LibraryModel,
-    fetcher: typeof fetch = fetch,
+    private fetcher: typeof fetch = (...args) => fetch(...args),
     private onRevision: (revision: string) => void = () => {}
   ) {
     this.client = createLibraryClient(fetcher)
@@ -20,7 +21,96 @@ export class LibraryController {
   invalidate() {
     this.client.clear()
   }
+  async selectSource(source: LibraryModel['source'], library = '') {
+    Object.assign(this.state, {
+      source,
+      musicLibrary: library,
+      album: '',
+      artist: '',
+      albumLabel: '',
+      artistLabel: '',
+      search: '',
+      view: 'albums',
+    })
+    this.invalidate()
+    await this.load()
+  }
+  private async remotePage(generation: number): Promise<Response> {
+    const s = this.state
+    if (!s.musicLibrary) {
+      const fetcher = this.fetcher
+      const response = await fetcher('/api/jellyfin/libraries', { cache: 'no-store' })
+      if (!response.ok)
+        throw new Error(
+          'Connect Jellyfin in desktop Library settings and enable sharing with the private mobile player.'
+        )
+      const libraries = await response.json()
+      if (generation !== this.generation) throw new Error('Request superseded.')
+      if (!Array.isArray(libraries)) throw new Error('Invalid music-library response.')
+      s.musicLibraries = libraries
+      s.musicLibrary = libraries[0]?.id || ''
+      if (!s.musicLibrary) throw new Error('This account has no available music libraries.')
+    }
+    const params = new URLSearchParams({
+      library: s.musicLibrary,
+      kind: s.view,
+      search: s.search,
+      album: jellyfinItemId(s.album),
+      artist: jellyfinItemId(s.artist),
+      offset: String(s.offset),
+      limit: '50',
+    })
+    const fetcher = this.fetcher
+    const response = await fetcher(`/api/jellyfin/items?${params}`, { cache: 'no-store' })
+    if (!response.ok)
+      throw new Error(
+        response.status === 401
+          ? 'Your Jellyfin connection ended. Sign in again in desktop Library settings.'
+          : 'Could not load Jellyfin music. Try again.'
+      )
+    const page = (await response.json()) as JellyfinPage
+    if (generation !== this.generation) throw new Error('Request superseded.')
+    const revision = page.items[0]?.id.split('_')[1] || 'jellyfin'
+    if (s.view === 'tracks')
+      return new Response(
+        JSON.stringify(
+          page.items.map((item) => ({
+            id: item.id,
+            file: item.name,
+            title: item.name,
+            album: item.album,
+            artist: item.artist,
+            duration: item.duration,
+            codec: item.codec || 'mp3',
+          }))
+        ),
+        {
+          headers: {
+            'x-jukebox-catalog-revision': revision,
+            'x-jukebox-next-cursor':
+              s.offset + page.items.length < page.total ? String(s.offset + page.items.length) : '',
+          },
+        }
+      )
+    return new Response(
+      JSON.stringify({
+        revision,
+        total: page.total,
+        items: page.items.map((item) =>
+          s.view === 'albums'
+            ? { name: item.name, value: item.id, artist: item.artist, artistValue: s.artist, date: '', trackCount: 0 }
+            : { name: item.name, value: item.id, albumCount: 0, trackCount: 0 }
+        ),
+      })
+    )
+  }
   async navigate(view: View, artist = '', album = '') {
+    this.state.albumLabel = album
+      ? this.state.albums.find((item) => item.value === album)?.name || this.state.albumLabel || album
+      : ''
+    this.state.artistLabel = artist
+      ? this.state.artists.find((item) => item.value === artist)?.name || this.state.artistLabel || artist
+      : ''
     Object.assign(this.state, { view, artist, album, search: '' })
     await this.load()
   }
@@ -47,7 +137,10 @@ export class LibraryController {
       if (s.view === 'albums' && s.artist) params.set('artist', s.artist)
     }
     try {
-      const response = await this.client.get(`/api/${s.view}?${params}`, { refresh })
+      const response =
+        s.source === 'jellyfin'
+          ? await this.remotePage(generation)
+          : await this.client.get(`/api/${s.view}?${params}`, { refresh })
       if (generation !== this.generation) return
       if (response.status === 409 && append) return this.load(false, true)
       if (!response.ok) throw new Error('Could not load the library. Try again.')

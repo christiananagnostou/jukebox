@@ -13,10 +13,10 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { ListItemStyle } from '~/App'
 import MetadataLink from '~/components/library/MetadataLink'
+import AlbumPlayButton from '~/components/library/AlbumPlayButton'
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { MusicNote } from '~/components/svg/MusicNote'
-import { Play } from '~/components/svg/Play'
 import {
   aggregateItemAt,
   AggregatePager,
@@ -191,15 +191,11 @@ export default component$(() => {
                               {album.name}
                             </span>
                           )}
-                          <button
-                            type="button"
-                            class="album-card-play"
-                            onClick$={() => playAlbum(album)}
-                            aria-label={`Play ${album.name} by ${album.artist || 'Unknown artist'}`}
-                            title={`Play ${album.name}`}
-                          >
-                            <Play />
-                          </button>
+                          <AlbumPlayButton
+                            name={album.name}
+                            artist={album.artist}
+                            onPlay$={$(() => playAlbum(album))}
+                          />
                         </div>
                         {destinations.artist ? (
                           <MetadataLink

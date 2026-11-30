@@ -23,6 +23,41 @@ Required CI builds and checks Jukebox on Windows x64, macOS, and Ubuntu. Windows
 
 Published installers are not yet signed, notarized, or delivered through an automatic updater.
 
+## Jellyfin music
+
+Connect your own Jellyfin server in **Settings → Library → Jellyfin**. Enter its
+full URL and your own account credentials, then sign in. Jukebox opens a separate
+Jellyfin browser with albums, artists, songs, search, and queue controls. Local
+music folders and the local catalog remain independent.
+
+Connections use HTTPS by default. **Connection options → Allow HTTP** supports
+an explicitly trusted private network; HTTP sends credentials and audio without
+encryption. Your password is never saved. The session token and connection details
+are saved in the OS credential store (macOS Keychain, Windows Credential Manager,
+or Linux Secret Service), not in the catalog or browser. Sign-in is restored after
+restarting Jukebox. A locked or unavailable credential store reports an error;
+there is no plaintext fallback. Temporary server outages retain the sign-in.
+Disconnect removes the saved session and stops active streams. A revoked or
+expired server token requires signing in again.
+
+To listen through the private PWA, select **Listen on mobile** before signing in
+and enable Jukebox's Remote listening feature. Choose **Jellyfin music** in the
+mobile music-source selector. That opt-in makes this account's music available
+to devices that can reach the private player. Server tokens remain in the Rust
+backend; browsers use Jukebox's scoped music endpoints.
+
+Only account-authorized libraries marked as music are browsed. Queries and
+streams are restricted to audio, music albums, and music artists inside those
+libraries. The library-discovery envelope is reduced to collection types and
+IDs; names and items are requested only for music roots. Jellyfin responses and
+audio bypass the offline cache. Downloads, server favorites, and server playlist
+editing are not supported yet. Desktop browsing uses infinite virtual scrolling,
+fetching only the visible window and retaining at most five 100-item pages.
+Desktop playback uses the selected song's loaded 100-item window; mobile playback
+uses the loaded songs.
+Album play buttons and songs selected within an album queue the complete album
+in disc/track order, independently of the current browsing window.
+
 ## Private mobile player
 
 The mobile PWA uses Qwik components with typed, framework-independent HTTP and

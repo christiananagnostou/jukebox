@@ -1,4 +1,5 @@
 import type { PlaybackSource, Song } from '~/App'
+import { libraryDestinationHref } from '~/services/library-destination'
 
 export interface PlaybackSourceCopy {
   description: string
@@ -13,11 +14,16 @@ function uniformValue(songs: Song[], field: 'album' | 'artist'): string {
 }
 
 export function playbackSourceCopy(source: PlaybackSource | undefined, songs: Song[]): PlaybackSourceCopy {
+  const remote = songs.length > 0 && songs.every((song) => song.id.startsWith('jf_'))
+  const albumHref = (album: string) =>
+    remote ? libraryDestinationHref({ kind: 'album', album, source: 'jellyfin' }) : '/albums/'
+  const artistHref = (artist: string) =>
+    remote ? libraryDestinationHref({ kind: 'artist', artist, source: 'jellyfin' }) : '/artists/'
   if (source?.kind === 'album') {
     return {
       heading: `From ${source.label}`,
       description: 'Continuing this album',
-      href: '/albums/',
+      href: albumHref(source.label),
       searchTerm: source.label,
     }
   }
@@ -25,7 +31,7 @@ export function playbackSourceCopy(source: PlaybackSource | undefined, songs: So
     return {
       heading: `More from ${source.label}`,
       description: 'Continuing this artist selection',
-      href: '/artists/',
+      href: artistHref(source.label),
       searchTerm: source.label,
     }
   }
@@ -39,20 +45,28 @@ export function playbackSourceCopy(source: PlaybackSource | undefined, songs: So
     return { heading: `From ${source.label}`, description: 'Continuing this folder', href: '/storage/' }
   }
   if (source?.kind === 'library') {
-    return { heading: 'From your library', description: 'Continuing your current library order', href: '/' }
+    return {
+      heading: 'From your library',
+      description: 'Continuing your current library order',
+      href: remote ? '/jellyfin/' : '/',
+    }
   }
 
   const album = uniformValue(songs, 'album')
   if (album)
-    return { heading: `From ${album}`, description: 'Continuing this album', href: '/albums/', searchTerm: album }
+    return { heading: `From ${album}`, description: 'Continuing this album', href: albumHref(album), searchTerm: album }
   const artist = uniformValue(songs, 'artist')
   if (artist) {
     return {
       heading: `More from ${artist}`,
       description: 'Continuing this artist selection',
-      href: '/artists/',
+      href: artistHref(artist),
       searchTerm: artist,
     }
   }
-  return { heading: 'From your library', description: 'Continuing your current library order', href: '/' }
+  return {
+    heading: 'From your library',
+    description: 'Continuing your current library order',
+    href: remote ? '/jellyfin/' : '/',
+  }
 }
