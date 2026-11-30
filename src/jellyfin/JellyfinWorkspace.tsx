@@ -22,7 +22,7 @@ import { MusicNote } from '~/components/svg/MusicNote'
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import { loadJellyfinAlbum } from '~/jellyfin/playback'
 import VirtualList from '~/components/Shared/VirtualList'
-import { applyBrowseSearch, JellyfinPageCache, jellyfinPageFetcher, jellyfinScopeKey } from '~/jellyfin/browse'
+import { applyBrowseSearch, jellyfinPageFetcher, jellyfinScopeKey } from '~/jellyfin/browse'
 import {
   AggregatePager,
   aggregateItemAt,
@@ -43,9 +43,8 @@ import { LIBRARY_SEARCH_DELAY_MS, librarySearchScope } from '~/services/library-
 import {
   jellyfinError,
   jellyfinItemId,
-  jellyfinCollection,
+  jellyfinBrowseCache,
   jellyfinLibraries,
-  jellyfinQuery,
   jellyfinSong,
   jellyfinStatus,
   type JellyfinItem,
@@ -57,6 +56,7 @@ import { JellyfinWorkspaceContext } from './workspace'
 
 const SONGS = ['title', 'artist', 'album', 'duration', 'queue'] as const
 const ALBUM_SONGS = ['track', ...SONGS] as const
+const DETAIL_LOADING_DELAY_MS = 200
 
 function emptyCatalog(): AggregateCatalogState<JellyfinItem> {
   return { error: '', pages: {}, revision: 0, status: 'loading', total: 0 }
@@ -68,7 +68,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
   const location = useLocation()
   const navigate = useNavigate()
   const { scope, term, setTerm } = useLibrarySearch()
-  const { connection, pages } = useContext(JellyfinWorkspaceContext)
+  const { connection } = useContext(JellyfinWorkspaceContext)
   const state = useStore({
     library: '',
     kind: 'albums' as JellyfinItem['kind'],
@@ -92,86 +92,89 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
   const visibleRange = useSignal({ start: 0, end: 0 })
   const generation = useSignal(0)
   const playbackGeneration = useSignal(0)
-  const queryPlaybackPage = $((query: JellyfinQuery) => pages.value?.load(query) ?? jellyfinQuery(query))
+  const detailLoading = useSignal(false)
+  const queryPlaybackPage = $((query: JellyfinQuery) => jellyfinBrowseCache.load(query))
   const load = $(async (discover = false, refresh = false) => {
     const request = ++generation.value
-    const cache = (pages.value ??= noSerialize(new JellyfinPageCache(jellyfinQuery)))!
-    const keepVisible = refresh && !state.loading && catalog.total > 0
+    const cache = jellyfinBrowseCache
+    const destination = state.destination
+    const keepVisible = refresh && !state.loading && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
     if (refresh) cache.clear()
-    const cached = !discover && connection.checked && state.library ? cache.snapshot(state, request) : undefined
-    state.loading = !keepVisible && !cached
+    const known = destination ? (state.collection ?? cache.collection(destination)) : undefined
+    const cached = !discover && state.library ? cache.snapshot(state, request) : undefined
+    state.loading = !keepVisible && !(cached && (!destination || known))
     state.refreshing = refresh
     state.error = ''
     const previousPager = pager.value
     previousPager?.dispose()
     pager.value = undefined
     try {
-      if (discover || !connection.checked) {
+      const checkRoots = !destination && (discover || !connection.checked)
+      if (discover || checkRoots || !connection.connected || (destination && !state.collection)) {
         const status = await jellyfinStatus()
         if (request !== generation.value) return
         connection.connected = status.connected
         if (!status.connected) {
-          connection.checked = true
+          connection.checked = false
           connection.roots = []
           connection.library = ''
           state.library = ''
-          cache.clear()
+          state.collection = undefined
           Object.assign(catalog, emptyCatalog())
           return
         }
-        const roots = await jellyfinLibraries()
-        if (request !== generation.value) return
-        connection.checked = true
-        connection.roots = roots
-        connection.library = roots.find((root) => root.id === connection.library)?.id || roots[0]?.id || ''
-        if (!state.destination) state.library = connection.library
+        if (checkRoots) {
+          const roots = await jellyfinLibraries()
+          if (request !== generation.value) return
+          connection.checked = true
+          connection.roots = roots
+          connection.library = roots.find((root) => root.id === connection.library)?.id || roots[0]?.id || ''
+          state.library = connection.library
+        }
       }
       if (!connection.connected || !state.library) {
         Object.assign(catalog, emptyCatalog())
         return
       }
-      if (state.destination && (!state.collection || refresh)) {
-        const collection = await jellyfinCollection(state.destination)
-        if (request !== generation.value) return
-        state.collection = collection
-      }
+      state.collection = known
       const key = jellyfinScopeKey(state)
       const query = { direction: 'asc', q: state.search } as const
       const fetch = jellyfinPageFetcher(state, request, (request) => cache.load(request))
-      const controller = new AggregatePager(catalog, fetch)
-      if (keepVisible && state.viewKey === key) {
+      const rows = async () => {
+        const snapshot = cached ?? (!refresh ? cache.snapshot(state, request) : undefined)
+        if (snapshot) return snapshot
         const next = emptyCatalog()
-        const refreshPager = new AggregatePager(next, fetch)
-        await refreshPager.reset(query)
-        if (request !== generation.value) return
-        if (next.total > 0) {
+        const loader = new AggregatePager(next, fetch)
+        await loader.reset(query)
+        if (keepVisible && request === generation.value && next.total > 0) {
           const start = Math.min(visibleRange.value.start, next.total - 1)
           const end = Math.min(visibleRange.value.end, next.total - 1)
-          await refreshPager.ensureRange(start, end)
+          await loader.ensureRange(start, end)
         }
-        if (request !== generation.value) return
         if (next.error) throw new Error(next.error)
-        controller.restore(query, next)
-      } else if (cached) {
-        controller.restore(query, cached)
-      } else {
-        state.loading = true
-        await controller.reset(query)
+        return next
       }
+      const [collection, snapshot] = await Promise.all([
+        destination && (!known || refresh) ? cache.loadCollection(destination) : known,
+        rows(),
+      ])
       if (request !== generation.value) return
+      const controller = new AggregatePager(catalog, fetch)
+      controller.restore(query, snapshot)
+      state.collection = collection
       state.viewKey = key
       pager.value = noSerialize(controller)
-      if (catalog.error) throw new Error(catalog.error)
     } catch (error) {
       if (request !== generation.value) return
       state.error = jellyfinError(error)
       const status = await jellyfinStatus().catch(() => undefined)
       if (request !== generation.value) return
       if (status?.connected === false) {
+        connection.checked = false
         connection.connected = false
         connection.roots = []
+        connection.library = ''
         state.collection = undefined
-        cache.clear()
         Object.assign(catalog, emptyCatalog())
       } else if (keepVisible && state.viewKey === jellyfinScopeKey(state)) {
         pager.value = previousPager
@@ -182,6 +185,14 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
         state.refreshing = false
       }
     }
+  })
+  useVisibleTask$(({ cleanup, track }) => {
+    const pending = track(() => state.loading)
+    const detail = track(() => props.collectionKind)
+    detailLoading.value = false
+    if (!pending || !detail) return
+    const timer = setTimeout(() => (detailLoading.value = true), DETAIL_LOADING_DELAY_MS)
+    cleanup(() => clearTimeout(timer))
   })
   useVisibleTask$(async ({ cleanup, track }) => {
     const url = new URL(track(() => location.url.href))
@@ -314,6 +325,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
   })
   const showResults =
     !state.loading && connection.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
+  const showLoading = state.loading && (!props.collectionKind || detailLoading.value)
   const trackColumns = state.album ? ALBUM_SONGS : SONGS
   const backHref = jellyfinBrowseHref(props.collectionKind === 'artist' ? 'artists' : 'albums')
   const invalidDestination = props.collectionKind && state.initialized && !state.destination
@@ -379,7 +391,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
       </PageToolbar>
       {!invalidDestination &&
         props.collectionKind !== 'album' &&
-        ((connection.connected && connection.roots.length > 0) || (state.loading && !state.viewKey)) && (
+        ((connection.connected && state.library) || (state.loading && !state.viewKey)) && (
           <div class="jellyfin-tools">
             <div class="jellyfin-browse-tools">
               <nav class="jellyfin-tabs" aria-label="Browse Jellyfin music">
@@ -417,7 +429,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
             </div>
           </div>
         )}
-      <div class="jellyfin-content" aria-busy={state.loading}>
+      <div class="jellyfin-content" aria-busy={showLoading}>
         {state.playbackError && (
           <p class="jellyfin-feedback" role="alert">
             {state.playbackError}
@@ -460,7 +472,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
             </Link>
           </div>
         )}
-        {state.loading && (
+        {showLoading && (
           <>
             <span class="sr-only" role="status">
               Loading music…
@@ -510,20 +522,26 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
             </Link>
           </div>
         )}
-        {!invalidDestination && !state.loading && !state.error && connection.connected && !connection.roots.length && (
-          <div class="jellyfin-empty">
-            <h2>No music libraries available</h2>
-            <p>Check that this Jellyfin account has access to a music library.</p>
-            <button class="jellyfin-action" type="button" onClick$={() => load(true)}>
-              Refresh libraries
-            </button>
-          </div>
-        )}
+        {!invalidDestination &&
+          !state.destination &&
+          !state.loading &&
+          !state.error &&
+          connection.connected &&
+          !connection.roots.length && (
+            <div class="jellyfin-empty">
+              <h2>No music libraries available</h2>
+              <p>Check that this Jellyfin account has access to a music library.</p>
+              <button class="jellyfin-action" type="button" onClick$={() => load(true)}>
+                Refresh libraries
+              </button>
+            </div>
+          )}
         {!invalidDestination &&
           !state.loading &&
           !state.error &&
           connection.connected &&
           state.library &&
+          state.viewKey === jellyfinScopeKey(state) &&
           catalog.total === 0 && (
             <div class="jellyfin-empty">
               <h2>{state.search ? 'No matching music' : 'No music here yet'}</h2>

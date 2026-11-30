@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { finishRouteCheck, mockDesktop, recordedCalls } from './fixtures'
+import { finishCollectionCheck, finishRouteCheck, mockDesktop, recordedCalls } from './fixtures'
 
 function measureTab(page: Page, label: string, firstRow: string) {
   return page.evaluate(
@@ -73,7 +73,7 @@ test('revisits all Jellyfin tabs without showing loading or requesting their pag
 })
 
 test('loads local status independently, reuses it on return and rechecks both on request', async ({ page }) => {
-  await mockDesktop(page, true)
+  await mockDesktop(page, { holdFirstRouteCheck: true })
   await page.goto('/remote/')
   await expect(page.getByText('Local player running', { exact: true })).toBeVisible()
   await expect(page.getByText('Checking Tailscale…', { exact: true })).toBeVisible()
@@ -93,4 +93,56 @@ test('loads local status independently, reuses it on return and rechecks both on
   await page.getByRole('button', { name: 'Check status', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Check status', exact: true })).toBeEnabled()
   expect(await statusCalls()).toHaveLength(4)
+})
+
+test('opens prefetched Jellyfin album and artist links from Now playing without a loading state', async ({ page }) => {
+  await mockDesktop(page, { pausedJellyfin: true })
+  await page.goto('/albums/')
+  const reads = async () => (await recordedCalls(page)).filter((call) =>
+    ['jellyfin_collection', 'jellyfin_query'].includes(call.command)
+  )
+  await expect.poll(async () => (await reads()).filter((call) => call.done !== undefined).length).toBe(4)
+  const loading = await page.evaluateHandle(() => {
+    const state = { showedLoading: false }
+    const monitor = new MutationObserver(() => {
+      state.showedLoading ||= Boolean(document.querySelector('.jellyfin-content[aria-busy="true"]'))
+    })
+    monitor.observe(document.querySelector('main')!, { subtree: true, childList: true, attributes: true })
+    return { state, monitor }
+  })
+  const drawer = page.getByRole('region', { name: 'Now playing', exact: true })
+  const album = drawer.getByRole('link', { name: 'Album 1', exact: true })
+  const artist = drawer.getByRole('link', { name: 'Artist 1', exact: true })
+  const albumRows = page.getByRole('table', { name: 'Album 1 tracks', exact: true })
+  await album.click()
+  await expect(albumRows).toBeVisible()
+  await expect(albumRows.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toBeVisible()
+  await artist.click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Artist 1', exact: true })).toBeVisible()
+  await expect(page.getByRole('main').getByRole('link', { name: 'Open album Album 1', exact: true })).toBeVisible()
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Albums', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
+  await album.click()
+  await expect(albumRows).toBeVisible()
+  expect(await reads()).toHaveLength(4)
+  expect(await loading.evaluate(({ state, monitor }) => {
+    monitor.disconnect()
+    return state.showedLoading
+  })).toBe(false)
+  await loading.dispose()
+})
+
+test('starts a cold Jellyfin album track request while exact metadata is still pending', async ({ page }) => {
+  await mockDesktop(page, { holdFirstCollection: true })
+  await page.goto('/jellyfin/album/#id=jf_aa10aa10aa10aa10_a1_ab00')
+  await expect.poll(async () => {
+    const calls = await recordedCalls(page)
+    return calls.some((call) => call.command === 'jellyfin_query' && call.done !== undefined) &&
+      calls.some((call) => call.command === 'jellyfin_collection' && call.done === undefined)
+  }).toBe(true)
+  await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'true')
+  await finishCollectionCheck(page)
+  await expect(page.getByRole('table', { name: 'Album 1 tracks', exact: true })).toBeVisible()
+  await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
+  expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_libraries')).toHaveLength(0)
 })

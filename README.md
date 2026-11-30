@@ -52,9 +52,11 @@ libraries. The library-discovery envelope is reduced to collection types and
 IDs; names and items are requested only for music roots. Jellyfin responses and
 audio bypass the offline cache. Downloads, server favorites, and server playlist
 editing are not supported yet. Desktop browsing uses infinite virtual scrolling,
-fetching 100-item pages around the visible window. Recently viewed pages are
-reused from memory for up to one minute while Jellyfin is open. **Refresh music**
-rechecks the available libraries and reloads the current view.
+fetching 100-item pages around the visible window. Recent pages and exact
+collection details are reused from a bounded memory cache for up to five minutes.
+Jukebox preloads the current track's album and primary artist so their links open
+quickly. **Refresh music** clears the cache and reloads the current view. Changing
+the Jellyfin sign-in clears the cache.
 Desktop playback uses the selected song's loaded 100-item window; mobile playback
 uses the loaded songs.
 Album play buttons and songs selected within an album queue the complete album
@@ -126,3 +128,6 @@ The shared search field filters folders while you stay on the page.
 ## License
 
 Jukebox is licensed under the [GNU General Public License v3.0](LICENSE).
+
+The sidebar uses the unmodified [Jellyfin icon from Jellyfin UX](https://github.com/jellyfin/jellyfin-ux/blob/69a2b7b1237732a134dd501ff55b9404cf2d1601/logos/SVG/jellyfin-icon--color-on-dark.svg),
+licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

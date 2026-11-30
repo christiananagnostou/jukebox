@@ -1,6 +1,5 @@
-import { createContextId, type NoSerialize, type Signal } from '@builder.io/qwik'
+import { createContextId } from '@builder.io/qwik'
 
-import type { JellyfinPageCache } from './browse'
 import type { JellyfinItem, JellyfinLibrary } from './model'
 
 export interface JellyfinWorkspaceState {
@@ -12,7 +11,6 @@ export interface JellyfinWorkspaceState {
     tab: JellyfinItem['kind']
     scroll: Record<string, number>
   }
-  pages: Signal<NoSerialize<JellyfinPageCache>>
 }
 
 export const JellyfinWorkspaceContext = createContextId<JellyfinWorkspaceState>('jukebox.jellyfin-workspace')

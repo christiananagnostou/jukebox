@@ -1,28 +1,36 @@
 import type { Page } from '@playwright/test'
 
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
-type FixtureWindow = Window & { jukeboxCalls: RecordedCall[]; finishRouteCheck?: () => void }
+type FixtureWindow = Window & {
+  jukeboxCalls: RecordedCall[]
+  finishRouteCheck?: () => void
+  finishCollectionCheck?: () => void
+}
+type DesktopFixtureOptions = { holdFirstRouteCheck?: boolean; holdFirstCollection?: boolean; pausedJellyfin?: boolean }
 
-export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
-  await page.addInitScript((holdFirstRouteCheck) => {
+export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {}) {
+  await page.addInitScript(({ holdFirstRouteCheck, holdFirstCollection, pausedJellyfin }) => {
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
     const jellyfinId = (item: string) => `jf_aa10aa10aa10aa10_a1_${item}`
     const firstAlbumId = jellyfinId('ab00')
     const firstArtistId = jellyfinId('ac00')
+    const firstTrackId = jellyfinId('0')
     const playback = {
       canUndoQueueEdit: false,
-      context: { order: [], trackIds: [] },
-      durationMs: 0,
+      context: { order: pausedJellyfin ? [0] : [], trackIds: pausedJellyfin ? [firstTrackId] : [] },
+      current: pausedJellyfin ? { contextIndex: 0, trackId: firstTrackId } : null,
+      durationMs: pausedJellyfin ? 120_000 : 0,
       history: [],
       muted: false,
+      positionMs: 0,
       queue: [] as { entryId: string; trackId: string }[],
       repeatMode: 'off',
       revision: 0,
       schemaVersion: 1,
       shuffle: { enabled: false, seed: 0 },
-      status: 'stopped',
+      status: pausedJellyfin ? 'paused' : 'stopped',
       volumePercent: 100,
     }
     const invoke = async (command: string, args: Record<string, unknown> = {}) => {
@@ -35,8 +43,24 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
           case 'list_library_roots':
             return [{ id: 1 }]
           case 'list_library_refreshes':
-          case 'resolve_playback_tracks':
             return []
+          case 'resolve_playback_tracks':
+            return pausedJellyfin
+              ? [
+                  {
+                    id: firstTrackId,
+                    title: 'Track 1',
+                    album: 'Album 1',
+                    artist: 'Artist 1',
+                    jellyfinAlbumId: firstAlbumId,
+                    jellyfinArtists: [{ id: firstArtistId, name: 'Artist 1' }],
+                    duration: '2:00',
+                    path: '',
+                    visualsPath: '/favicon.svg',
+                    favorRating: 0,
+                  },
+                ]
+              : []
           case 'get_playback_snapshot':
             return { ...playback }
           case 'dispatch_playback_command': {
@@ -114,6 +138,12 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
             return [{ id: 'a1', name: 'Fixture music' }]
           case 'jellyfin_collection': {
             const { kind, id } = args as { kind: 'album' | 'artist'; id: string }
+            if (holdFirstCollection) {
+              holdFirstCollection = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishCollectionCheck = resolve
+              })
+            }
             const number = Number.parseInt(id.split('_').at(-1)!.slice(2), 16) + 1
             return {
               id,
@@ -193,7 +223,7 @@ export async function mockDesktop(page: Page, holdFirstRouteCheck = false) {
       },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     })
-  }, holdFirstRouteCheck)
+  }, options)
 }
 
 export function recordedCalls(page: Page) {
@@ -202,4 +232,8 @@ export function recordedCalls(page: Page) {
 
 export function finishRouteCheck(page: Page) {
   return page.evaluate(() => (window as FixtureWindow).finishRouteCheck?.())
+}
+
+export function finishCollectionCheck(page: Page) {
+  return page.evaluate(() => (window as FixtureWindow).finishCollectionCheck?.())
 }
