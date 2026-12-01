@@ -124,10 +124,13 @@ fn main() {
             let playback_server = tauri::async_runtime::block_on(PlaybackAssetServer::start(
                 library.pool(),
                 diagnostics.clone(),
-                jellyfin,
+                jellyfin.clone(),
             ))
             .map_err(std::io::Error::other)?;
             app.manage(playback_server);
+            tauri::async_runtime::spawn(async move {
+                jellyfin.start_catalog_worker().await;
+            });
             app.manage(PlaybackState::new(
                 library.pool(),
                 Some(app.handle().clone()),
@@ -219,6 +222,8 @@ fn main() {
             jellyfin::jellyfin_disconnect,
             jellyfin::jellyfin_status,
             jellyfin::jellyfin_libraries,
+            jellyfin::jellyfin_catalog_status,
+            jellyfin::jellyfin_refresh_catalog,
             jellyfin::jellyfin_query,
             jellyfin::jellyfin_collection,
             jellyfin::jellyfin_resolve_tracks,

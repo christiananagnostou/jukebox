@@ -17,6 +17,8 @@ struct Fixture {
     scope: Arc<AtomicU8>,
     mixed: Arc<AtomicBool>,
     search_fixture: Arc<AtomicBool>,
+    index_fixture: Arc<AtomicU8>,
+    index_revoked: Arc<AtomicBool>,
     stream_sessions: Arc<std::sync::Mutex<Vec<String>>>,
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -50,6 +52,9 @@ async fn endpoint(
         return StatusCode::FORBIDDEN.into_response();
     }
     match uri.path() {
+        "/UserViews" if f.index_revoked.load(Ordering::SeqCst) => {
+            Json(serde_json::json!({"Items":[]})).into_response()
+        }
         "/Users/Me" => Json(serde_json::json!({"Id":user,"ServerId":server})).into_response(),
         "/UserViews" => Json(serde_json::json!({"Items":[{"Id":"a1","CollectionType":"music"},{"Id":"b1","CollectionType":"books","Name":{"must":"never deserialize"}},{"Id":"c1","CollectionType":"movies"},{"Id":"d1","CollectionType":"photos"}]})).into_response(),
         "/Items" | "/Artists" => {
@@ -66,6 +71,10 @@ async fn endpoint(
                 if id == "ab" { "MusicAlbum" } else { "Audio" }
             } else { query_kind };
             assert!(matches!(kind, "Audio" | "MusicAlbum" | "MusicArtist"));
+            let index_version = f.index_fixture.load(Ordering::SeqCst);
+            if index_version > 0 {
+                return index_fixture_page(kind, &q, index_version);
+            }
             if f.search_fixture.load(Ordering::SeqCst) {
                 return search_fixture_page(kind, &q);
             }
@@ -131,6 +140,103 @@ async fn endpoint(
         "/Sessions/Logout" => StatusCode::NO_CONTENT.into_response(),
         _ => panic!("Unexpected nonmusic or unapproved endpoint: {}", uri.path()),
     }
+}
+
+const INDEX_TRACKS: [(&str, &str, &str, &str, &str, &str); 5] = [
+    (
+        "a8",
+        "Café de Rosas",
+        "ab",
+        "Café de Rosas",
+        "ac",
+        "Alina Verdán",
+    ),
+    (
+        "a9",
+        "First Light",
+        "ab",
+        "Café de Rosas",
+        "ac",
+        "Alina Verdán",
+    ),
+    (
+        "ae",
+        "Glass Lantern",
+        "bb",
+        "Forest Sessions",
+        "ad",
+        "Mira Bell",
+    ),
+    (
+        "af",
+        "Silver Shore",
+        "bb",
+        "Forest Sessions",
+        "a0",
+        "Eden Cross",
+    ),
+    (
+        "ba",
+        "Side Story",
+        "b8",
+        "Café de Rosas",
+        "a0",
+        "Eden Cross",
+    ),
+];
+
+fn index_fixture_page(kind: &str, q: &HashMap<String, String>, version: u8) -> Response {
+    assert_eq!(q.get("EnableUserData").map(String::as_str), Some("false"));
+    assert_eq!(q.get("EnableImages").map(String::as_str), Some("false"));
+    assert!(!q.contains_key("SearchTerm"));
+    if version == 3 && kind == "Audio" {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let rows: Vec<_> = match kind {
+        "MusicAlbum" => [
+            ("ab", "Café de Rosas", Some(("ac", "Alina Verdán"))),
+            ("bb", "Forest Sessions", None),
+            ("b8", "Café de Rosas", Some(("a0", "Eden Cross"))),
+        ]
+        .into_iter()
+        .map(|(id, name, credit)| {
+            serde_json::json!({
+                "Id": id, "Name": name, "Type": kind,
+                "AlbumArtists": credit.map(|(id, name)| vec![serde_json::json!({"Id":id,"Name":name})]),
+                "ProductionYear": 2001,
+            })
+        })
+        .collect(),
+        "MusicArtist" => [
+            ("ac", "Alina Verdán"),
+            ("ad", "Mira Bell"),
+            ("a0", "Eden Cross"),
+        ]
+        .into_iter()
+        .map(|(id, name)| serde_json::json!({"Id":id,"Name":name,"Type":kind}))
+        .collect(),
+        _ => INDEX_TRACKS
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (id, _, _, _, _, _))| version != 2 || *id != "a8")
+            .map(|(index, (id, title, album_id, album, artist_id, artist))| {
+                serde_json::json!({
+                    "Id": id, "Type": kind,
+                    "Name": if version == 2 && id == "a9" { "First Dawn" } else { title },
+                    "AlbumId": album_id, "Album": album,
+                    "Artists": [artist], "ArtistItems": [{"Id":artist_id,"Name":artist}],
+                    "RunTimeTicks": 1200000000u64, "Container": "flac",
+                    "IndexNumber": index + 1, "ParentIndexNumber": 1,
+                    "Path": "/synthetic/private.flac", "UserData": {"IsFavorite":true}
+                })
+            })
+            .collect(),
+    };
+    let total = rows.len();
+    let offset: usize = q["StartIndex"].parse().unwrap();
+    let limit: usize = q["Limit"].parse().unwrap();
+    let items: Vec<_> = rows.into_iter().skip(offset).take(limit).collect();
+    Json(serde_json::json!({"Items":items,"TotalRecordCount":total})).into_response()
 }
 fn search_fixture_page(kind: &str, query: &HashMap<String, String>) -> Response {
     let term = query
@@ -220,6 +326,209 @@ fn tracks(library: &str) -> MusicQuery {
         offset: 0,
         limit: 50,
     }
+}
+
+#[test]
+fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
+    tauri::async_runtime::block_on(async {
+        use crate::library::{AggregateQuery, LibraryState, TrackQuery};
+
+        let (mut state, fixture, task) = fixture(true).await;
+        fixture.index_fixture.store(1, Ordering::SeqCst);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let local = LibraryState::from_pool(pool.clone());
+        local.ensure_initialized().await.unwrap();
+        state.catalog = Some(catalog::Catalog::new(pool.clone()));
+        for (number, (id, title, album_id, album, _, artist)) in
+            INDEX_TRACKS.into_iter().enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO songs
+                 (id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
+                  trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating,
+                  dateAdded, visualsPath)
+                 VALUES (?, ?, 'track.flac', ?, ?, ?, '', 0, ?, '2001', '',
+                         5, ?, 'flac', '2:00', '44100', 1, 0, 0, '', '')",
+            )
+            .bind(id)
+            .bind(format!("/synthetic/{id}.flac"))
+            .bind(title)
+            .bind(album)
+            .bind(artist)
+            .bind(album_id == "bb")
+            .bind(number as i64 + 1)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        fixture.calls.lock().unwrap().clear();
+        let loaded = state.refresh_catalog().await.unwrap();
+        assert_eq!((loaded.indexed_libraries, loaded.total_libraries), (1, 1));
+        assert!(loaded.revision > 0);
+        assert_eq!(
+            *fixture.calls.lock().unwrap(),
+            ["/UserViews", "/Items", "/Artists", "/Items", "/UserViews"]
+        );
+        let stored: Vec<String> = sqlx::query_scalar("SELECT metadata FROM jellyfin_catalog_items")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(stored.iter().all(|row| {
+            !row.contains("/synthetic/")
+                && !row.contains("synthetic-token")
+                && !row.contains("UserData")
+        }));
+        fixture.calls.lock().unwrap().clear();
+
+        for q in [
+            "cafe   de ros",
+            "  Alina\tver ",
+            "first lig",
+            "forest sessions",
+            "mira bell",
+            "glass silver",
+            "alina cafe",
+            "missing",
+        ] {
+            let tracks = local
+                .query_tracks(TrackQuery {
+                    q: q.into(),
+                    ..TrackQuery::default()
+                })
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>();
+            let albums = local
+                .query_albums(AggregateQuery {
+                    q: q.into(),
+                    ..AggregateQuery::default()
+                })
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.name)
+                .collect::<Vec<_>>();
+            let artists = local
+                .query_artists(AggregateQuery {
+                    q: q.into(),
+                    ..AggregateQuery::default()
+                })
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.name)
+                .collect::<Vec<_>>();
+            for (kind, mut local_matches) in
+                [("tracks", tracks), ("albums", albums), ("artists", artists)]
+            {
+                local_matches.sort();
+                let query = MusicQuery {
+                    kind: kind.into(),
+                    search: q.into(),
+                    ..self::tracks("a1")
+                };
+                let desktop = state
+                    .desktop_query(query.clone(), |_, _| String::new())
+                    .await
+                    .unwrap();
+                let mut mobile_ids = Vec::new();
+                for offset in 0..=(local_matches.len() as u32) {
+                    let mobile = state
+                        .query(
+                            MusicQuery {
+                                limit: 1,
+                                offset,
+                                ..query.clone()
+                            },
+                            true,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(mobile.revision, Some(loaded.revision));
+                    assert_eq!(mobile.total, local_matches.len() as u64);
+                    mobile_ids.extend(mobile.items.into_iter().map(|item| item.id));
+                }
+                assert_eq!(
+                    mobile_ids,
+                    desktop
+                        .items
+                        .iter()
+                        .map(|item| item.id.clone())
+                        .collect::<Vec<_>>()
+                );
+                let mut remote_matches: Vec<_> =
+                    desktop.items.into_iter().map(|item| item.name).collect();
+                remote_matches.sort();
+                assert_eq!(remote_matches, local_matches, "{kind}, {q:?}");
+            }
+        }
+        assert!(fixture.calls.lock().unwrap().is_empty());
+
+        // The complete SQLite snapshot is reused after credentials are restored.
+        let mut reopened =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
+        reopened.catalog = Some(catalog::Catalog::new(pool));
+        reopened.restore().await.unwrap();
+        let session = reopened.session(true).await.unwrap();
+        reopened.sync_catalog(&session, false).await.unwrap();
+        assert_eq!(*fixture.calls.lock().unwrap(), ["/UserViews"]);
+        let page = reopened.query(self::tracks("a1"), true).await.unwrap();
+        assert_eq!(page.revision, Some(loaded.revision));
+        assert_eq!(*fixture.calls.lock().unwrap(), ["/UserViews"]);
+        task.abort();
+    });
+}
+
+#[test]
+fn refresh_replaces_stale_metadata_and_respects_failed_refresh_and_revoked_access() {
+    tauri::async_runtime::block_on(async {
+        let (mut state, fixture, task) = fixture(true).await;
+        fixture.index_fixture.store(1, Ordering::SeqCst);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+        state.catalog = Some(catalog::Catalog::new(pool));
+        let initial = state.refresh_catalog().await.unwrap().revision;
+
+        fixture.index_fixture.store(3, Ordering::SeqCst);
+        assert!(state.refresh_catalog().await.is_err());
+        let page = state.query(tracks("a1"), false).await.unwrap();
+        assert_eq!(page.revision, Some(initial));
+        assert_eq!(page.total, INDEX_TRACKS.len() as u64);
+
+        fixture.index_fixture.store(2, Ordering::SeqCst);
+        let refreshed = state.refresh_catalog().await.unwrap().revision;
+        assert!(refreshed > initial);
+        let page = state.query(tracks("a1"), false).await.unwrap();
+        assert_eq!(page.revision, Some(refreshed));
+        assert_eq!(page.total, INDEX_TRACKS.len() as u64 - 1);
+        assert!(page.items.iter().any(|item| item.name == "First Dawn"));
+        assert!(!page.items.iter().any(|item| item.name == "Café de Rosas"));
+
+        fixture.index_revoked.store(true, Ordering::SeqCst);
+        let session = state.session(false).await.unwrap();
+        state.sync_catalog(&session, false).await.unwrap();
+        fixture.calls.lock().unwrap().clear();
+        assert_eq!(
+            state.query(tracks("a1"), true).await.err().unwrap().code,
+            "access_denied"
+        );
+        assert!(fixture.calls.lock().unwrap().is_empty());
+        task.abort();
+    });
 }
 
 #[test]

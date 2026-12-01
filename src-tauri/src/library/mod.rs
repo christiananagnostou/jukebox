@@ -30,6 +30,7 @@ pub use reconciliation::LibraryReconciliation;
 pub use refresh::{
     cancel_library_refresh, get_library_refresh, list_library_refreshes, start_library_refresh,
 };
+pub(crate) use repository::fts_expression;
 pub use repository::{LibraryRepository, TrackPage, TrackSummary};
 pub use roots::LibraryRoot;
 pub use scanner::LibraryScan;

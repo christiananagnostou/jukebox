@@ -1,0 +1,337 @@
+use super::{
+    catalog::{Catalog, IndexedItem, Scope},
+    json, music_item, primary_images, valid_id, Item, Items, JellyfinError, JellyfinState,
+    MusicPage, MusicQuery, Session,
+};
+use serde::Serialize;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::{Mutex, RwLock};
+
+const ACCESS_LEASE: Duration = Duration::from_secs(300);
+const RECHECK_INTERVAL: Duration = Duration::from_secs(120);
+const INDEX_REFRESH_SECONDS: i64 = 24 * 60 * 60;
+const SYNC_PAGE_SIZE: u32 = 100;
+const MAX_SOURCE_ITEMS: u64 = 1_000_000;
+
+#[derive(Default)]
+pub(super) struct SessionAccess {
+    roots: RwLock<Option<RootLease>>,
+    root_request: Mutex<()>,
+    worker_started: AtomicBool,
+    refreshing: AtomicBool,
+    last_error: RwLock<Option<&'static str>>,
+}
+
+struct RootLease {
+    libraries: Vec<String>,
+    checked: Instant,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogStatus {
+    pub refreshing: bool,
+    pub indexed_libraries: usize,
+    pub total_libraries: usize,
+    pub revision: i64,
+    pub error: Option<&'static str>,
+}
+
+impl SessionAccess {
+    async fn libraries(&self) -> Option<Vec<String>> {
+        self.roots
+            .read()
+            .await
+            .as_ref()
+            .filter(|lease| lease.checked.elapsed() < ACCESS_LEASE)
+            .map(|lease| lease.libraries.clone())
+    }
+}
+
+impl JellyfinState {
+    pub(super) async fn catalog_roots(
+        &self,
+        session: &Session,
+        revalidate: bool,
+    ) -> Result<Vec<String>, JellyfinError> {
+        let access = &session.catalog_access;
+        if !revalidate {
+            if let Some(roots) = access.libraries().await {
+                return Ok(roots);
+            }
+        }
+        let _request = access.root_request.lock().await;
+        if !revalidate {
+            if let Some(roots) = access.libraries().await {
+                return Ok(roots);
+            }
+        }
+        let result = tokio::select! {
+            _ = session.cancel.cancelled() => Err(JellyfinError::disconnected()),
+            result = Self::music_roots(session) => result,
+        };
+        match self.finish(session, result).await {
+            Ok(roots) => {
+                *access.roots.write().await = Some(RootLease {
+                    libraries: roots.clone(),
+                    checked: Instant::now(),
+                });
+                Ok(roots)
+            }
+            Err(error) => {
+                if matches!(error.code, "access_denied" | "disconnected" | "expired") {
+                    *access.roots.write().await = None;
+                }
+                Err(error)
+            }
+        }
+    }
+
+    pub(super) async fn query_catalog(
+        &self,
+        session: &Session,
+        query: &MusicQuery,
+        desktop: bool,
+    ) -> Result<MusicPage, JellyfinError> {
+        let item_type = Self::query_item_type(query)?;
+        let source = session.source_id(&query.library);
+        if query.source_id.as_ref().is_some_and(|id| id != &source) {
+            return Err(JellyfinError::disconnected());
+        }
+        if let Some(catalog) = &self.catalog {
+            let roots = self.catalog_roots(session, false).await?;
+            if !roots.contains(&query.library) {
+                return Err(JellyfinError::access_denied());
+            }
+            let album =
+                (!query.album.is_empty()).then(|| session.identity(&query.library, &query.album));
+            let artist =
+                (!query.artist.is_empty()).then(|| session.identity(&query.library, &query.artist));
+            let result = catalog
+                .page(
+                    Scope {
+                        source: &source,
+                        album: album.as_deref(),
+                        artist: artist.as_deref(),
+                    },
+                    query,
+                )
+                .await;
+            if let Some(page) = self.finish(session, result).await? {
+                if !session
+                    .catalog_access
+                    .libraries()
+                    .await
+                    .is_some_and(|roots| roots.contains(&query.library))
+                {
+                    return Err(JellyfinError::access_denied());
+                }
+                return Ok(page);
+            }
+        } else {
+            self.finish(
+                session,
+                Self::require_music_root(session, &query.library).await,
+            )
+            .await?;
+        }
+
+        // The live, scoped read remains usable while the first snapshot is built.
+        self.finish(
+            session,
+            Self::query_session(session, query, desktop, item_type).await,
+        )
+        .await
+    }
+
+    pub(crate) async fn start_catalog_worker(&self) {
+        if self.catalog.is_none() {
+            return;
+        }
+        let Ok(session) = self.session(false).await else {
+            return;
+        };
+        if session
+            .catalog_access
+            .worker_started
+            .swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let state = self.clone();
+        tauri::async_runtime::spawn(async move {
+            while !session.cancel.is_cancelled() {
+                let _ = state.sync_catalog(&session, false).await;
+                tokio::select! {
+                    _ = session.cancel.cancelled() => break,
+                    _ = tokio::time::sleep(RECHECK_INTERVAL) => {}
+                }
+            }
+        });
+    }
+
+    pub(super) async fn catalog_status(&self) -> Result<CatalogStatus, JellyfinError> {
+        let session = self.session(false).await?;
+        let Some(catalog) = &self.catalog else {
+            return Ok(CatalogStatus::default());
+        };
+        let access = &session.catalog_access;
+        let roots = access.libraries().await.unwrap_or_default();
+        let mut status = CatalogStatus {
+            refreshing: access.refreshing.load(Ordering::Acquire),
+            total_libraries: roots.len(),
+            error: *access.last_error.read().await,
+            ..CatalogStatus::default()
+        };
+        for root in roots {
+            if let Some(snapshot) = catalog.snapshot(&session.source_id(&root)).await? {
+                status.indexed_libraries += 1;
+                status.revision = status.revision.max(snapshot.id);
+            }
+        }
+        self.finish(&session, Ok(status)).await
+    }
+
+    pub(super) async fn refresh_catalog(&self) -> Result<CatalogStatus, JellyfinError> {
+        let session = self.session(false).await?;
+        self.sync_catalog(&session, true).await?;
+        self.catalog_status().await
+    }
+
+    pub(super) async fn sync_catalog(
+        &self,
+        session: &Session,
+        force: bool,
+    ) -> Result<(), JellyfinError> {
+        let Some(catalog) = &self.catalog else {
+            return Ok(());
+        };
+        let _guard = tokio::select! {
+            _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
+            guard = catalog.sync.lock() => guard,
+        };
+        let access = &session.catalog_access;
+        access.refreshing.store(true, Ordering::Release);
+        let result = self.sync_catalog_sources(session, catalog, force).await;
+        *access.last_error.write().await = result.as_ref().err().map(|error| error.message);
+        access.refreshing.store(false, Ordering::Release);
+        result
+    }
+
+    async fn sync_catalog_sources(
+        &self,
+        session: &Session,
+        catalog: &Catalog,
+        force: bool,
+    ) -> Result<(), JellyfinError> {
+        let roots = self.catalog_roots(session, true).await?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        for root in roots {
+            let source = session.source_id(&root);
+            let current = catalog.snapshot(&source).await?;
+            if !force
+                && current.is_some_and(|snapshot| {
+                    now.saturating_sub(snapshot.refreshed_at) < INDEX_REFRESH_SECONDS
+                })
+            {
+                continue;
+            }
+            catalog.discard_inactive(&source).await?;
+            let draft = catalog.begin(&source).await?;
+            let result = self
+                .build_catalog_source(session, catalog, &root, draft)
+                .await;
+            // A failed or interrupted sync leaves the active snapshot in place.
+            let cleanup = catalog.discard_inactive(&source).await;
+            result?;
+            cleanup?;
+        }
+        Ok(())
+    }
+
+    async fn build_catalog_source(
+        &self,
+        session: &Session,
+        catalog: &Catalog,
+        root: &str,
+        draft: i64,
+    ) -> Result<(), JellyfinError> {
+        for (kind, path, requested_type, response_type) in [
+            ("albums", "Items", "MusicAlbum", "MusicAlbum"),
+            ("artists", "Artists", "Audio", "MusicArtist"),
+            ("tracks", "Items", "Audio", "Audio"),
+        ] {
+            let mut start = 0_u32;
+            let total = loop {
+                let request = primary_images(
+                    Self::library_request(session, root, path, requested_type)?,
+                    false,
+                )
+                .query(&[
+                    ("SortBy", "DateCreated,SortName"),
+                    ("SortOrder", "Ascending"),
+                ])
+                .query(&[("StartIndex", start), ("Limit", SYNC_PAGE_SIZE)]);
+                let response: Items = self
+                    .finish(
+                        session,
+                        tokio::select! {
+                            _ = session.cancel.cancelled() => Err(JellyfinError::disconnected()),
+                            result = json(request) => result,
+                        },
+                    )
+                    .await?;
+                let count = response.items.len() as u32;
+                if response.total_record_count > MAX_SOURCE_ITEMS
+                    || u64::from(start + count) > response.total_record_count
+                    || count > SYNC_PAGE_SIZE
+                    || (count == 0 && u64::from(start) < response.total_record_count)
+                    || response
+                        .items
+                        .iter()
+                        .any(|item| item.kind != response_type || !valid_id(&item.id))
+                {
+                    return Err(JellyfinError::invalid());
+                }
+                let items = response
+                    .items
+                    .into_iter()
+                    .map(|item: Item| IndexedItem {
+                        disc_number: item.parent_index_number.unwrap_or_default(),
+                        item: music_item(session, root, kind, item),
+                    })
+                    .collect::<Vec<_>>();
+                catalog.stage(draft, &items).await?;
+                start += count;
+                if u64::from(start) == response.total_record_count {
+                    break response.total_record_count;
+                }
+            };
+            debug_assert_eq!(u64::from(start), total);
+        }
+        if !self
+            .catalog_roots(session, true)
+            .await?
+            .iter()
+            .any(|id| id == root)
+        {
+            return Err(JellyfinError::access_denied());
+        }
+        let connection = self.connection.read().await;
+        if connection
+            .session
+            .as_ref()
+            .is_none_or(|current| current.namespace != session.namespace)
+            || session.cancel.is_cancelled()
+        {
+            return Err(JellyfinError::disconnected());
+        }
+        catalog.publish(&session.source_id(root), draft).await
+    }
+}

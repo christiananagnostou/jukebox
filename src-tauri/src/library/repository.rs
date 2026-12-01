@@ -346,7 +346,7 @@ pub(super) fn push_search(
     }
 }
 
-pub(super) fn fts_expression(query: &str) -> Option<String> {
+pub(crate) fn fts_expression(query: &str) -> Option<String> {
     let tokens = query
         .split_whitespace()
         .filter(|token| token.chars().any(char::is_alphanumeric))
