@@ -37,8 +37,15 @@ export interface JellyfinPage {
   total: number
 }
 export function parseJellyfinId(id: string | undefined) {
-  const match = /^jf_([a-f0-9]{16})_([a-fA-F0-9-]{1,64})_([a-fA-F0-9-]{1,64})$/.exec(id || '')
-  return match ? { namespace: match[1], library: match[2], item: match[3] } : undefined
+  const match = /^jf_([a-f0-9]{16}(?:[a-f0-9]{16})?)_([a-fA-F0-9-]{1,64})_([a-fA-F0-9-]{1,64})$/.exec(id || '')
+  return match
+    ? {
+        binding: match[1].length === 32 ? ('account' as const) : ('legacySession' as const),
+        key: match[1],
+        library: match[2],
+        item: match[3],
+      }
+    : undefined
 }
 
 export const jellyfinItemId = (id: string) => parseJellyfinId(id)?.item || ''

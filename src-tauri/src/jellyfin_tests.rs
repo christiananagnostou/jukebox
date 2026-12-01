@@ -7,12 +7,14 @@ use axum::{
 };
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
 #[derive(Clone, Default)]
 struct Fixture {
     expired: Arc<AtomicBool>,
+    forbidden: Arc<AtomicBool>,
+    scope: Arc<AtomicU8>,
     mixed: Arc<AtomicBool>,
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -23,8 +25,11 @@ async fn endpoint(
     headers: HeaderMap,
 ) -> Response {
     f.calls.lock().unwrap().push(uri.path().to_owned());
+    let scope = f.scope.load(Ordering::SeqCst);
+    let user = if scope & 1 == 0 { "a0" } else { "b0" };
+    let server = if scope & 2 == 0 { "abcd" } else { "abce" };
     if uri.path() == "/Users/AuthenticateByName" {
-        return Json(serde_json::json!({"AccessToken":"synthetic-token","User":{"Id":"a0"}}))
+        return Json(serde_json::json!({"AccessToken":"synthetic-token","ServerId":server,"User":{"Id":user}}))
             .into_response();
     }
     if f.expired.load(Ordering::SeqCst) {
@@ -39,12 +44,16 @@ async fn endpoint(
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if f.forbidden.load(Ordering::SeqCst) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     match uri.path() {
+        "/Users/Me" => Json(serde_json::json!({"Id":user,"ServerId":server})).into_response(),
         "/UserViews" => Json(serde_json::json!({"Items":[{"Id":"a1","CollectionType":"music"},{"Id":"b1","CollectionType":"books","Name":{"must":"never deserialize"}},{"Id":"c1","CollectionType":"movies"},{"Id":"d1","CollectionType":"photos"}]})).into_response(),
         "/Items" | "/Artists" => {
             if q.get("Ids").map(String::as_str) == Some("a1") { return Json(serde_json::json!({"Items":[{"Id":"a1","Type":"CollectionFolder","Name":"Synthetic Music"}],"TotalRecordCount":1})).into_response(); }
             assert_eq!(q.get("ParentId").unwrap(), "a1");
-            assert_eq!(q.get("UserId").unwrap(), "a0");
+            assert_eq!(q.get("UserId").unwrap(), user);
             let query_kind = q.get("IncludeItemTypes").unwrap().as_str();
             let id = q.get("Ids").map(String::as_str)
                 .unwrap_or(if query_kind == "MusicAlbum" { "ab" } else { "aa" });
@@ -66,7 +75,7 @@ async fn endpoint(
                     _ => serde_json::json!({"Primary":"e1"}),
                 }
             } else { serde_json::Value::Null };
-            let items = if id == "bb" { vec![] } else { vec![serde_json::json!({
+            let items: Vec<_> = id.split(',').filter(|id| *id != "bb").map(|id| serde_json::json!({
                 "Id": id,
                 "Type": if f.mixed.load(Ordering::SeqCst) { "Movie" } else { kind },
                 "Name": "Synthetic track",
@@ -79,7 +88,7 @@ async fn endpoint(
                 "IndexNumber": 1,
                 "ProductionYear": 2001,
                 "ImageTags": image_tags,
-            })] };
+            })).collect();
             if q.get("EnableTotalRecordCount").map(String::as_str) == Some("false") {
                 Json(serde_json::json!({"Items":items})).into_response()
             } else {
@@ -133,6 +142,125 @@ fn tracks(library: &str) -> MusicQuery {
         offset: 0,
         limit: 50,
     }
+}
+
+#[test]
+fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(true).await;
+        let original_session = state.session(false).await.unwrap();
+        let url = original_session.base.to_string();
+        let original = state.query(tracks("a1"), false).await.unwrap().items[0]
+            .id
+            .clone();
+        let reference = JellyfinItemRef::parse(&original).unwrap();
+        assert!(matches!(
+            reference.binding,
+            JellyfinBinding::VerifiedAccount(_)
+        ));
+        for (scope, same_binding) in [(0, true), (1, false), (2, false), (3, false), (0, true)] {
+            fixture.scope.store(scope, Ordering::SeqCst);
+            state
+                .connect(url.clone(), "user".into(), "password".into(), true, true)
+                .await
+                .unwrap();
+            let session = state.session(false).await.unwrap();
+            let result = state.query(tracks("a1"), false).await.unwrap();
+            assert_eq!(result.items[0].id == original, same_binding);
+            assert_eq!(session.parse_identity(&original).is_ok(), same_binding);
+            assert_ne!(session.namespace, original_session.namespace);
+            assert_eq!(
+                state
+                    .finish(&original_session, Ok(()))
+                    .await
+                    .unwrap_err()
+                    .code,
+                "disconnected",
+                "a durable reference cannot authorize a late response from an old session"
+            );
+        }
+        task.abort();
+    });
+}
+
+#[test]
+fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(true).await;
+        let current = state.session(false).await.unwrap();
+        let legacy = format!("jf_{}_a1_aa", current.namespace);
+        let stable = current.identity("a1", "aa");
+        state.1.save(&current.saved_session(None).unwrap()).unwrap();
+        let restored = JellyfinState(Arc::default(), state.1.clone());
+        fixture.calls.lock().unwrap().clear();
+        restored.restore().await.unwrap();
+        assert!(
+            fixture.calls.lock().unwrap().is_empty(),
+            "startup made a network request"
+        );
+
+        let requested = [legacy.clone()];
+        let (page, resolution) = tokio::join!(
+            restored.query(tracks("a1"), false),
+            restored.desktop_tracks(&requested, |id, _| id.to_owned()),
+        );
+        assert_eq!(page.unwrap().items[0].id, stable);
+        let tracks = resolution.unwrap();
+        assert_eq!(tracks[0].id, legacy);
+        assert_eq!(tracks[0].album_id, Some(current.identity("a1", "ab")));
+        let saved: SavedSession =
+            serde_json::from_str(&restored.1.load().unwrap().unwrap()).unwrap();
+        assert_eq!(saved.server_id.as_deref(), Some("abcd"));
+        let calls = fixture.calls.lock().unwrap();
+        assert_eq!(calls.iter().filter(|path| *path == "/Users/Me").count(), 1);
+        task.abort();
+    });
+}
+
+#[test]
+fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(false).await;
+        let session = state.session(false).await.unwrap();
+        let track = session.identity("a1", "aa");
+        let another = session.identity("a1", "ab");
+        let missing = session.identity("a1", "bb");
+        fixture.calls.lock().unwrap().clear();
+        let result = state
+            .desktop_tracks(
+                &[another.clone(), missing, track.clone(), another.clone()],
+                |id, _| id.to_owned(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            [another.as_str(), track.as_str(), another.as_str()]
+        );
+        assert_eq!(
+            fixture.calls.lock().unwrap().as_slice(),
+            ["/UserViews", "/Items"]
+        );
+
+        let denied = state
+            .desktop_tracks(&[session.identity("b1", "aa")], |_, _| String::new())
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "access_denied");
+
+        fixture.forbidden.store(true, Ordering::SeqCst);
+        let forbidden = state
+            .desktop_tracks(&[track], |_, _| String::new())
+            .await
+            .unwrap_err();
+        assert_eq!(forbidden.code, "access_denied");
+        assert!(state.status().await.connected);
+        assert!(state.1.load().unwrap().is_some());
+        task.abort();
+    });
 }
 
 #[test]
@@ -251,6 +379,7 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
             allow_http: true,
             mobile: true,
             namespace: "aa10aa10aa10aa10".to_owned(),
+            server_id: None,
             token: "synthetic-token".to_owned(),
             user: "a0".to_owned(),
         })

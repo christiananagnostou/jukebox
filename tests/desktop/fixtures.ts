@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import type { Page } from '@playwright/test'
 
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
@@ -5,11 +6,45 @@ type FixtureWindow = Window & {
   jukeboxCalls: RecordedCall[]
   finishRouteCheck?: () => void
   finishCollectionCheck?: () => void
+  finishPlaybackLookup?: () => void
 }
-type DesktopFixtureOptions = { holdFirstRouteCheck?: boolean; holdFirstCollection?: boolean; pausedJellyfin?: boolean }
+type DesktopFixtureOptions = {
+  holdFirstRouteCheck?: boolean
+  holdFirstCollection?: boolean
+  pausedJellyfin?: boolean
+  holdPlaybackLookup?: boolean
+}
+
+const audio = Buffer.alloc(44 + 8000 * 2 * 30)
+audio.write('RIFF')
+audio.writeUInt32LE(audio.length - 8, 4)
+audio.write('WAVEfmt ', 8)
+audio.writeUInt32LE(16, 16)
+audio.writeUInt16LE(1, 20)
+audio.writeUInt16LE(1, 22)
+audio.writeUInt32LE(8000, 24)
+audio.writeUInt32LE(16000, 28)
+audio.writeUInt16LE(2, 32)
+audio.writeUInt16LE(16, 34)
+audio.write('data', 36)
+audio.writeUInt32LE(audio.length - 44, 40)
 
 export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {}) {
-  await page.addInitScript(({ holdFirstRouteCheck, holdFirstCollection, pausedJellyfin }) => {
+  await page.route('**/synthetic-playback.wav', (route) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
+    const start = range ? Number(range[1]) : 0
+    const end = Math.min(range?.[2] ? Number(range[2]) : audio.length - 1, audio.length - 1)
+    return route.fulfill({
+      status: range ? 206 : 200,
+      contentType: 'audio/wav',
+      headers: {
+        'Accept-Ranges': 'bytes',
+        ...(range && { 'Content-Range': `bytes ${start}-${end}/${audio.length}` }),
+      },
+      body: audio.subarray(start, end + 1),
+    })
+  })
+  await page.addInitScript(({ holdFirstRouteCheck, holdFirstCollection, pausedJellyfin, holdPlaybackLookup }) => {
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
@@ -25,7 +60,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       history: [],
       muted: false,
       positionMs: 0,
-      queue: [] as { entryId: string; trackId: string }[],
+      queue: (holdPlaybackLookup
+        ? [
+            { entryId: 'remote-first', trackId: firstTrackId },
+            { entryId: 'remote-second', trackId: firstTrackId },
+          ]
+        : []) as { entryId: string; trackId: string }[],
       repeatMode: 'off',
       revision: 0,
       schemaVersion: 1,
@@ -45,27 +85,48 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'list_library_refreshes':
             return []
           case 'resolve_playback_tracks':
-            return pausedJellyfin
-              ? [
-                  {
-                    id: firstTrackId,
-                    title: 'Track 1',
-                    album: 'Album 1',
-                    artist: 'Artist 1',
-                    jellyfinAlbumId: firstAlbumId,
-                    jellyfinArtists: [{ id: firstArtistId, name: 'Artist 1' }],
-                    duration: '2:00',
-                    path: '',
-                    visualsPath: '/favicon.svg',
-                    favorRating: 0,
-                  },
-                ]
-              : []
+            return []
+          case 'authorize_playback_asset':
+            return new URL('/synthetic-playback.wav', window.location.href).href
+          case 'jellyfin_resolve_tracks': {
+            if (holdPlaybackLookup) {
+              holdPlaybackLookup = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishPlaybackLookup = resolve
+              })
+            }
+            return [
+              {
+                id: firstTrackId,
+                kind: 'tracks',
+                name: 'Track 1',
+                album: 'Album 1',
+                artist: 'Artist 1',
+                albumId: firstAlbumId,
+                artists: [{ id: firstArtistId, name: 'Artist 1' }],
+                duration: '2:00',
+                trackNumber: 1,
+                artwork: '/favicon.svg',
+              },
+            ]
+          }
           case 'get_playback_snapshot':
             return { ...playback }
           case 'dispatch_playback_command': {
-            const { command } = args.request as { command: { type: string; entries?: typeof playback.queue } }
+            const { command } = args.request as {
+              command: { type: string; entries?: typeof playback.queue; trackIds?: string[]; startIndex?: number }
+            }
             if (command.type === 'enqueue') playback.queue = [...playback.queue, ...(command.entries || [])]
+            if (command.type === 'replaceContext' && command.trackIds && command.startIndex !== undefined) {
+              const trackIds = command.trackIds
+              const trackId = trackIds[command.startIndex]
+              playback.context = { trackIds, order: trackIds.map((_, index) => index) }
+              playback.current = { contextIndex: command.startIndex, trackId }
+              playback.status = 'playing'
+              playback.transitionPending = true
+              playback.positionMs = 0
+            }
+            if (command.type === 'commitTransition') playback.transitionPending = false
             playback.revision += 1
             return { ...playback }
           }
@@ -237,4 +298,8 @@ export function finishRouteCheck(page: Page) {
 
 export function finishCollectionCheck(page: Page) {
   return page.evaluate(() => (window as FixtureWindow).finishCollectionCheck?.())
+}
+
+export async function finishPlaybackLookup(page: Page) {
+  await page.evaluate(() => (window as FixtureWindow).finishPlaybackLookup?.())
 }

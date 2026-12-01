@@ -7,6 +7,7 @@ import {
   createPlaybackViewState,
   playbackTrackOccurrences,
   projectPlaybackView,
+  readyPlaybackTrack,
 } from './playback-view'
 
 function song(id: string, metadata: Partial<Song> = {}): Song {
@@ -70,14 +71,16 @@ describe('playback view projection', () => {
   })
 
   it('projects selection metadata, source, queue, and transport state together', () => {
-    const current = song('track', { album: 'Amarantine', artist: 'Enya', title: "It's In The Rain" })
+    const current = readyPlaybackTrack(
+      song('track', { album: 'Amarantine', artist: 'Enya', title: "It's In The Rain" })
+    )
     const queued = song('queued', { album: 'A Day Without Rain', artist: 'Enya', title: 'Only Time' })
     const source: PlaybackSource = { kind: 'collection', label: 'Recently Played' }
 
     const view = projectPlaybackView(snapshot(), {
       context: [current],
       current,
-      queue: [{ entryId: 'queue-1', song: queued }],
+      queue: [{ entryId: 'queue-1', track: readyPlaybackTrack(queued) }],
       source,
     })
 
@@ -88,7 +91,7 @@ describe('playback view projection', () => {
       currentTime: 12,
       duration: 180,
       isPaused: false,
-      queue: [{ entryId: 'queue-1', song: queued }],
+      queue: [{ entryId: 'queue-1', track: readyPlaybackTrack(queued) }],
       source,
       volumePercent: 80,
     })
@@ -103,8 +106,12 @@ describe('playback view projection', () => {
       trackId: 'queued',
     }
     expect(
-      projectPlaybackView(queuedSnapshot, { context: [], current: song('queued'), queue: [], source: undefined })
-        .currentContextIndex
+      projectPlaybackView(queuedSnapshot, {
+        context: [],
+        current: readyPlaybackTrack(song('queued')),
+        queue: [],
+        source: undefined,
+      }).currentContextIndex
     ).toBe(4)
 
     queuedSnapshot.current = null
@@ -119,11 +126,11 @@ describe('playback view projection', () => {
     const copy = { ...shared }
     const playback = {
       ...createPlaybackViewState(),
-      context: [shared, copy],
-      current: shared,
+      context: [shared, copy].map(readyPlaybackTrack),
+      current: readyPlaybackTrack(shared),
       queue: [
-        { entryId: 'one', song: shared },
-        { entryId: 'two', song: copy },
+        { entryId: 'one', track: readyPlaybackTrack(shared) },
+        { entryId: 'two', track: readyPlaybackTrack(copy) },
       ],
     }
 
@@ -134,7 +141,7 @@ describe('playback view projection', () => {
   it('commits into one stable reactive view boundary', () => {
     const target = createPlaybackViewState()
     const reference = target
-    const current = song('track')
+    const current = readyPlaybackTrack(song('track'))
     const next = { ...target, context: [current], current, currentContextIndex: 0 }
 
     commitPlaybackView(target, next)

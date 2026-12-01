@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 import type { Song, Store, StoreActions } from '~/App'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { commitPlaybackView, createPlaybackViewState } from '~/services/playback-view'
+import { commitPlaybackView, createPlaybackViewState, readyPlaybackTrack } from '~/services/playback-view'
 import Player from './player'
 import Queue from './queue'
 
@@ -53,8 +53,8 @@ const Harness = component$(() => {
     libraryCatalog: { refreshKey: 0 },
     playback: {
       ...createPlaybackViewState(),
-      context: [first, firstUpcoming],
-      current: first,
+      context: [first, firstUpcoming].map(readyPlaybackTrack),
+      current: readyPlaybackTrack(first),
       currentContextIndex: 0,
       source: { kind: 'album', label: 'Book Of Roses' },
       volumePercent: 37,
@@ -70,8 +70,8 @@ const Harness = component$(() => {
   const swap = $(() => {
     commitPlaybackView(store.playback, {
       ...store.playback,
-      context: [second, secondUpcoming],
-      current: second,
+      context: [second, secondUpcoming].map(readyPlaybackTrack),
+      current: readyPlaybackTrack(second),
       currentContextIndex: 0,
       source: { kind: 'collection', label: 'Recently Played' },
     })

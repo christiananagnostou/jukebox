@@ -1,4 +1,8 @@
 //! Music-only Jellyfin boundary. Credentials never leave Rust or enter the local catalog.
+use crate::music_source::{
+    jellyfin_account_key, valid_legacy_session_key, valid_provider_id as valid_id, JellyfinBinding,
+    JellyfinItemRef,
+};
 use axum::{
     body::{to_bytes, Body},
     http::{HeaderMap, StatusCode},
@@ -7,12 +11,13 @@ use axum::{
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use std::{future::Future, sync::Arc, time::Duration};
-use tokio::sync::{Mutex, RwLock};
+use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
+use tokio::sync::{Mutex, OnceCell, RwLock};
 use tokio_util::sync::CancellationToken;
 
 const AUTH: &str = "MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceId=\"jukebox-music\", Version=\"0.1.0\"";
 const MAX_JSON: usize = 2 * 1024 * 1024;
+const MAX_TRACK_LOOKUP: usize = 32;
 
 #[path = "jellyfin_artwork.rs"]
 mod artwork;
@@ -43,11 +48,47 @@ struct Session {
     token: String,
     user: String,
     namespace: String,
+    identity: AccountIdentity,
     mobile: bool,
     client: Client,
     cancel: CancellationToken,
     authorization: String,
     artwork: Arc<Mutex<ArtworkCache>>,
+}
+
+#[derive(Clone)]
+enum AccountIdentity {
+    Legacy(Arc<OnceCell<LegacyVerification>>),
+    Verified(VerifiedAccount),
+}
+
+enum LegacyVerification {
+    Unsupported,
+    Verified(VerifiedAccount),
+}
+
+#[derive(Clone)]
+struct VerifiedAccount {
+    server_id: String,
+    key: String,
+}
+
+impl VerifiedAccount {
+    fn new(server_id: &str, base: &Url, user: &str) -> Option<Self> {
+        valid_id(server_id).then(|| Self {
+            server_id: server_id.to_owned(),
+            key: jellyfin_account_key(base, server_id, user),
+        })
+    }
+}
+
+impl AccountIdentity {
+    fn from_server(server_id: Option<&str>, base: &Url, user: &str) -> Self {
+        match server_id.and_then(|id| VerifiedAccount::new(id, base, user)) {
+            Some(account) => Self::Verified(account),
+            None => Self::Legacy(Arc::default()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -63,6 +104,18 @@ impl JellyfinError {
         Self::new(
             "disconnected",
             "Connect your Jellyfin account in Library settings.",
+        )
+    }
+    fn access_denied() -> Self {
+        Self::new(
+            "access_denied",
+            "Your Jellyfin account cannot access this music.",
+        )
+    }
+    fn missing() -> Self {
+        Self::new(
+            "item_missing",
+            "This item is unavailable in its Jellyfin library.",
         )
     }
     fn unavailable() -> Self {
@@ -83,6 +136,8 @@ impl IntoResponse for JellyfinError {
         let status = match self.code {
             "expired" | "disconnected" => StatusCode::UNAUTHORIZED,
             "invalid_query" => StatusCode::BAD_REQUEST,
+            "access_denied" => StatusCode::FORBIDDEN,
+            "item_missing" => StatusCode::NOT_FOUND,
             _ => StatusCode::BAD_GATEWAY,
         };
         (status, [("cache-control", "no-store")], axum::Json(self)).into_response()
@@ -104,6 +159,8 @@ struct SavedSession {
     token: String,
     user: String,
     namespace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_id: Option<String>,
     mobile: bool,
     allow_http: bool,
 }
@@ -127,11 +184,13 @@ fn valid_token(token: &str) -> bool {
 struct Authentication {
     access_token: String,
     user: User,
+    server_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct User {
     id: String,
+    server_id: Option<String>,
 }
 // Intentionally do not deserialize names, paths, images or other metadata for nonmusic roots.
 #[derive(Deserialize)]
@@ -243,10 +302,6 @@ struct NameId {
 struct ImageTags {
     primary: Option<String>,
 }
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-}
-
 fn primary_images(request: reqwest::RequestBuilder, enable: bool) -> reqwest::RequestBuilder {
     if enable {
         request.query(&[
@@ -346,19 +401,75 @@ impl Session {
             .header("Authorization", self.authorization_header()))
     }
     fn identity(&self, library: &str, item: &str) -> String {
-        format!("jf_{}_{}_{}", self.namespace, library, item)
+        let key = match &self.identity {
+            AccountIdentity::Verified(account) => &account.key,
+            AccountIdentity::Legacy(_) => &self.namespace,
+        };
+        format!("jf_{key}_{library}_{item}")
     }
+
     fn parse_identity<'a>(&self, id: &'a str) -> Result<(&'a str, &'a str), JellyfinError> {
-        let parts: Vec<_> = id.split('_').collect();
-        if parts.len() != 4
-            || parts[0] != "jf"
-            || parts[1] != self.namespace
-            || !valid_id(parts[2])
-            || !valid_id(parts[3])
-        {
-            return Err(JellyfinError::disconnected());
+        let reference = JellyfinItemRef::parse(id).ok_or_else(JellyfinError::missing)?;
+        let matches = match reference.binding {
+            JellyfinBinding::LegacySession(key) => key == self.namespace,
+            JellyfinBinding::VerifiedAccount(key) => {
+                matches!(&self.identity, AccountIdentity::Verified(account) if account.key == key)
+            }
+        };
+        if matches {
+            Ok((reference.library, reference.item))
+        } else {
+            Err(JellyfinError::new(
+                "disconnected",
+                "Reconnect to the original Jellyfin server and account for this item.",
+            ))
         }
-        Ok((parts[2], parts[3]))
+    }
+
+    fn saved_session(&self, server_id: Option<&str>) -> Result<String, JellyfinError> {
+        serde_json::to_string(&SavedSession {
+            base: self.base.to_string(),
+            token: self.token.clone(),
+            user: self.user.clone(),
+            namespace: self.namespace.clone(),
+            server_id: server_id.map(str::to_owned),
+            mobile: self.mobile,
+            allow_http: self.base.scheme() == "http",
+        })
+        .map_err(|_| JellyfinError::invalid())
+    }
+
+    async fn verify_legacy_account(&self) -> Result<LegacyVerification, JellyfinError> {
+        // Users/Me authenticates the saved token and identifies its owner and server.
+        let request = self.request("Users/Me")?;
+        let result = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return Err(JellyfinError::disconnected()),
+            result = json::<User>(request) => result,
+        };
+        let user = match result {
+            Ok(user) => user,
+            Err(error)
+                if matches!(
+                    error.code,
+                    "item_missing" | "access_denied" | "invalid_response"
+                ) =>
+            {
+                return Ok(LegacyVerification::Unsupported);
+            }
+            Err(error) => return Err(error),
+        };
+        if !user.id.eq_ignore_ascii_case(&self.user) {
+            return Err(JellyfinError::access_denied());
+        }
+        Ok(user
+            .server_id
+            .as_deref()
+            .and_then(|id| VerifiedAccount::new(id, &self.base, &self.user))
+            .map_or(
+                LegacyVerification::Unsupported,
+                LegacyVerification::Verified,
+            ))
     }
 }
 async fn checked(
@@ -366,10 +477,12 @@ async fn checked(
 ) -> Result<reqwest::Response, JellyfinError> {
     let response = response.map_err(|_| JellyfinError::unavailable())?;
     match response.status() {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(JellyfinError::new(
+        StatusCode::UNAUTHORIZED => Err(JellyfinError::new(
             "expired",
-            "Your Jellyfin session expired or access changed. Sign in again.",
+            "Your Jellyfin session expired. Sign in again.",
         )),
+        StatusCode::FORBIDDEN => Err(JellyfinError::access_denied()),
+        StatusCode::NOT_FOUND => Err(JellyfinError::missing()),
         status if status.is_success() => Ok(response),
         _ => Err(JellyfinError::unavailable()),
     }
@@ -419,17 +532,16 @@ impl JellyfinState {
                 let base = server_url(&saved.base, saved.allow_http)?;
                 if !valid_id(&saved.user)
                     || !valid_token(&saved.token)
-                    || saved.namespace.len() != 16
-                    || !saved
-                        .namespace
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    || !valid_legacy_session_key(&saved.namespace)
                 {
                     return Err(JellyfinError::invalid());
                 }
                 let authorization =
                     AUTH.replace("jukebox-music", &format!("jukebox-{}", saved.namespace));
+                let identity =
+                    AccountIdentity::from_server(saved.server_id.as_deref(), &base, &saved.user);
                 Ok(Some(Session {
+                    identity,
                     base,
                     token: saved.token,
                     user: saved.user,
@@ -487,15 +599,54 @@ impl JellyfinState {
         }
     }
     async fn session(&self, mobile: bool) -> Result<Session, JellyfinError> {
-        self.0
+        let mut session = self
+            .0
             .read()
             .await
             .session
             .as_ref()
             .filter(|s| !mobile || s.mobile)
             .cloned()
-            .ok_or_else(JellyfinError::disconnected)
+            .ok_or_else(JellyfinError::disconnected)?;
+        if let AccountIdentity::Legacy(verification) = &session.identity {
+            let verified = verification
+                .get_or_try_init(|| self.upgrade_legacy_identity(&session))
+                .await?;
+            if let LegacyVerification::Verified(account) = verified {
+                session.identity = AccountIdentity::Verified(account.clone());
+            }
+        }
+        if session.cancel.is_cancelled() {
+            return Err(JellyfinError::disconnected());
+        }
+        Ok(session)
     }
+    async fn upgrade_legacy_identity(
+        &self,
+        session: &Session,
+    ) -> Result<LegacyVerification, JellyfinError> {
+        let result = self
+            .finish(session, session.verify_legacy_account().await)
+            .await?;
+        if let LegacyVerification::Verified(account) = &result {
+            let saved = session.saved_session(Some(&account.server_id))?;
+            let mut inner = self.0.write().await;
+            let Some(current) = inner
+                .session
+                .as_mut()
+                .filter(|current| current.namespace == session.namespace)
+            else {
+                return Err(JellyfinError::disconnected());
+            };
+            current.identity = AccountIdentity::Verified(account.clone());
+            if let Err(error) = access(self.1.clone(), move |store| store.save(&saved)).await {
+                // Keep the authorized session usable and report the failed credential upgrade.
+                inner.warning = Some(error.message);
+            }
+        }
+        Ok(result)
+    }
+
     pub async fn connect(
         &self,
         server: String,
@@ -537,7 +688,7 @@ impl JellyfinState {
         )
         .await
         .map_err(|error| {
-            if error.code == "expired" {
+            if matches!(error.code, "expired" | "access_denied") {
                 JellyfinError::new(
                     "invalid_credentials",
                     "Jellyfin did not accept that username or password.",
@@ -549,7 +700,13 @@ impl JellyfinState {
         if !valid_id(&auth.user.id) || !valid_token(&auth.access_token) {
             return Err(JellyfinError::invalid());
         }
+        let identity = AccountIdentity::from_server(
+            auth.server_id.as_deref().or(auth.user.server_id.as_deref()),
+            &base,
+            &auth.user.id,
+        );
         let session = Session {
+            identity,
             base,
             user: auth.user.id,
             token: auth.access_token,
@@ -564,15 +721,10 @@ impl JellyfinState {
         if inner.generation != generation {
             return Err(JellyfinError::disconnected());
         }
-        let saved = serde_json::to_string(&SavedSession {
-            base: session.base.to_string(),
-            token: session.token.clone(),
-            user: session.user.clone(),
-            namespace: session.namespace.clone(),
-            mobile: session.mobile,
-            allow_http: session.base.scheme() == "http",
-        })
-        .map_err(|_| JellyfinError::invalid())?;
+        let saved = session.saved_session(match &session.identity {
+            AccountIdentity::Legacy(_) => None,
+            AccountIdentity::Verified(account) => Some(&account.server_id),
+        })?;
         access(self.1.clone(), move |store| store.save(&saved)).await?;
         inner.session = Some(session);
         Ok(ConnectionStatus {
@@ -649,16 +801,18 @@ impl JellyfinState {
             .collect())
     }
     async fn require_music_root(s: &Session, library: &str) -> Result<(), JellyfinError> {
-        if !valid_id(library)
-            || !Self::music_roots(s)
-                .await?
-                .iter()
-                .any(|root| root == library)
-        {
+        if !valid_id(library) {
             return Err(JellyfinError::new(
                 "invalid_query",
-                "Choose an authorized music library.",
+                "Choose a music library.",
             ));
+        }
+        if !Self::music_roots(s)
+            .await?
+            .iter()
+            .any(|root| root == library)
+        {
+            return Err(JellyfinError::access_denied());
         }
         Ok(())
     }
@@ -697,6 +851,9 @@ impl JellyfinState {
             ]),
         )
         .await?;
+        if result.items.is_empty() {
+            return Err(JellyfinError::missing());
+        }
         if result.items.len() != 1 {
             return Err(JellyfinError::invalid());
         }
@@ -830,6 +987,78 @@ impl JellyfinState {
                 item.artwork = Some(artwork_url(&item.id, tag));
             }
         }
+    }
+
+    async fn desktop_tracks(
+        &self,
+        track_ids: &[String],
+        artwork_url: impl Fn(&str, Option<&str>) -> String,
+    ) -> Result<Vec<MusicItem>, JellyfinError> {
+        if track_ids.len() > MAX_TRACK_LOOKUP {
+            return Err(JellyfinError::new(
+                "invalid_query",
+                "Too many tracks to resolve.",
+            ));
+        }
+        let Some(first) = track_ids.first() else {
+            return Ok(Vec::new());
+        };
+        let session = self.session(false).await?;
+        let (library, _) = session.parse_identity(first)?;
+        let mut requested = Vec::with_capacity(track_ids.len());
+        let mut ids = Vec::with_capacity(track_ids.len());
+        for track_id in track_ids {
+            let (root, item) = session.parse_identity(track_id)?;
+            if root != library {
+                return Err(JellyfinError::new(
+                    "invalid_query",
+                    "Resolve tracks from one music library at a time.",
+                ));
+            }
+            requested.push((track_id, item));
+            if !ids.contains(&item) {
+                ids.push(item);
+            }
+        }
+        self.finish(&session, Self::require_music_root(&session, library).await)
+            .await?;
+        let items: MediaItems = self
+            .finish(
+                &session,
+                json(
+                    Self::library_request(&session, library, "Items", "Audio")?.query(&[
+                        ("Ids", ids.join(",")),
+                        ("Limit", ids.len().to_string()),
+                        ("EnableTotalRecordCount", "false".to_owned()),
+                        ("EnableImages", "false".to_owned()),
+                    ]),
+                )
+                .await,
+            )
+            .await?;
+        let mut found = HashMap::with_capacity(items.items.len());
+        for item in items.items {
+            if item.kind != "Audio" || !ids.contains(&item.id.as_str()) {
+                return Err(JellyfinError::invalid());
+            }
+            let key = item.id.clone();
+            if found
+                .insert(key, music_item(&session, library, "tracks", item))
+                .is_some()
+            {
+                return Err(JellyfinError::invalid());
+            }
+        }
+        let mut tracks: Vec<_> = requested
+            .into_iter()
+            .filter_map(|(track_id, item)| {
+                let mut track = found.get(item)?.clone();
+                track.id.clone_from(track_id);
+                Some(track)
+            })
+            .collect();
+        Self::set_artwork(&session, &mut tracks, artwork_url).await;
+        self.finish(&session, Ok(tracks)).await
     }
 
     async fn collection(
@@ -1126,6 +1355,17 @@ pub async fn jellyfin_query(
 ) -> Result<MusicPage, JellyfinError> {
     state
         .desktop_query(query, |id, tag| assets.artwork_url(id, tag))
+        .await
+}
+
+#[tauri::command]
+pub async fn jellyfin_resolve_tracks(
+    state: tauri::State<'_, JellyfinState>,
+    assets: tauri::State<'_, crate::playback_assets::PlaybackAssetServer>,
+    track_ids: Vec<String>,
+) -> Result<Vec<MusicItem>, JellyfinError> {
+    state
+        .desktop_tracks(&track_ids, |id, tag| assets.artwork_url(id, tag))
         .await
 }
 

@@ -79,6 +79,9 @@ test('shared Jellyfin rows provide metadata links, album playback, queue actions
   await expect.poll(commands).toContainEqual(expect.objectContaining({
     type: 'replaceContext', startIndex: 1, trackIds: expect.arrayContaining(['jf_aa10aa10aa10aa10_a1_1']),
   }))
+  const nowPlaying = page.getByRole('region', { name: 'Now playing', exact: true })
+  await expect(nowPlaying.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await expect(nowPlaying.getByRole('link', { name: 'Track 2', exact: true })).toBeVisible()
   await row.getByRole('button', { name: 'Queue Track 2', exact: true }).click()
   await expect.poll(commands).toContainEqual(expect.objectContaining({
     type: 'enqueue', entries: [expect.objectContaining({ trackId: 'jf_aa10aa10aa10aa10_a1_1' })],

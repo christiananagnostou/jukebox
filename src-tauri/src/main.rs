@@ -47,6 +47,7 @@ mod import_paths;
 mod jellyfin;
 mod library;
 mod metadata;
+mod music_source;
 mod playback;
 mod playback_assets;
 mod remote_access;
@@ -214,6 +215,7 @@ fn main() {
             jellyfin::jellyfin_libraries,
             jellyfin::jellyfin_query,
             jellyfin::jellyfin_collection,
+            jellyfin::jellyfin_resolve_tracks,
             upsert_songs,
             delete_songs,
             clear_library_songs,

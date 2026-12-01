@@ -1,4 +1,5 @@
-import type { PlaybackSource, PlaybackViewState, QueuedSong, Song } from '~/App'
+import type { PlaybackSource, PlaybackTrackView, PlaybackViewState, QueuedSong, Song } from '~/App'
+import { parseJellyfinId } from '~/jellyfin/model'
 import type { PlaybackSelection, PlaybackSnapshot } from '~/services/playback-client'
 
 export const PLAYBACK_ERROR_MESSAGE = 'This track could not be played'
@@ -7,8 +8,8 @@ export const PLAYBACK_PERSISTENCE_WARNING_MESSAGE = 'Playback progress may not b
 export const DEFAULT_VOLUME_PERCENT = 100
 
 export interface PlaybackMetadataProjection {
-  context: Song[]
-  current?: Song
+  context: PlaybackTrackView[]
+  current?: PlaybackTrackView
   queue: QueuedSong[]
   source?: PlaybackSource
 }
@@ -70,7 +71,38 @@ export function commitPlaybackView(target: PlaybackViewState, next: PlaybackView
   Object.assign(target, next)
 }
 
+export function readyPlaybackTrack(song: Song): PlaybackTrackView {
+  return { id: song.id, state: 'ready', song }
+}
+
+export function playbackSong(track?: PlaybackTrackView): Song | undefined {
+  return track?.state === 'ready' ? track.song : undefined
+}
+
+export function playbackTrackTitle(track: PlaybackTrackView): string {
+  return playbackSong(track)?.title || (parseJellyfinId(track.id) ? 'Jellyfin track' : 'Track')
+}
+
+export function playbackTrackStatus(track: PlaybackTrackView): string {
+  if (track.state === 'ready') return ''
+  if (track.state === 'unresolved') return 'Details load when played'
+  switch (track.reason) {
+    case 'signIn':
+      return 'Reconnect the original Jellyfin account in Settings.'
+    case 'denied':
+      return 'Your Jellyfin account cannot access this track.'
+    case 'unreachable':
+      return parseJellyfinId(track.id) ? 'Jellyfin is unavailable. Try again.' : 'Track unavailable. Try again.'
+    case 'missing':
+      return 'This track is unavailable in its library.'
+  }
+}
+
 export function playbackTrackOccurrences(playback: PlaybackViewState, trackId: string): Song[] {
-  const occurrences = [playback.current, ...playback.context, ...playback.queue.map((entry) => entry.song)]
+  const occurrences = [
+    playbackSong(playback.current),
+    ...playback.context.map(playbackSong),
+    ...playback.queue.map((entry) => playbackSong(entry.track)),
+  ]
   return [...new Set(occurrences.filter((song): song is Song => song?.id === trackId))]
 }

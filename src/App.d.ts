@@ -48,8 +48,8 @@ export interface Store {
 
 export interface PlaybackViewState {
   canUndoQueueEdit: boolean
-  context: Song[]
-  current?: Song
+  context: PlaybackTrackView[]
+  current?: PlaybackTrackView
   currentContextIndex: number | null
   currentTime: number
   duration: number
@@ -182,9 +182,16 @@ export interface Song {
   visualsPath: string
 }
 
+export type TrackUnavailableReason = 'missing' | 'signIn' | 'denied' | 'unreachable'
+
+export type PlaybackTrackView =
+  | { id: string; state: 'unresolved' }
+  | { id: string; state: 'ready'; song: Song }
+  | { id: string; state: 'unavailable'; reason: TrackUnavailableReason }
+
 export interface QueuedSong {
   entryId: string
-  song: Song
+  track: PlaybackTrackView
 }
 
 export interface PlaybackSource {
@@ -231,6 +238,8 @@ export interface StoreActions {
   clearPlayback: QRL<() => Promise<void>>
   enqueueSong: QRL<(song: Song) => Promise<void>>
   moveQueuedSong: QRL<(entryId: string, beforeEntryId?: string | null) => Promise<void>>
+  playContextTrack: QRL<(index: number) => Promise<void> | undefined>
+  retryTrackMetadata: QRL<(id: string) => Promise<void> | undefined>
   playSong: QRL<(song: Song, index: number, source?: PlaybackSource) => Promise<void> | undefined>
   playSelection: QRL<(prepare: QRL<PlaybackPreparation>) => Promise<void>>
   playTracks: QRL<(songs: Song[], index: number, source?: PlaybackSource) => Promise<void> | undefined>

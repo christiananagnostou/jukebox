@@ -9,7 +9,7 @@ import type {
   PlaybackPositionState,
   PlaybackSnapshot,
 } from '~/services/playback-client'
-import { createPlaybackViewState } from '~/services/playback-view'
+import { createPlaybackViewState, playbackSong, readyPlaybackTrack } from '~/services/playback-view'
 import {
   bindPlaybackEvents,
   createPlaybackController,
@@ -345,12 +345,12 @@ class FakeAudioTransport implements AudioTransport {
 
 function playbackStore(context: Song[] = []): Pick<Store, 'playback'> {
   return {
-    playback: { ...createPlaybackViewState(), context },
+    playback: { ...createPlaybackViewState(), context: context.map(readyPlaybackTrack) },
   }
 }
 
 function queueItem(entryId: string, track: Song) {
-  return { entryId, song: track }
+  return { entryId, track: readyPlaybackTrack(track) }
 }
 
 function setup(store = playbackStore()): {
@@ -396,7 +396,7 @@ describe('native-backed playback controller', () => {
         await Promise.all(tracks.map((track) => controller.enqueueSong(track)))
         const native = (await bridge.getSnapshot()).queue
         expect(native).toHaveLength(count)
-        expect(store.playback.queue.map(({ entryId, song }) => ({ entryId, trackId: song.id }))).toEqual(native)
+        expect(store.playback.queue.map(({ entryId, track }) => ({ entryId, trackId: track.id }))).toEqual(native)
         expect(new Set(native.map(({ entryId }) => entryId)).size).toBe(count)
       }
     }
@@ -492,7 +492,7 @@ describe('native-backed playback controller', () => {
           await requests[index]
         }
         expect(transport.loadedSources.map((item) => item.songId)).toEqual(['latest'])
-        expect(store.playback.current).toBe(songs[2])
+        expect(playbackSong(store.playback.current)).toBe(songs[2])
         expect(bridge.commands.map((command) => command.type)).toEqual(['replaceContext', 'commitTransition'])
       }
     }
@@ -554,8 +554,8 @@ describe('native-backed playback controller', () => {
     await flushPromises()
 
     expect(store.playback).toMatchObject({
-      context: [first],
-      current: first,
+      context: [readyPlaybackTrack(first)],
+      current: readyPlaybackTrack(first),
       source: firstSource,
     })
 
@@ -564,17 +564,22 @@ describe('native-backed playback controller', () => {
     transport.emit('durationchange')
     transport.emit('timeupdate')
     transport.emit('pause')
-    expect(store.playback).toMatchObject({ current: first, currentTime: 0, duration: 0, isPaused: false })
+    expect(store.playback).toMatchObject({
+      current: readyPlaybackTrack(first),
+      currentTime: 0,
+      duration: 0,
+      isPaused: false,
+    })
     secondPlay.resolve()
     await request
 
     expect(store.playback).toMatchObject({
-      context: [second],
-      current: second,
+      context: [readyPlaybackTrack(second)],
+      current: readyPlaybackTrack(second),
       source: secondSource,
       duration: 192.733,
     })
-    expect(store.playback.current).toMatchObject({
+    expect(playbackSong(store.playback.current)).toMatchObject({
       album: 'Amarantine',
       artist: 'Enya',
       title: "It's In The Rain",
@@ -637,6 +642,146 @@ describe('native-backed playback controller', () => {
     expect(transport.currentTime).toBe(42)
     expect(transport.playCalls).toBe(1)
     expect(store.playback.isPaused).toBe(false)
+  })
+
+  it('lets a new local selection supersede a pending restored remote occurrence without changing queue order', async () => {
+    for (let seed = 0; seed < 24; seed += 1) {
+      const binding = seed % 2 ? '0123456789abcdef0123456789abcdef' : '0123456789abcdef'
+      const remote = song(`jf_${binding}_a1_aa`, { title: 'Same title' })
+      const local = song('aa', { title: 'Same title' })
+      const latest = song(`latest-${seed}`)
+      const snapshot = emptySnapshot()
+      snapshot.current = { trackId: seed % 3 ? local.id : remote.id }
+      snapshot.positionMs = seed * 1000
+      snapshot.status = 'paused'
+      snapshot.queue = [remote, ...(seed % 2 ? [local, remote] : [remote, local])].map((track, index) => ({
+        entryId: `occurrence-${index}`,
+        trackId: track.id,
+      }))
+      const bridge = new FakePlaybackBridge(snapshot)
+      const store = playbackStore()
+      const transport = new FakeAudioTransport()
+      const request = deferred()
+      const lookupRemote = vi.fn(async () => {
+        await request.promise
+        return [remote]
+      })
+      const lookupLocal = vi.fn(async () => [local])
+      const controller = createPlaybackController(
+        store,
+        transport,
+        async (track) => track.path,
+        bridge,
+        undefined,
+        lookupLocal,
+        lookupRemote
+      )
+
+      await controller.initialize()
+      expect(lookupLocal).toHaveBeenCalledExactlyOnceWith([local.id])
+      expect(lookupRemote).toHaveBeenCalledExactlyOnceWith([remote.id])
+      expect(store.playback.current).toMatchObject({ id: snapshot.current.trackId })
+      expect(store.playback.currentTime).toBe(seed)
+      expect(store.playback.isPaused).toBe(true)
+      expect(transport.playCalls).toBe(0)
+      const pendingNext = controller.nextSong()
+      await flushPromises()
+
+      await controller.playTracks([latest], 0)
+      expect(transport.loadedSources.map(({ songId }) => songId)).toEqual([latest.id])
+      expect(store.playback.current?.id).toBe(latest.id)
+      store.playback.currentTime = 8
+
+      request.resolve()
+      await pendingNext
+      await flushPromises()
+      expect(store.playback.current?.id).toBe(latest.id)
+      expect(store.playback.currentTime).toBe(8)
+      expect(store.playback.queue.map(({ entryId, track }) => ({ entryId, trackId: track.id }))).toEqual(snapshot.queue)
+      expect((await bridge.getSnapshot()).queue).toEqual(snapshot.queue)
+      expect(lookupRemote).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('retains unavailable remote entries and discards metadata fetched before a session change', async () => {
+    const remote = song('jf_0123456789abcdef0123456789abcdef_a1_aa', { title: 'Private title' })
+    const snapshot = emptySnapshot()
+    snapshot.current = { trackId: remote.id }
+    snapshot.status = 'paused'
+    snapshot.queue = [
+      { entryId: 'first', trackId: remote.id },
+      { entryId: 'second', trackId: remote.id },
+    ]
+    const bridge = new FakePlaybackBridge(snapshot)
+    const store = playbackStore()
+    const transport = new FakeAudioTransport()
+    const request = deferred()
+    const resolveRemote = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await request.promise
+        return [remote]
+      })
+      .mockRejectedValueOnce({ code: 'disconnected' })
+      .mockResolvedValueOnce([remote])
+    const controller = createPlaybackController(
+      store,
+      transport,
+      async (track) => track.path,
+      bridge,
+      undefined,
+      async () => [],
+      resolveRemote
+    )
+
+    await controller.initialize()
+    controller.invalidateRemoteMetadata()
+    controller.refreshRemoteMetadata()
+    await flushPromises()
+    request.resolve()
+    await flushPromises()
+    expect(store.playback.current).toEqual({ id: remote.id, state: 'unavailable', reason: 'signIn' })
+    expect(store.playback.queue.map((row) => row.track.state)).toEqual(['unavailable', 'unavailable'])
+    expect((await bridge.getSnapshot()).queue).toEqual(snapshot.queue)
+
+    await controller.resumeSong()
+    expect(playbackSong(store.playback.current)).toBe(remote)
+    expect(transport.loadedSongId).toBe(remote.id)
+    expect((await bridge.getSnapshot()).queue).toEqual(snapshot.queue)
+  })
+
+  it('bounds initial remote hydration to the active track and the first visible queue entries', async () => {
+    const active = 'jf_0123456789abcdef0123456789abcdef_a1_aa'
+    const snapshot = emptySnapshot()
+    snapshot.current = { trackId: active }
+    snapshot.status = 'paused'
+    snapshot.queue = Array.from({ length: 1_000 }, (_, index) => ({
+      entryId: `entry-${index}`,
+      trackId: `jf_0123456789abcdef0123456789abcdef_a1_${(256 + index).toString(16)}`,
+    }))
+    const store = playbackStore()
+    const lookupRemote = vi.fn(async (ids: string[]) => ids.map((id) => song(id)))
+    const local = vi.fn(async () => [])
+    const controller = createPlaybackController(
+      store,
+      new FakeAudioTransport(),
+      async (track) => track.path,
+      new FakePlaybackBridge(snapshot),
+      undefined,
+      local,
+      lookupRemote
+    )
+
+    await controller.initialize()
+    await flushPromises()
+    expect(local).not.toHaveBeenCalled()
+    expect(lookupRemote).toHaveBeenCalledExactlyOnceWith([
+      active,
+      ...snapshot.queue.slice(0, 31).map((row) => row.trackId),
+    ])
+    expect(store.playback.queue).toHaveLength(1_000)
+    expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(31)
+    expect(store.playback.isPaused).toBe(true)
   })
 
   it('mirrors persistent playback modes and applies user changes to the transport', async () => {
@@ -787,7 +932,8 @@ describe('native-backed playback controller', () => {
 
     expect(transport.loadedSources).toEqual([{ songId: 'duplicate', source: 'asset:/music/duplicate.flac' }])
     expect(store.playback.queue).toEqual([queueItem('entry-2', second)])
-    expect(store.playback.current).toBe(first)
+    expect(playbackSong(store.playback.current)).toEqual(first)
+    expect((await bridge.getSnapshot()).current?.queueEntryId).toBe('entry-1')
     expect(bridge.commands.at(-1)).toEqual({ type: 'commitTransition' })
   })
 
@@ -884,7 +1030,7 @@ describe('native-backed playback controller', () => {
     await expect(controller.nextSong()).rejects.toThrow(PLAYBACK_ERROR_MESSAGE)
 
     expect(store.playback.queue).toEqual([queueItem('entry-1', queued)])
-    expect(store.playback.current).toBe(current)
+    expect(playbackSong(store.playback.current)).toBe(current)
     expect(store.playback.error).toBe(PLAYBACK_ERROR_MESSAGE)
     expect(store.playback.isPaused).toBe(true)
     expect(bridge.commands.at(-1)).toEqual({ type: 'rejectTransition', code: 'decoder', recoverable: true })
@@ -914,7 +1060,7 @@ describe('native-backed playback controller', () => {
     await expect(controller.nextSong()).rejects.toThrow(PLAYBACK_ERROR_MESSAGE)
 
     expect(store.playback.queue).toEqual([queueItem('blocked-entry', queued)])
-    expect(store.playback.current).toBe(current)
+    expect(playbackSong(store.playback.current)).toBe(current)
     expect(store.playback.error).toBe(PLAYBACK_ERROR_MESSAGE)
     expect(bridge.commands.at(-1)).toEqual({ type: 'rejectTransition', code: 'unavailable', recoverable: true })
     expect(transport.loadedSongId).toBe('current')
@@ -927,7 +1073,7 @@ describe('native-backed playback controller', () => {
 
     await controller.nextSong()
 
-    expect(store.playback.current).toBe(first)
+    expect(playbackSong(store.playback.current)).toBe(first)
     expect(store.playback.isPaused).toBe(false)
   })
 

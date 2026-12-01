@@ -1,8 +1,10 @@
 import { $, noSerialize, useSignal, useVisibleTask$, type NoSerialize, type QRL } from '@builder.io/qwik'
 import { invoke } from '@tauri-apps/api/core'
 
-import type { PlaybackPreparation, PlaybackRequest, PlaybackSource, Song, Store } from '~/App'
+import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
+import { jellyfinSong, parseJellyfinId } from '~/jellyfin/model'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
+import { jellyfinResolveTracks, subscribeJellyfinSession } from '~/services/jellyfin'
 import { resolvePlaybackTracks } from '~/services/library-client'
 import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
 import { bindPlaybackMediaActions, syncPlaybackMediaSession } from '~/services/media-session'
@@ -13,10 +15,12 @@ import {
   type PlaybackSelection,
   type PlaybackSnapshot,
 } from '~/services/playback-client'
+import { PlaybackMetadata, REMOTE_PLAYBACK_BATCH_SIZE, type ResolvePlaybackTracks } from '~/services/playback-metadata'
 import {
   commitPlaybackView,
   PLAYBACK_ACCESS_ERROR_MESSAGE,
   PLAYBACK_ERROR_MESSAGE,
+  playbackSong,
   projectPlaybackView,
 } from '~/services/playback-view'
 
@@ -41,23 +45,39 @@ type PlaybackClientEvent =
 type PlaybackStore = Pick<Store, 'playback'>
 type QueueIdFactory = () => string
 type SourceResolver = (song: Song) => Promise<string>
-type TrackResolver = (trackIds: string[]) => Promise<Song[]>
+interface PlaybackInput {
+  index: number
+  song: Song
+  songs: Song[]
+  source?: PlaybackSource
+  trackIds: string[]
+}
 
-interface PreparedPlayback extends PlaybackRequest {
-  signal: AbortSignal
+interface PreparedPlayback extends PlaybackInput {
+  remoteGeneration: number
   url: string
 }
 
 interface ScheduledTransition {
   command: PlaybackCommand
+  signal: AbortSignal
   selection?: PreparedPlayback
   reject(error: unknown): void
   resolve(): void
 }
 
+interface RunningTransition {
+  state: 'running'
+  completion: Promise<void>
+  queued: ScheduledTransition | undefined
+}
+
+type TransitionState = { state: 'idle' } | RunningTransition
+
 export interface PlaybackController {
   clearUpcoming(): Promise<void>
   clearPlayback(): Promise<void>
+  dispose(): void
   enqueueSong(song: Song): Promise<void>
   handleEnded(): Promise<void>
   handleMediaError(): Promise<void>
@@ -68,17 +88,44 @@ export interface PlaybackController {
   observePosition(): Promise<void>
   pauseSong(): Promise<void>
   playSelection(prepare: PlaybackPreparation): Promise<void>
+  playContextTrack(index: number): Promise<void>
   playSong(song: Song, index: number, source?: PlaybackSource): Promise<void>
   playTracks(songs: Song[], index: number, source?: PlaybackSource): Promise<void>
   prevSong(): Promise<void>
   resumeSong(): Promise<void>
   removeQueuedSong(entryId: string): Promise<void>
+  refreshRemoteMetadata(): void
+  invalidateRemoteMetadata(expired?: boolean): void
+  retryTrackMetadata(id: string): Promise<void>
   seekSong(positionSeconds: number): Promise<void>
   setMuted(muted: boolean): Promise<void>
   setRepeatMode(repeatMode: PlaybackSnapshot['repeatMode']): Promise<void>
   setShuffleEnabled(enabled: boolean): Promise<void>
   setVolumePercent(volumePercent: number): Promise<void>
   undoQueueEdit(): Promise<void>
+}
+
+async function waitForIntent<Result>(work: Promise<Result>, signal: AbortSignal): Promise<Result | undefined> {
+  let interrupt = () => {}
+  const aborted = new Promise<undefined>((resolve) => {
+    interrupt = () => resolve(undefined)
+    if (signal.aborted) interrupt()
+    else signal.addEventListener('abort', interrupt, { once: true })
+  })
+  try {
+    return await Promise.race([work, aborted])
+  } finally {
+    signal.removeEventListener('abort', interrupt)
+  }
+}
+
+function snapshotTrackIds(snapshot: PlaybackSnapshot): Set<string> {
+  return new Set([
+    ...snapshot.context.trackIds,
+    ...snapshot.queue.map((entry) => entry.trackId),
+    ...snapshot.history.map((entry) => entry.trackId),
+    ...(snapshot.current ? [snapshot.current.trackId] : []),
+  ])
 }
 
 function defaultQueueId(): string {
@@ -111,13 +158,21 @@ export function createPlaybackController(
   resolveSource: SourceResolver,
   bridge: PlaybackBridge,
   createQueueId: QueueIdFactory = defaultQueueId,
-  resolveTracks: TrackResolver = resolvePlaybackTracks
+  resolveTracks: ResolvePlaybackTracks = resolvePlaybackTracks,
+  resolveRemoteTracks: ResolvePlaybackTracks = async (trackIds) =>
+    (await jellyfinResolveTracks(trackIds)).map((item) => jellyfinSong(item))
 ): PlaybackController {
-  const queuedSongs = new Map<string, Song>()
-  const pendingQueueEntries = new Set<string>()
-  let undoEntryIds = new Set<string>()
-  let transitionTask: Promise<void> | undefined
-  let scheduledTransition: ScheduledTransition | undefined
+  const metadata = new PlaybackMetadata(resolveTracks, resolveRemoteTracks)
+  const initialContext = store.playback.context
+  metadata.remember(initialContext.flatMap((track) => playbackSong(track) ?? []))
+  let projectedContext = initialContext
+  let projectedQueue: PlaybackStore['playback']['queue'] = []
+  let remoteGeneration = 0
+  const pendingQueueTracks = new Map<string, string>()
+  let undoTrackIds = new Set<string>()
+  let mirroredSnapshot: PlaybackSnapshot | undefined
+  let disposed = false
+  let transition: TransitionState = { state: 'idle' }
   let intent: AbortController | undefined
   let loadedMedia: { url: string; id: string } | undefined
 
@@ -132,7 +187,8 @@ export function createPlaybackController(
   }
 
   const isCommittedMedia = () =>
-    !transitionTask && Boolean(transport.loadedSongId && transport.loadedSongId === store.playback.current?.id)
+    transition.state === 'idle' &&
+    Boolean(transport.loadedSongId && transport.loadedSongId === store.playback.current?.id)
 
   const playMedia = async (signal?: AbortSignal): Promise<boolean> => {
     if (signal?.aborted) return false
@@ -155,39 +211,73 @@ export function createPlaybackController(
     }
   }
 
-  const songForSelection = (
-    selection?: PlaybackSelection | null,
-    context: Song[] = store.playback.context
-  ): Song | undefined => {
-    if (!selection) return undefined
-    if (selection.queueEntryId) {
-      const queued = queuedSongs.get(selection.queueEntryId)
-      if (queued) return queued
-    }
-    if (selection.contextIndex !== null && selection.contextIndex !== undefined) {
-      const contextual = context[selection.contextIndex]
-      if (contextual?.id === selection.trackId) return contextual
-    }
-    if (store.playback.current?.id === selection.trackId) return store.playback.current
-    return (
-      context.find((song) => song.id === selection.trackId) ||
-      [...queuedSongs.values()].find((song) => song.id === selection.trackId)
-    )
+  const resolveSelectedSong = async (
+    selection: Pick<PlaybackSelection, 'trackId'> | null | undefined,
+    signal: AbortSignal
+  ) => {
+    if (!selection || signal.aborted) return undefined
+    const id = selection.trackId
+    if (metadata.get(id).state !== 'ready') await waitForIntent(metadata.resolve([id], true), signal)
+    return signal.aborted ? undefined : playbackSong(metadata.get(id))
   }
 
-  const mirrorSnapshot = (
-    snapshot: PlaybackSnapshot,
-    projection: { context?: Song[]; replaceContext?: boolean; source?: PlaybackSource } = {}
-  ): void => {
-    const context = projection.context ?? store.playback.context
-    const source = projection.replaceContext ? projection.source : store.playback.source
-    const current = songForSelection(snapshot.current, context)
-    const queue = snapshot.queue.flatMap((entry) => {
-      const song = queuedSongs.get(entry.entryId)
-      return song ? [{ entryId: entry.entryId, song }] : []
-    })
+  const projectMetadata = (snapshot: PlaybackSnapshot) => {
+    const ids = snapshot.context.trackIds
+    if (snapshot.revision === 0 && !ids.length) {
+      projectedContext = initialContext
+    } else if (
+      ids.length !== projectedContext.length ||
+      ids.some((id, index) => metadata.get(id) !== projectedContext[index])
+    ) {
+      projectedContext = ids.map((id) => metadata.get(id))
+    }
+    if (
+      snapshot.queue.length !== projectedQueue.length ||
+      snapshot.queue.some(({ entryId, trackId }, index) => {
+        const previous = projectedQueue[index]
+        return previous?.entryId !== entryId || previous.track !== metadata.get(trackId)
+      })
+    ) {
+      projectedQueue = snapshot.queue.map(({ entryId, trackId }) => ({ entryId, track: metadata.get(trackId) }))
+    }
+    return {
+      context: projectedContext,
+      current: snapshot.current ? metadata.get(snapshot.current.trackId) : undefined,
+      queue: projectedQueue,
+    }
+  }
 
-    const playback = projectPlaybackView(snapshot, { context, current, queue, source })
+  const refreshMetadataView = () => {
+    if (!disposed && mirroredSnapshot) Object.assign(store.playback, projectMetadata(mirroredSnapshot))
+  }
+
+  const refreshRemoteMetadata = () => {
+    const snapshot = mirroredSnapshot
+    if (!snapshot || disposed) return
+    const cursor = snapshot.context.cursor ?? -1
+    const visible = new Set([
+      ...(snapshot.current ? [snapshot.current.trackId] : []),
+      ...snapshot.queue.slice(0, REMOTE_PLAYBACK_BATCH_SIZE).map((entry) => entry.trackId),
+      ...snapshot.context.order.slice(cursor + 1, cursor + 6).map((index) => snapshot.context.trackIds[index]),
+    ])
+    const remote = [...visible].filter((id) => parseJellyfinId(id)).slice(0, REMOTE_PLAYBACK_BATCH_SIZE)
+    if (remote.length) void metadata.resolve(remote).then(refreshMetadataView)
+  }
+
+  const mirrorSnapshot = (snapshot: PlaybackSnapshot, selection?: PreparedPlayback): void => {
+    if (disposed || (mirroredSnapshot && snapshot.revision < mirroredSnapshot.revision)) return
+    mirroredSnapshot = snapshot
+    if (selection) {
+      metadata.remember(
+        selection.remoteGeneration === remoteGeneration
+          ? selection.songs
+          : selection.songs.filter((song) => !parseJellyfinId(song.id))
+      )
+    }
+    const projection = projectMetadata(snapshot)
+    const source = selection ? selection.source : store.playback.source
+    const current = playbackSong(projection.current)
+    const playback = projectPlaybackView(snapshot, { ...projection, source })
     if (
       current &&
       transport.loadedSongId === current.id &&
@@ -200,25 +290,22 @@ export function createPlaybackController(
     transport.muted = snapshot.muted
     transport.volume = snapshot.volumePercent / 100
 
-    const retainedEntryIds = new Set(
-      [snapshot.current, ...snapshot.history]
-        .map((selection) => selection?.queueEntryId)
-        .filter((entryId): entryId is string => Boolean(entryId))
-    )
-    for (const entry of snapshot.queue) retainedEntryIds.add(entry.entryId)
+    const retained = snapshotTrackIds(snapshot)
+    if (projection.context === initialContext) for (const track of initialContext) retained.add(track.id)
     if (snapshot.canUndoQueueEdit) {
-      for (const entryId of undoEntryIds) retainedEntryIds.add(entryId)
+      for (const trackId of undoTrackIds) retained.add(trackId)
     } else {
-      undoEntryIds.clear()
+      undoTrackIds.clear()
     }
-    for (const entryId of queuedSongs.keys()) {
-      if (!retainedEntryIds.has(entryId) && !pendingQueueEntries.has(entryId)) queuedSongs.delete(entryId)
-    }
+    for (const trackId of pendingQueueTracks.values()) retained.add(trackId)
+    metadata.retain(retained)
   }
 
-  const playPreparedTransition = async (snapshot: PlaybackSnapshot, selection?: PreparedPlayback): Promise<void> => {
-    const projection = { context: selection?.songs, replaceContext: Boolean(selection), source: selection?.source }
-    const signal = selection?.signal
+  const playPreparedTransition = async (
+    snapshot: PlaybackSnapshot,
+    signal: AbortSignal,
+    selection?: PreparedPlayback
+  ): Promise<void> => {
     const previousMedia = loadedMedia
     const previousPosition = transport.currentTime
     let mediaChanged = false
@@ -243,11 +330,18 @@ export function createPlaybackController(
       mirrorSnapshot(restored)
     }
 
-    if (signal?.aborted) {
+    const song =
+      selection?.song.id === snapshot.current?.trackId
+        ? selection?.song
+        : await resolveSelectedSong(snapshot.current, signal)
+    if (selection && selection.remoteGeneration !== remoteGeneration && parseJellyfinId(selection.song.id)) {
       await rollback()
       return
     }
-    const song = songForSelection(snapshot.current, projection.context)
+    if (signal.aborted) {
+      await rollback()
+      return
+    }
     if (!song) {
       await rollback('unavailable')
       throw new Error(PLAYBACK_ERROR_MESSAGE)
@@ -255,27 +349,38 @@ export function createPlaybackController(
 
     let source: string | undefined
     try {
-      if (transport.loadedSongId !== song.id) source = selection?.url ?? (await resolveSource(song))
+      if (transport.loadedSongId !== song.id) {
+        source = selection?.url ?? (await waitForIntent(resolveSource(song), signal))
+      }
     } catch (error) {
+      if (signal.aborted) {
+        await rollback()
+        return
+      }
       recordPlaybackClientEvent('source_authorization_failed')
       await rollback('unavailable')
       recordSourceFailure(store, error)
       throw new Error(PLAYBACK_ERROR_MESSAGE)
     }
 
+    if (signal.aborted) {
+      await rollback()
+      return
+    }
+
     try {
       mediaChanged = true
       if (source !== undefined) loadMedia({ url: source, id: song.id })
       transport.currentTime = snapshot.positionMs / 1000
-      if ((await playMedia(signal)) && !signal?.aborted) {
+      if ((await playMedia(signal)) && !signal.aborted) {
         const committed = await bridge.dispatch(
           snapshot.transitionPending ? { type: 'commitTransition' } : { type: 'play' }
         )
-        mirrorSnapshot(committed, projection)
+        mirrorSnapshot(committed, selection)
         return
       }
     } catch (error) {
-      if (!signal?.aborted) {
+      if (!signal.aborted) {
         recordPlaybackClientEvent('media_play_failed')
         await rollback('decoder').catch(() => recordPlaybackFailure(store))
         throw new Error(PLAYBACK_ERROR_MESSAGE, { cause: error })
@@ -284,10 +389,10 @@ export function createPlaybackController(
     await rollback()
   }
 
-  const executeTransition = async ({ command, selection }: ScheduledTransition): Promise<void> => {
-    if (selection?.signal.aborted) return
+  const executeTransition = async ({ command, selection, signal }: ScheduledTransition): Promise<void> => {
+    if (signal.aborted) return
     if (command.type === 'play') {
-      await resumeCurrent()
+      await resumeCurrent(signal)
       return
     }
     const snapshot = await bridge.dispatch(command)
@@ -295,7 +400,7 @@ export function createPlaybackController(
       snapshot.transitionPending ||
       (snapshot.current && (command.type === 'next' || command.type === 'ended' || command.type === 'replaceContext'))
     ) {
-      await playPreparedTransition(snapshot, selection)
+      await playPreparedTransition(snapshot, signal, selection)
     } else {
       mirrorSnapshot(snapshot)
       if (!snapshot.current) transport.pause()
@@ -303,56 +408,57 @@ export function createPlaybackController(
     }
   }
 
-  const drainTransitions = async (initial: ScheduledTransition): Promise<void> => {
+  const drainTransitions = async (initial: ScheduledTransition, running: RunningTransition): Promise<void> => {
     let request: ScheduledTransition | undefined = initial
     while (request) {
-      const current = request
       try {
-        await executeTransition(current)
-        current.resolve()
+        await executeTransition(request)
+        request.resolve()
       } catch (error) {
-        current.reject(error)
+        request.reject(error)
       }
-      request = scheduledTransition
-      scheduledTransition = undefined
+      request = running.queued
+      running.queued = undefined
     }
-    transitionTask = undefined
+    transition = { state: 'idle' }
   }
 
-  const runTransition = (command: PlaybackCommand, selection?: PreparedPlayback): Promise<void> => {
-    if (transitionTask && !selection) return transitionTask
+  const runTransition = (
+    command: PlaybackCommand,
+    signal: AbortSignal,
+    selection?: PreparedPlayback
+  ): Promise<void> => {
     return new Promise((resolve, reject) => {
-      const request: ScheduledTransition = { command, selection, reject, resolve }
-      if (transitionTask) {
-        scheduledTransition?.resolve()
-        scheduledTransition = request
+      const request: ScheduledTransition = { command, selection, signal, reject, resolve }
+      if (transition.state === 'running') {
+        transition.queued?.resolve()
+        transition.queued = request
       } else {
-        transitionTask = drainTransitions(request)
+        const running: RunningTransition = {
+          state: 'running',
+          completion: Promise.resolve().then(() => drainTransitions(request, running)),
+          queued: undefined,
+        }
+        transition = running
       }
     })
   }
 
   const waitForTransition = async (): Promise<void> => {
-    while (transitionTask) await transitionTask
+    while (transition.state === 'running') await transition.completion
   }
 
   const dispatchQueueEdit = async (command: PlaybackCommand): Promise<void> => {
-    const previousUndoEntryIds = undoEntryIds
-    const previousQueueEntryIds = store.playback.queue.map((entry) => entry.entryId)
-    undoEntryIds = new Set(previousQueueEntryIds)
-    try {
-      const snapshot = await bridge.dispatch(command)
-      if (
-        snapshot.queue.length === previousQueueEntryIds.length &&
-        snapshot.queue.every((entry, index) => entry.entryId === previousQueueEntryIds[index])
-      ) {
-        undoEntryIds = previousUndoEntryIds
-      }
-      mirrorSnapshot(snapshot)
-    } catch (error) {
-      undoEntryIds = previousUndoEntryIds
-      throw error
+    const previousQueue = mirroredSnapshot?.queue ?? []
+    const snapshot = await bridge.dispatch(command)
+    if (
+      snapshot.queue.length !== previousQueue.length ||
+      snapshot.queue.some((entry, index) => entry.entryId !== previousQueue[index]?.entryId)
+    ) {
+      undoTrackIds = new Set(previousQueue.map((entry) => entry.trackId))
     }
+    mirrorSnapshot(snapshot)
+    refreshRemoteMetadata()
   }
 
   const initialize = async () => {
@@ -360,44 +466,38 @@ export function createPlaybackController(
     if (snapshot.transitionPending) {
       snapshot = await bridge.dispatch({ type: 'rejectTransition', code: 'unknown', recoverable: true })
     }
-    const selections = snapshot.current ? [snapshot.current, ...snapshot.history] : snapshot.history
-    const trackIds = [
-      ...new Set([
-        ...snapshot.context.trackIds,
-        ...snapshot.queue.map((entry) => entry.trackId),
-        ...selections.map((entry) => entry.trackId),
-      ]),
-    ]
-    let context = snapshot.context.trackIds.length ? [] : store.playback.context
-    if (trackIds.length) {
-      const resolved = await resolveTracks(trackIds)
-      const byId = new Map(resolved.map((track) => [track.id, track]))
-      const resolvedContext = snapshot.context.trackIds.map((trackId) => byId.get(trackId))
-      if (resolvedContext.every((track): track is Song => Boolean(track))) context = resolvedContext
-      for (const entry of snapshot.queue) {
-        const track = byId.get(entry.trackId)
-        if (track) queuedSongs.set(entry.entryId, track)
-      }
-      for (const { queueEntryId, trackId } of selections) {
-        const track = byId.get(trackId)
-        if (queueEntryId && track) queuedSongs.set(queueEntryId, track)
-      }
-    }
-    mirrorSnapshot(snapshot, { context, replaceContext: true })
+    await metadata.resolve([...snapshotTrackIds(snapshot)].filter((id) => !parseJellyfinId(id)))
+    mirrorSnapshot(snapshot)
+    refreshRemoteMetadata()
   }
 
-  const playSelection = async (prepare: PlaybackPreparation) => {
+  const withIntent = async (operation: (signal: AbortSignal) => Promise<void>) => {
     intent?.abort()
     const request = new AbortController()
     intent = request
-    const { signal } = request
     try {
+      await operation(request.signal)
+    } catch (error) {
+      if (!request.signal.aborted) throw error
+    } finally {
+      if (intent === request) intent = undefined
+    }
+  }
+
+  const startSelection = (
+    prepare: (signal: AbortSignal) => PlaybackInput | undefined | Promise<PlaybackInput | undefined>
+  ) =>
+    withIntent(async (signal) => {
+      const generation = remoteGeneration
       const selection = await prepare(signal)
-      const song = selection?.songs[selection.index]
-      if (!selection || !song || signal.aborted) return
-      let url: string
+      if (!selection || signal.aborted) return
+      const { song } = selection
+      const lostAuthorization = () => generation !== remoteGeneration && Boolean(parseJellyfinId(song.id))
+      if (lostAuthorization()) return
+      let url: string | undefined
       try {
-        url = loadedMedia?.id === song.id ? loadedMedia.url : await resolveSource(song)
+        url = loadedMedia?.id === song.id ? loadedMedia.url : await waitForIntent(resolveSource(song), signal)
+        if (!url && !signal.aborted) throw new Error(PLAYBACK_ERROR_MESSAGE)
       } catch (error) {
         if (signal.aborted) return
         recordPlaybackClientEvent('source_authorization_failed')
@@ -405,39 +505,68 @@ export function createPlaybackController(
           error instanceof PlaybackSourceAccessError ? PLAYBACK_ACCESS_ERROR_MESSAGE : PLAYBACK_ERROR_MESSAGE
         throw new Error(PLAYBACK_ERROR_MESSAGE, { cause: error })
       }
-      if (signal.aborted) return
-      const songs = [...selection.songs]
+      if (signal.aborted || !url || lostAuthorization()) return
       await runTransition(
         {
           type: 'replaceContext',
           autoplay: true,
           startIndex: selection.index,
-          trackIds: songs.map((track) => track.id),
+          trackIds: selection.trackIds,
         },
-        { ...selection, songs, signal, url }
+        signal,
+        { ...selection, remoteGeneration: generation, url }
       )
-    } catch (error) {
-      if (!signal.aborted) throw error
-    } finally {
-      if (intent === request) intent = undefined
-    }
-  }
+    })
+
+  const playSelection = (prepare: PlaybackPreparation) =>
+    startSelection(async (signal) => {
+      const selection = await prepare(signal)
+      const song = selection?.songs[selection.index]
+      if (!selection || !song) return undefined
+      const songs = [...selection.songs]
+      return { ...selection, song, songs, trackIds: songs.map((track) => track.id) }
+    })
 
   const playTracks = (songs: Song[], index: number, source?: PlaybackSource) =>
     playSelection(() => ({ index, songs, source }))
 
-  const playSong = async (song: Song, index: number, source?: PlaybackSource) => {
-    const validContext = store.playback.context[index]?.id === song.id
-    await playTracks(validContext ? store.playback.context : [song], validContext ? index : 0, source)
-  }
+  const playSong = (song: Song, index: number, source?: PlaybackSource) =>
+    startSelection(() => {
+      const context = store.playback.context
+      if (context[index]?.id !== song.id) return { song, songs: [song], index: 0, trackIds: [song.id], source }
+      return { song, songs: [song], index, trackIds: context.map((track) => track.id), source }
+    })
 
-  const resumeCurrent = async () => {
-    const current = store.playback.current
+  const playContextTrack = (index: number) =>
+    startSelection(async (signal) => {
+      const context = store.playback.context
+      const track = context[index]
+      if (!track) return undefined
+      const source = store.playback.source
+      const song = playbackSong(track) ?? (await resolveSelectedSong({ trackId: track.id }, signal))
+      if (!song && !signal.aborted) {
+        refreshMetadataView()
+        throw new Error(PLAYBACK_ERROR_MESSAGE)
+      }
+      return song ? { song, songs: [song], index, trackIds: context.map((item) => item.id), source } : undefined
+    })
+
+  const resumeCurrent = async (signal: AbortSignal) => {
+    const selection = mirroredSnapshot?.current
+    const current = selection ? await resolveSelectedSong(selection, signal) : playbackSong(store.playback.current)
+    if (signal.aborted) return
+    if (selection && !current) {
+      mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'unavailable', recoverable: true }))
+      throw new Error(PLAYBACK_ERROR_MESSAGE)
+    }
     if (current && transport.loadedSongId !== current.id) {
       try {
-        loadMedia({ url: await resolveSource(current), id: current.id })
+        const url = await waitForIntent(resolveSource(current), signal)
+        if (signal.aborted || !url) return
+        loadMedia({ url, id: current.id })
         transport.currentTime = store.playback.currentTime
       } catch (error) {
+        if (signal.aborted) return
         recordPlaybackClientEvent('source_authorization_failed')
         try {
           mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'unavailable', recoverable: true }))
@@ -449,9 +578,9 @@ export function createPlaybackController(
       }
     }
     try {
-      await transport.play()
-      mirrorSnapshot(await bridge.dispatch({ type: 'play' }))
+      if (await playMedia(signal)) mirrorSnapshot(await bridge.dispatch({ type: 'play' }))
     } catch {
+      if (signal.aborted) return
       try {
         mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
       } catch {
@@ -460,6 +589,9 @@ export function createPlaybackController(
       throw new Error(PLAYBACK_ERROR_MESSAGE)
     }
   }
+
+  const playByTransport = (command: PlaybackCommand) =>
+    transition.state === 'running' ? transition.completion : withIntent((signal) => runTransition(command, signal))
 
   return {
     clearUpcoming: async () => {
@@ -473,26 +605,28 @@ export function createPlaybackController(
       await bridge.dispatch({ type: 'replaceContext', autoplay: false, startIndex: 0, trackIds: [] })
       await bridge.dispatch({ type: 'clearUpcoming' })
       const snapshot = await bridge.dispatch({ type: 'discardQueueUndo' })
-      undoEntryIds.clear()
-      mirrorSnapshot(snapshot, { context: [], replaceContext: true })
+      undoTrackIds.clear()
+      store.playback.source = undefined
+      mirrorSnapshot(snapshot)
+    },
+    dispose: () => {
+      disposed = true
+      intent?.abort()
     },
     enqueueSong: async (song) => {
       await waitForTransition()
       const entryId = createQueueId()
-      queuedSongs.set(entryId, song)
-      pendingQueueEntries.add(entryId)
+      metadata.remember([song])
+      pendingQueueTracks.set(entryId, song.id)
       try {
         await dispatchQueueEdit({ type: 'enqueue', entries: [{ entryId, trackId: song.id }] })
-      } catch (error) {
-        queuedSongs.delete(entryId)
-        throw error
       } finally {
-        pendingQueueEntries.delete(entryId)
+        pendingQueueTracks.delete(entryId)
       }
     },
-    handleEnded: () => runTransition({ type: 'ended' }),
+    handleEnded: () => (intent ? Promise.resolve() : playByTransport({ type: 'ended' })),
     handleMediaError: async () => {
-      if (transitionTask) return
+      if (transition.state === 'running') return
       try {
         mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
       } catch {
@@ -506,13 +640,13 @@ export function createPlaybackController(
       await dispatchQueueEdit({ type: 'moveQueueEntry', entryId, beforeEntryId })
     },
     nextSong: () => {
-      const first = store.playback.context[0]
+      const first = playbackSong(store.playback.context[0])
       return !store.playback.current && first
         ? playSong(first, 0, store.playback.source)
-        : runTransition({ type: 'next' })
+        : playByTransport({ type: 'next' })
     },
     observePosition: async () => {
-      if (transitionTask) return
+      if (transition.state === 'running') return
       const trackId = transport.loadedSongId
       if (!trackId || !Number.isFinite(transport.duration) || transport.duration <= 0) return
       try {
@@ -522,21 +656,44 @@ export function createPlaybackController(
       }
     },
     pauseSong: async () => {
+      intent?.abort()
       await waitForTransition()
       transport.pause()
       mirrorSnapshot(await bridge.dispatch({ type: 'pause' }))
     },
     playSelection,
+    playContextTrack,
     playSong,
     playTracks,
     prevSong: () => {
       const lastIndex = store.playback.context.length - 1
-      const last = store.playback.context[lastIndex]
+      const last = playbackSong(store.playback.context[lastIndex])
       return !store.playback.current && last
         ? playSong(last, lastIndex, store.playback.source)
-        : runTransition({ type: 'previous' })
+        : playByTransport({ type: 'previous' })
     },
-    resumeSong: () => runTransition({ type: 'play' }),
+    resumeSong: () => playByTransport({ type: 'play' }),
+    refreshRemoteMetadata,
+    invalidateRemoteMetadata: (expired) => {
+      remoteGeneration += 1
+      metadata.clearRemote(expired ? 'signIn' : undefined)
+      refreshMetadataView()
+      const trackId = transport.loadedSongId
+      if (trackId && parseJellyfinId(trackId)) {
+        clearMedia()
+        void waitForTransition()
+          .then(async () => {
+            if (!disposed && mirroredSnapshot?.current?.trackId === trackId) {
+              mirrorSnapshot(await bridge.dispatch({ type: 'pause' }))
+            }
+          })
+          .catch(() => recordPlaybackFailure(store))
+      }
+    },
+    retryTrackMetadata: async (id) => {
+      await metadata.resolve([id], true)
+      refreshMetadataView()
+    },
     removeQueuedSong: async (entryId) => {
       await waitForTransition()
       await dispatchQueueEdit({ type: 'removeQueueEntry', entryId })
@@ -588,7 +745,7 @@ export function createPlaybackController(
     undoQueueEdit: async () => {
       await waitForTransition()
       const snapshot = await bridge.dispatch({ type: 'undoQueueEdit' })
-      undoEntryIds.clear()
+      undoTrackIds.clear()
       mirrorSnapshot(snapshot)
     },
   }
@@ -661,6 +818,8 @@ export function useAudioPlayer(store: Store) {
   const playTracks = $((songs: Song[], index: number, source?: PlaybackSource) =>
     playSelection($(() => ({ index, songs, source })))
   )
+  const playContextTrack = $(async (index: number) => controller.value?.playContextTrack(index))
+  const retryTrackMetadata = $(async (id: string) => controller.value?.retryTrackMetadata(id))
   const pauseSong = $(async () => controller.value?.pauseSong())
   const resumeSong = $(async () => controller.value?.resumeSong())
   const nextSong = $(async () => controller.value?.nextSong())
@@ -695,6 +854,10 @@ export function useAudioPlayer(store: Store) {
     let disposed = false
     let unbindEvents = () => {}
     let unbindMediaActions = () => {}
+    const unbindJellyfin = subscribeJellyfinSession((event) => {
+      if (event === 'settled') playbackController.refreshRemoteMetadata()
+      else playbackController.invalidateRemoteMetadata(event === 'expired')
+    })
 
     void playbackController
       .initialize()
@@ -721,15 +884,17 @@ export function useAudioPlayer(store: Store) {
 
     cleanup(() => {
       disposed = true
+      playbackController.dispose()
       controller.value = undefined
       unbindEvents()
       unbindMediaActions()
+      unbindJellyfin()
       transport.clear()
     })
   })
 
   useVisibleTask$(({ track }) => {
-    const current = track(() => store.playback.current)
+    const current = track(() => playbackSong(store.playback.current))
     const isPaused = track(() => store.playback.isPaused)
     if (!('mediaSession' in navigator)) return
 
@@ -749,11 +914,13 @@ export function useAudioPlayer(store: Store) {
     nextSong,
     pauseSong,
     playSelection,
+    playContextTrack,
     playSong,
     playTracks,
     prevSong,
     resumeSong,
     removeQueuedSong,
+    retryTrackMetadata,
     seekSong,
     setMuted,
     setRepeatMode,

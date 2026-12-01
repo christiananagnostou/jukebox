@@ -1,4 +1,5 @@
 use crate::library::LibraryState;
+use crate::music_source::JellyfinItemRef;
 use crate::remote_access::{stream_file, ApiError};
 use crate::DiagnosticsState;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -176,7 +177,7 @@ async fn stream_playback_asset(
     if token != state.token {
         return Err(ApiError::not_found());
     }
-    if track_id.starts_with("jf_") {
+    if JellyfinItemRef::parse(&track_id).is_some() {
         return state
             .jellyfin
             .media(&track_id, false, &headers, false)
@@ -260,7 +261,7 @@ pub async fn authorize_playback_asset(
     diagnostics: tauri::State<'_, DiagnosticsState>,
     track_id: String,
 ) -> Result<String, String> {
-    if track_id.starts_with("jf_") && valid_track_id(&track_id) {
+    if JellyfinItemRef::parse(&track_id).is_some() {
         return Ok(server.source_url(&track_id));
     }
     let path = resolve_playback_asset(&library.pool(), &track_id)
