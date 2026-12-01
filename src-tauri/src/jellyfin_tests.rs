@@ -56,7 +56,7 @@ async fn endpoint(
             Json(serde_json::json!({"Items":[]})).into_response()
         }
         "/Users/Me" => Json(serde_json::json!({"Id":user,"ServerId":server})).into_response(),
-        "/UserViews" => Json(serde_json::json!({"Items":[{"Id":"a1","CollectionType":"music"},{"Id":"b1","CollectionType":"books","Name":{"must":"never deserialize"}},{"Id":"c1","CollectionType":"movies"},{"Id":"d1","CollectionType":"photos"}]})).into_response(),
+        "/UserViews" => Json(serde_json::json!({"Items":[{"Id":"a1","CollectionType":"music","Name":"Synthetic Music"},{"Id":"b1","CollectionType":"books","Name":{"must":"never use"}},{"Id":"c1","CollectionType":"movies"},{"Id":"d1","CollectionType":"photos"}]})).into_response(),
         "/Items" | "/Artists" => {
             if q.get("Ids").map(String::as_str) == Some("a1") { return Json(serde_json::json!({"Items":[{"Id":"a1","Type":"CollectionFolder","Name":"Synthetic Music"}],"TotalRecordCount":1})).into_response(); }
             assert_eq!(q.get("ParentId").unwrap(), "a1");
@@ -332,6 +332,7 @@ fn tracks(library: &str) -> MusicQuery {
 fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
     tauri::async_runtime::block_on(async {
         use crate::library::{AggregateQuery, LibraryState, TrackQuery};
+        use tower::ServiceExt;
 
         let (mut state, fixture, task) = fixture(true).await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
@@ -366,7 +367,39 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
             .unwrap();
         }
 
+        let session = state.session(true).await.unwrap();
+        let source_id = session.source_id("a1");
+        let app = crate::remote_access::fixture_router(local.clone(), state.clone());
+        let batch = |kind, query| {
+            let request = reqwest::Url::parse_with_params(
+                "http://localhost/api/catalog/search",
+                [
+                    ("kind", kind),
+                    ("q", query),
+                    ("sources", source_id.as_str()),
+                ],
+            )
+            .unwrap();
+            let request = axum::http::Request::builder()
+                .uri(format!("{}?{}", request.path(), request.query().unwrap()))
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request)
+        };
+        let cold = batch("tracks", "cafe de ros").await.unwrap();
+        assert_eq!(cold.status(), StatusCode::OK);
+        let cold: serde_json::Value =
+            serde_json::from_slice(&to_bytes(cold.into_body(), 30_000).await.unwrap()).unwrap();
+        assert_eq!(cold["local"]["items"].as_array().unwrap().len(), 3);
+        assert_eq!(cold["jellyfin"][&source_id]["indexing"], true);
+
         fixture.calls.lock().unwrap().clear();
+        for mobile in [false, true] {
+            let libraries = state.libraries(mobile).await.unwrap();
+            assert_eq!(libraries.len(), 1);
+            assert_eq!(libraries[0].name, "Synthetic Music");
+            assert_eq!(libraries[0].source_id, source_id);
+        }
         let loaded = state.refresh_catalog().await.unwrap();
         assert_eq!((loaded.indexed_libraries, loaded.total_libraries), (1, 1));
         assert!(loaded.revision > 0);
@@ -441,6 +474,32 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
                     .desktop_query(query.clone(), |_, _| String::new())
                     .await
                     .unwrap();
+                let response = batch(kind, q).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()["cache-control"], "no-store");
+                let combined: serde_json::Value =
+                    serde_json::from_slice(&to_bytes(response.into_body(), 100_000).await.unwrap())
+                        .unwrap();
+                assert_eq!(
+                    combined["jellyfin"][&source_id]["revision"],
+                    loaded.revision
+                );
+                for (group, field) in [
+                    (
+                        &combined["local"],
+                        if kind == "tracks" { "title" } else { "name" },
+                    ),
+                    (&combined["jellyfin"][&source_id], "name"),
+                ] {
+                    let mut matches = group["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|item| item[field].as_str().unwrap().to_owned())
+                        .collect::<Vec<_>>();
+                    matches.sort();
+                    assert_eq!(matches, local_matches, "mobile {kind}, {q:?}");
+                }
                 let mut mobile_ids = Vec::new();
                 for offset in 0..=(local_matches.len() as u32) {
                     let mobile = state
@@ -472,7 +531,6 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
                 assert_eq!(remote_matches, local_matches, "{kind}, {q:?}");
             }
         }
-        let session = state.session(true).await.unwrap();
         for (kind, id, title) in [
             ("album", "ab", "Café de Rosas"),
             ("artist", "ac", "Alina Verdán"),
@@ -483,6 +541,10 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
                 .unwrap();
             assert_eq!(item.name, title);
         }
+        assert!(!session.artwork.lock().await.permits_album(&CoverKey {
+            item: session.identity("a1", "ab"),
+            version: None,
+        }));
         for (q, expected) in [
             ("cafe de ros", vec!["Café de Rosas"]),
             ("first lig", vec!["First Light"]),

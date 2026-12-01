@@ -17,7 +17,7 @@ export const CatalogAlbums = component$<{ source?: MusicSource; artist?: string;
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
   const direction = useComputed$(() => (store.sorting.endsWith('-desc') ? 'desc' : 'asc'))
-  const { state, layout, sources, query, pending, errors, loadRange, refresh } = useCombinedCatalog(
+  const { state, layout, sources, query, pending, indexing, errors, loadRange, refresh } = useCombinedCatalog(
     $(querySourceAlbums),
     direction,
     {
@@ -86,6 +86,7 @@ export const CatalogAlbums = component$<{ source?: MusicSource; artist?: string;
         state={state}
         onRetry$={refresh}
         pending={pending.value}
+        indexing={indexing.value}
         count={layout.value.total}
         noun="albums"
         search={query.value.q}

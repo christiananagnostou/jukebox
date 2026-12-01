@@ -2,6 +2,7 @@ import { test, expect } from './fixtures'
 
 test.afterEach(async ({ request }) => {
   await request.post('/test/jellyfin-session?expired=0')
+  await request.post('/test/jellyfin-index?pending=0')
 })
 test('cross-source search shares the current page while each source loads independently', async ({ page }) => {
   let release!: () => void
@@ -32,13 +33,69 @@ test('cross-source search shares the current page while each source loads indepe
     await expect(page.locator('[data-track-id]').last()).toContainText('Server song 2')
     await page.locator('[data-view="albums"]').click()
     await expect(page.locator('#search')).toHaveValue('song 2')
-    await expect(page.getByText('No matching albums.')).toHaveCount(2)
+    await expect(page.locator('.album-item')).toHaveText([/Together/, /Server album/])
     await page.locator('#search').fill('')
     await expect(page.locator('.album-item')).toHaveCount(2)
     await expect(page.locator('#view-title')).toHaveText('Albums')
   } finally {
     release()
   }
+})
+
+test('fetches one mixed page per warm search view and keeps the previous rows while it reads', async ({ page }) => {
+  await page.goto('/')
+  const local = page.getByRole('region', { name: 'On your computer' })
+  const remote = page.getByRole('region', { name: 'Synthetic Jellyfin music' })
+  await expect(local.locator('.album-item')).toContainText('Together')
+  await expect(remote.locator('.album-item')).toContainText('Server album')
+  const reads: string[] = []
+  page.on('request', (request) => {
+    const { pathname, searchParams } = new URL(request.url())
+    if (searchParams.get('q') === 'song 2' || searchParams.get('search') === 'song 2')
+      reads.push(pathname === '/api/catalog/search' ? searchParams.get('kind')! : pathname)
+  })
+  let release!: () => void
+  const hold = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/catalog/search?kind=albums&**', async (route) => {
+    await hold
+    await route.continue()
+  })
+  try {
+    await page.locator('#search').fill('song 2')
+    await page.locator('#search').press('Enter')
+    await expect.poll(() => reads).toEqual(['albums'])
+    await expect(local.locator('.album-item')).toContainText('Together')
+    await expect(remote.locator('.album-item')).toContainText('Server album')
+    await expect(page.getByText('Loading…')).toHaveCount(0)
+  } finally {
+    release()
+  }
+  await expect(remote).toHaveAttribute('aria-busy', 'false')
+  await page.locator('[data-view="tracks"]').click()
+  await expect(page.locator('[data-track-id]')).toHaveText([/Song 2/, /Server song 2/])
+  await page.locator('[data-view="artists"]').click()
+  await expect(page.locator('.artist-item')).toHaveText([/First artist/, /Server artist/])
+  await page.locator('[data-view="albums"]').click()
+  await expect(remote.locator('.album-item')).toContainText('Server album')
+  expect(reads).toEqual(['albums', 'tracks', 'artists'])
+})
+
+test('keeps local matches usable while Jellyfin builds its first index', async ({ page, request }) => {
+  await request.post('/test/jellyfin-index?pending=1')
+  await page.goto('/')
+  const local = page.getByRole('region', { name: 'On your computer' })
+  const remote = page.getByRole('region', { name: 'Synthetic Jellyfin music' })
+  await expect(remote.locator('.album-item')).toContainText('Server album')
+  await page.locator('#search').fill('song 2')
+  await page.locator('#search').press('Enter')
+  await expect(remote.getByText('Jellyfin is building its search index.')).toBeVisible()
+  await expect(remote.getByText('No matching albums.')).toHaveCount(0)
+  await expect(local.locator('.album-item')).toContainText('Together')
+  await request.post('/test/jellyfin-index?pending=0')
+  await remote.getByRole('button', { name: 'Check results' }).click()
+  await expect(remote.locator('.album-item')).toContainText('Server album')
 })
 
 test('keeps playback through scope changes and opens exact Jellyfin links from Now Playing', async ({

@@ -37,6 +37,8 @@ const localPage = () =>
     total: 1,
     revision: 1,
   })
+const mixedPage = async () =>
+  Response.json({ local: await localPage().json(), jellyfin: { [sourceId]: await remotePage('albums').json() } })
 
 const requestUrl = (path: RequestInfo | URL) => new URL(String(path), 'https://fixture.example.test')
 function remoteKeys(state: LibraryModel) {
@@ -84,6 +86,7 @@ describe('mobile Jellyfin browsing', () => {
       const url = requestUrl(path)
       if (url.pathname === '/api/jellyfin/libraries') return Response.json([library])
       if (url.pathname === '/api/albums') return localPage()
+      if (url.pathname === '/api/catalog/search') return mixedPage()
       return remotePage(url.searchParams.get('kind') as View)
     })
     const state = initialLibrary()
@@ -123,7 +126,8 @@ describe('mobile Jellyfin browsing', () => {
       const url = requestUrl(path)
       if (url.pathname === '/api/jellyfin/libraries') return Response.json([library])
       if (url.pathname === '/api/albums') return localPage()
-      return url.searchParams.get('search') === 'new' ? remotePage('albums') : delayed
+      if (url.pathname === '/api/catalog/search' && url.searchParams.get('q') === 'new') return mixedPage()
+      return delayed
     })
     const state = initialLibrary()
     const lost = vi.fn()

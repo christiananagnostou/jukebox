@@ -121,6 +121,7 @@ export interface LibraryCatalogState {
 
 export interface AggregateCatalogState<Item> {
   error: string
+  indexing?: boolean
   pages: Record<string, Item[]>
   revision: number
   status: 'loading' | 'refreshing' | 'ready' | 'error'

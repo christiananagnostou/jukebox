@@ -250,12 +250,12 @@ struct User {
     id: String,
     server_id: Option<String>,
 }
-// Intentionally do not deserialize names, paths, images or other metadata for nonmusic roots.
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct View {
     id: String,
     collection_type: Option<String>,
+    name: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -340,12 +340,14 @@ struct MusicArtistCredit {
     id: String,
     name: String,
 }
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub struct MusicPage {
     pub items: Vec<MusicItem>,
     pub total: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -922,29 +924,38 @@ impl JellyfinState {
         Ok(())
     }
     async fn user_views(s: &Session) -> Result<Vec<View>, JellyfinError> {
-        let views: Views = json(
-            s.request("UserViews")?
-                .query(&[("UserId", s.user.as_str()), ("IncludeHidden", "false")]),
-        )
+        let views: Views = json(s.request("UserViews")?.query(&[
+            ("UserId", s.user.as_str()),
+            ("IncludeHidden", "false"),
+            ("IncludeExternalContent", "false"),
+        ]))
         .await?;
         Ok(views.items)
     }
 
-    async fn music_roots(s: &Session) -> Result<Vec<String>, JellyfinError> {
+    async fn music_views(s: &Session) -> Result<Vec<View>, JellyfinError> {
         Ok(Self::user_views(s)
             .await?
             .into_iter()
             .filter(|v| v.collection_type.as_deref() == Some("music") && valid_id(&v.id))
+            .collect())
+    }
+
+    async fn music_roots(s: &Session) -> Result<Vec<String>, JellyfinError> {
+        Ok(Self::music_views(s)
+            .await?
+            .into_iter()
             .map(|v| v.id)
             .collect())
     }
+
     pub async fn libraries(&self, mobile: bool) -> Result<Vec<MusicLibrary>, JellyfinError> {
         let s = self.session(mobile).await?;
-        let roots = if self.catalog.is_some() {
-            self.catalog_roots(&s, false).await?
-        } else {
-            self.finish(&s, Self::music_roots(&s).await).await?
-        };
+        if self.catalog.is_some() {
+            let libraries = self.catalog_libraries(&s, false).await?;
+            return self.finish(&s, Ok(libraries.to_vec())).await;
+        }
+        let roots = self.finish(&s, Self::music_roots(&s).await).await?;
         if roots.is_empty() {
             return Ok(vec![]);
         }
@@ -1187,6 +1198,7 @@ impl JellyfinState {
                 .collect(),
             total: result.total_record_count,
             revision: None,
+            indexing: false,
         })
     }
 
@@ -1320,13 +1332,14 @@ impl JellyfinState {
     ) -> Result<MusicPage, JellyfinError> {
         let s = self.session(false).await?;
         let mut page = self.query_catalog(&s, &query, true).await?;
-        Self::set_artwork(&s, &mut page.items, artwork_url).await;
+        Self::set_artwork(&s, &mut page.items, page.revision.is_none(), artwork_url).await;
         Ok(page)
     }
 
     async fn set_artwork(
         s: &Session,
         items: &mut [MusicItem],
+        live: bool,
         artwork_url: impl Fn(&str, Option<&str>) -> String,
     ) {
         let mut artwork = s.artwork.lock().await;
@@ -1343,10 +1356,12 @@ impl JellyfinState {
                     continue;
                 }
                 let tag = tag.filter(|tag| valid_id(tag));
-                artwork.grant_album(CoverKey {
-                    item: item.id.clone(),
-                    version: tag.map(str::to_owned),
-                });
+                if live {
+                    artwork.grant_album(CoverKey {
+                        item: item.id.clone(),
+                        version: tag.map(str::to_owned),
+                    });
+                }
                 item.artwork = Some(artwork_url(&item.id, tag));
             }
         }
@@ -1516,7 +1531,7 @@ impl JellyfinState {
             let result = catalog.item(&source, &canonical, catalog_kind).await;
             if let Some(mut item) = self.finish(&s, result).await? {
                 Self::require_catalog_lease(&s, library).await?;
-                Self::set_artwork(&s, std::slice::from_mut(&mut item), artwork_url).await;
+                Self::set_artwork(&s, std::slice::from_mut(&mut item), false, artwork_url).await;
                 return Ok(item);
             }
         }
@@ -1529,7 +1544,7 @@ impl JellyfinState {
         }
         .map(|item| music_item(&s, library, catalog_kind, item));
         let mut item = self.finish(&s, result).await?;
-        Self::set_artwork(&s, std::slice::from_mut(&mut item), artwork_url).await;
+        Self::set_artwork(&s, std::slice::from_mut(&mut item), true, artwork_url).await;
         Ok(item)
     }
 

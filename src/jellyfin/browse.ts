@@ -54,7 +54,7 @@ export function jellyfinOffsetPage<Item>(
 ): AggregatePage<Item> | LiveOffsetPage<Item> {
   const items = page.items.map(mapItem)
   return page.revision === undefined
-    ? { kind: 'live', total: page.total, items, itemIds: page.items.map(({ id }) => id) }
+    ? { kind: 'live', total: page.total, items, itemIds: page.items.map(({ id }) => id), indexing: page.indexing }
     : { revision: page.revision, total: page.total, items }
 }
 
@@ -88,14 +88,14 @@ class RecentReads<Value> {
     return [...this.values].flatMap(([key, entry]) => (entry.expires > now ? [[key, entry.value]] : []))
   }
 
-  load(key: string, read: () => Promise<Value>): Promise<Value> {
+  load(key: string, read: () => Promise<Value>, cacheable: (value: Value) => boolean = () => true): Promise<Value> {
     const cached = this.get(key)
     if (cached !== undefined) return Promise.resolve(cached)
     const pending = this.pending.get(key)
     if (pending) return pending
     const request = read()
       .then((value) => {
-        if (this.pending.get(key) === request) {
+        if (this.pending.get(key) === request && cacheable(value)) {
           this.values.set(key, { value, expires: this.now() + CACHE_LIFETIME_MS })
           if (this.values.size > this.maxEntries) this.values.delete(this.values.keys().next().value!)
         }
@@ -142,12 +142,11 @@ export class JellyfinBrowseCache {
   async load(query: JellyfinQuery): Promise<JellyfinPage> {
     const scope = jellyfinScopeKey(query)
     const { offset, limit } = query
-    const entry = await this.pages.load(JSON.stringify([query.library, scope, offset, limit]), async () => ({
-      scope,
-      offset,
-      limit,
-      page: await this.fetchPage(query),
-    }))
+    const entry = await this.pages.load(
+      JSON.stringify([query.library, scope, offset, limit]),
+      async () => ({ scope, offset, limit, page: await this.fetchPage(query) }),
+      ({ page }) => !page.indexing
+    )
     return entry.page
   }
 

@@ -27,6 +27,9 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::{oneshot, Mutex};
 use tokio_util::io::ReaderStream;
 
+#[path = "remote_access/catalog_search.rs"]
+mod catalog_search;
+
 const INDEX_HTML: &str = include_str!("../../.mobile-dist/index.html");
 const APP_CSS: &str = include_str!("remote_access/app.css");
 const DATA_CACHE_JS: &str = include_str!("remote_access/data-cache.js");
@@ -67,6 +70,8 @@ enum MusicRootSource {
     App(tauri::AppHandle),
     #[cfg(test)]
     Fixed(String),
+    #[cfg(test)]
+    Fixture(crate::jellyfin::JellyfinState),
 }
 
 #[derive(Debug, Serialize)]
@@ -80,7 +85,7 @@ pub struct RemoteAccessStatus {
     error: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct RemoteTrackQuery {
     album: Option<String>,
     artist: Option<String>,
@@ -109,6 +114,14 @@ struct RemoteTrackSummary {
     duration: String,
     codec: String,
     compilation: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteTrackPage {
+    items: Vec<RemoteTrackSummary>,
+    next_cursor: Option<String>,
+    revision: i64,
 }
 
 impl From<LibraryTrackSummary> for RemoteTrackSummary {
@@ -370,6 +383,8 @@ impl HttpState {
                 .clone(),
             #[cfg(test)]
             MusicRootSource::Fixed(_) => crate::jellyfin::JellyfinState::default(),
+            #[cfg(test)]
+            MusicRootSource::Fixture(jellyfin) => jellyfin.clone(),
         }
     }
     fn new(app: tauri::AppHandle) -> Result<Self, String> {
@@ -392,6 +407,8 @@ impl HttpState {
                 .map_err(|_| ApiError::internal()),
             #[cfg(test)]
             MusicRootSource::Fixed(root) => Ok(root.clone()),
+            #[cfg(test)]
+            MusicRootSource::Fixture(_) => Err(ApiError::not_found()),
         }
     }
 }
@@ -422,6 +439,7 @@ fn router(state: HttpState) -> Router {
         .route("/api/tracks", get(list_tracks))
         .route("/api/artists", get(list_artists))
         .route("/api/albums", get(list_albums))
+        .route("/api/catalog/search", get(catalog_search::search))
         .route("/api/artwork", get(album_artwork))
         .route("/api/tracks/{id}/artwork", get(track_artwork))
         .route("/api/tracks/{id}/stream", get(stream_track))
@@ -431,6 +449,18 @@ fn router(state: HttpState) -> Router {
         .route("/api/jellyfin/{id}/stream", get(jellyfin_stream))
         .route("/api/jellyfin/{id}/artwork", get(jellyfin_artwork))
         .with_state(state)
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_router(
+    library: LibraryState,
+    jellyfin: crate::jellyfin::JellyfinState,
+) -> Router {
+    router(HttpState {
+        pool: library.pool(),
+        library,
+        music_root: MusicRootSource::Fixture(jellyfin),
+    })
 }
 
 async fn jellyfin_libraries(
@@ -564,13 +594,31 @@ async fn list_tracks(
     State(state): State<HttpState>,
     Query(query): Query<RemoteTrackQuery>,
 ) -> Result<Response, ApiError> {
+    let page = remote_tracks(&state.library, query).await?;
+    let mut response = api_json(page.items)?;
+    response.headers_mut().insert(
+        HeaderName::from_static(CATALOG_REVISION_HEADER),
+        HeaderValue::from_str(&page.revision.to_string()).map_err(|_| ApiError::internal())?,
+    );
+    if let Some(cursor) = page.next_cursor {
+        response.headers_mut().insert(
+            HeaderName::from_static(NEXT_CURSOR_HEADER),
+            HeaderValue::from_str(&cursor).map_err(|_| ApiError::internal())?,
+        );
+    }
+    Ok(response)
+}
+
+async fn remote_tracks(
+    library: &LibraryState,
+    query: RemoteTrackQuery,
+) -> Result<RemoteTrackPage, ApiError> {
     let sort = if query.album.is_some() {
         TrackSort::Track
     } else {
         TrackSort::default()
     };
-    let page = state
-        .library
+    let page = library
         .query_tracks(LibraryTrackQuery {
             album: query.album,
             artist: query.artist,
@@ -586,26 +634,15 @@ async fn list_tracks(
         })
         .await
         .map_err(ApiError::library)?;
-    let tracks = page
-        .items
-        .into_iter()
-        .map(RemoteTrackSummary::from)
-        .collect::<Vec<_>>();
-    let mut response = Json(tracks).into_response();
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        HeaderName::from_static(CATALOG_REVISION_HEADER),
-        HeaderValue::from_str(&page.revision.to_string()).map_err(|_| ApiError::internal())?,
-    );
-    if let Some(cursor) = page.next_cursor {
-        response.headers_mut().insert(
-            HeaderName::from_static(NEXT_CURSOR_HEADER),
-            HeaderValue::from_str(&cursor).map_err(|_| ApiError::internal())?,
-        );
-    }
-    Ok(response)
+    Ok(RemoteTrackPage {
+        items: page
+            .items
+            .into_iter()
+            .map(RemoteTrackSummary::from)
+            .collect(),
+        next_cursor: page.next_cursor,
+        revision: page.revision,
+    })
 }
 
 async fn list_artists(
@@ -713,6 +750,8 @@ async fn serve_artwork(state: &HttpState, path: &str) -> Result<Response, ApiErr
             .join("art"),
         #[cfg(test)]
         MusicRootSource::Fixed(root) => PathBuf::from(root).join("art"),
+        #[cfg(test)]
+        MusicRootSource::Fixture(_) => return Err(ApiError::not_found()),
     };
     let approved = approved_track_path(&root.to_string_lossy(), path).await?;
     let file = File::open(approved)

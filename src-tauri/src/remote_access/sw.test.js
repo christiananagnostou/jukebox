@@ -85,6 +85,21 @@ describe('private player service worker', () => {
     expect((await request('/api/albums')).status).toBe(503)
   })
 
+  it('keeps only the local portion of mixed search available offline', async () => {
+    const local = { items: ['Local song'], revision: 7, nextCursor: 'next' }
+    const jellyfin = { jf_1234567890abcdef_a1: { items: ['Private song'], revision: 19 } }
+    const mixed = '/api/catalog/search?kind=tracks&q=rosas&sources=jf_1234567890abcdef_a1'
+    network.mockResolvedValueOnce(Response.json({ local, jellyfin }))
+    expect(await (await request(mixed)).json()).toEqual({ local, jellyfin })
+    const offlinePath = '/api/tracks?limit=50&q=rosas'
+    expect((await store('jukebox-library-v1').keys()).map(key)).toEqual([new URL(offlinePath, origin).href])
+    network.mockRejectedValueOnce(new TypeError('Disconnected'))
+    const cached = await request(offlinePath)
+    expect(cached.headers.get('x-jukebox-offline')).toBe('true')
+    expect(cached.headers.get('x-jukebox-next-cursor')).toBe('next')
+    expect(await cached.json()).toEqual(local.items)
+  })
+
   it('serves byte ranges from explicitly saved audio without network access', async () => {
     await store('jukebox-audio-v1').put('/api/tracks/42/stream', new Response('abcdefghij'))
     const response = await request('/api/tracks/42/stream', { headers: { Range: 'bytes=2-5' } })

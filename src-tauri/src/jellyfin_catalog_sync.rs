@@ -1,11 +1,12 @@
 use super::{
     catalog::{Catalog, IndexedItem, Scope},
     json, music_item, primary_images, valid_id, Item, Items, JellyfinError, JellyfinState,
-    MusicPage, MusicQuery, Session,
+    MusicLibrary, MusicPage, MusicQuery, Session,
 };
 use serde::Serialize;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::Emitter;
@@ -36,7 +37,7 @@ pub(super) struct SessionAccess {
 }
 
 struct RootLease {
-    libraries: Vec<String>,
+    libraries: Arc<[MusicLibrary]>,
     checked: Instant,
 }
 
@@ -51,13 +52,13 @@ pub struct CatalogStatus {
 }
 
 impl SessionAccess {
-    async fn libraries(&self) -> Option<Vec<String>> {
+    async fn libraries(&self) -> Option<Arc<[MusicLibrary]>> {
         self.roots
             .read()
             .await
             .as_ref()
             .filter(|lease| lease.checked.elapsed() < ACCESS_LEASE)
-            .map(|lease| lease.libraries.clone())
+            .map(|lease| Arc::clone(&lease.libraries))
     }
 }
 
@@ -74,10 +75,10 @@ impl JellyfinState {
         library: &str,
     ) -> Result<(), JellyfinError> {
         if self
-            .catalog_roots(session, false)
+            .catalog_libraries(session, false)
             .await?
             .iter()
-            .any(|root| root == library)
+            .any(|root| root.id == library)
         {
             Ok(())
         } else {
@@ -93,7 +94,7 @@ impl JellyfinState {
             .catalog_access
             .libraries()
             .await
-            .is_some_and(|roots| roots.iter().any(|root| root == library))
+            .is_some_and(|roots| roots.iter().any(|root| root.id == library))
         {
             Ok(())
         } else {
@@ -101,11 +102,11 @@ impl JellyfinState {
         }
     }
 
-    pub(super) async fn catalog_roots(
+    pub(super) async fn catalog_libraries(
         &self,
         session: &Session,
         revalidate: bool,
-    ) -> Result<Vec<String>, JellyfinError> {
+    ) -> Result<Arc<[MusicLibrary]>, JellyfinError> {
         let access = &session.catalog_access;
         if !revalidate {
             if let Some(roots) = access.libraries().await {
@@ -120,17 +121,34 @@ impl JellyfinState {
         }
         let result = tokio::select! {
             _ = session.cancel.cancelled() => Err(JellyfinError::disconnected()),
-            result = Self::music_roots(session) => result,
+            result = Self::music_views(session) => result,
         };
         match self.finish(session, result).await {
-            Ok(roots) => {
+            Ok(views) => {
+                let roots: Arc<[MusicLibrary]> = views
+                    .into_iter()
+                    .map(|view| MusicLibrary {
+                        source_id: session.source_id(&view.id),
+                        id: view.id,
+                        name: match view.name {
+                            Some(serde_json::Value::String(name)) if !name.trim().is_empty() => {
+                                name
+                            }
+                            _ => "Music".into(),
+                        },
+                    })
+                    .collect();
                 let mut lease = access.roots.write().await;
                 let changed = lease.as_ref().is_some_and(|prior| {
                     prior.libraries.len() != roots.len()
-                        || prior.libraries.iter().any(|id| !roots.contains(id))
+                        || prior.libraries.iter().any(|library| {
+                            !roots
+                                .iter()
+                                .any(|root| root.id == library.id && root.name == library.name)
+                        })
                 });
                 *lease = Some(RootLease {
-                    libraries: roots.clone(),
+                    libraries: Arc::clone(&roots),
                     checked: Instant::now(),
                 });
                 drop(lease);
@@ -183,6 +201,16 @@ impl JellyfinState {
             if let Some(page) = self.finish(session, result).await? {
                 Self::require_catalog_lease(session, &query.library).await?;
                 return Ok(page);
+            }
+            if !query.search.trim().is_empty() {
+                Self::require_catalog_lease(session, &query.library).await?;
+                if let Some(message) = *session.catalog_access.last_error.read().await {
+                    return Err(JellyfinError::new("catalog_unavailable", message));
+                }
+                return Ok(MusicPage {
+                    indexing: true,
+                    ..MusicPage::default()
+                });
             }
         } else {
             self.finish(
@@ -239,8 +267,8 @@ impl JellyfinState {
             error: *access.last_error.read().await,
             ..CatalogStatus::default()
         };
-        for root in roots {
-            if let Some(snapshot) = catalog.snapshot(&session.source_id(&root)).await? {
+        for root in roots.iter() {
+            if let Some(snapshot) = catalog.snapshot(&root.source_id).await? {
                 status.indexed_libraries += 1;
                 status.revision = status.revision.max(snapshot.id);
             }
@@ -282,14 +310,14 @@ impl JellyfinState {
         catalog: &Catalog,
         force: bool,
     ) -> Result<(), JellyfinError> {
-        let roots = self.catalog_roots(session, true).await?;
+        let roots = self.catalog_libraries(session, true).await?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        for root in roots {
-            let source = session.source_id(&root);
-            let current = catalog.snapshot(&source).await?;
+        for root in roots.iter() {
+            let source = &root.source_id;
+            let current = catalog.snapshot(source).await?;
             if !force
                 && current.is_some_and(|snapshot| {
                     now.saturating_sub(snapshot.refreshed_at) < INDEX_REFRESH_SECONDS
@@ -304,13 +332,13 @@ impl JellyfinState {
             {
                 self.notify_catalog(CatalogEvent::Status);
             }
-            catalog.discard_inactive(&source).await?;
-            let draft = catalog.begin(&source).await?;
+            catalog.discard_inactive(source).await?;
+            let draft = catalog.begin(source).await?;
             let result = self
-                .build_catalog_source(session, catalog, &root, draft)
+                .build_catalog_source(session, catalog, &root.id, draft)
                 .await;
             // A failed or interrupted sync leaves the active snapshot in place.
-            let cleanup = catalog.discard_inactive(&source).await;
+            let cleanup = catalog.discard_inactive(source).await;
             result?;
             cleanup?;
         }
@@ -378,10 +406,10 @@ impl JellyfinState {
             debug_assert_eq!(u64::from(start), total);
         }
         if !self
-            .catalog_roots(session, true)
+            .catalog_libraries(session, true)
             .await?
             .iter()
-            .any(|id| id == root)
+            .any(|library| library.id == root)
         {
             return Err(JellyfinError::access_denied());
         }

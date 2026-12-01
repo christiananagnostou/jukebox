@@ -72,6 +72,7 @@ export function useCombinedCatalog<Item>(
     direction: direction.value,
   }))
   const errors = useComputed$(() => sources.value.filter(({ id }) => state[id]?.status === 'error'))
+  const indexing = useComputed$(() => sources.value.some(({ id }) => state[id]?.indexing))
   const pending = useComputed$(
     () =>
       (!options.source && store.musicSources.preference.state === 'restoring') ||
@@ -84,10 +85,11 @@ export function useCombinedCatalog<Item>(
     const count = track(() => layout.value.total)
     const loading = track(() => pending.value)
     const hasErrors = track(() => errors.value.length > 0)
+    const building = track(() => indexing.value)
     if (enabled && path === `/${options.noun}`) {
       store.searchSummary = {
         key: path,
-        text: (!loading && !hasErrors) || count ? `${count.toLocaleString()} ${options.noun}` : '',
+        text: (!loading && !hasErrors && !building) || count ? `${count.toLocaleString()} ${options.noun}` : '',
       }
     }
   })
@@ -162,5 +164,5 @@ export function useCombinedCatalog<Item>(
     await readers.value?.get(source.id)?.pager.refresh(range?.start ?? 0, range?.end ?? 0)
   })
 
-  return { sources, state, layout, query, errors, pending, loadRange, refresh }
+  return { sources, state, layout, query, errors, pending, indexing, loadRange, refresh }
 }
