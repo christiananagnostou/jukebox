@@ -28,6 +28,7 @@ type DesktopFixtureOptions = {
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
+  truncatedJellyfinLoads?: number
   searchMetadata?: boolean
 }
 
@@ -45,18 +46,23 @@ audio.writeUInt16LE(16, 34)
 audio.write('data', 36)
 audio.writeUInt32LE(audio.length - 44, 40)
 
-function audioFrom(startMs: number) {
-  if (!startMs) return audio
-  const body = Buffer.concat([audio.subarray(0, 44), audio.subarray(44 + startMs * 16)])
+function audioFrom(startMs: number, endMs: number) {
+  if (!startMs && endMs === 30_000) return audio
+  const body = Buffer.concat([audio.subarray(0, 44), audio.subarray(44 + startMs * 16, 44 + endMs * 16)])
   body.writeUInt32LE(body.length - 8, 4)
   body.writeUInt32LE(body.length - 44, 40)
   return body
 }
 
 export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {}) {
+  const streamIds = new Set<string>()
   await page.route('**/synthetic-playback.wav*', (route) => {
-    const startMs = Number(new URL(route.request().url()).searchParams.get('startMs') || 0)
-    const media = audioFrom(startMs)
+    const params = new URL(route.request().url()).searchParams
+    const startMs = Number(params.get('startMs') || 0)
+    const stream = params.get('streamId')
+    if (stream) streamIds.add(stream)
+    const truncated = stream && [...streamIds].indexOf(stream) < (options.truncatedJellyfinLoads ?? 0)
+    const media = audioFrom(startMs, truncated ? startMs + 2_000 : 30_000)
     const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
     const start = range ? Number(range[1]) : 0
     const end = Math.min(range?.[2] ? Number(range[2]) : media.length - 1, media.length - 1)
@@ -201,6 +207,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       },
       current: pausedJellyfin ? { contextIndex: 0, trackId: firstTrackId } : null,
       durationMs: pausedJellyfin ? 120_000 : 0,
+      error: null as null | { code: string; recoverable: boolean },
       history: [],
       muted: false,
       positionMs: 0,
@@ -304,7 +311,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
             if (command.type === 'commitTransition') playback.transitionPending = false
             if (command.type === 'pause') playback.status = 'paused'
-            if (command.type === 'play') playback.status = 'playing'
+            if (command.type === 'play') {
+              playback.status = 'playing'
+              playback.error = null
+            }
+            if (command.type === 'reportError') {
+              playback.status = 'paused'
+              playback.error = { code: 'decoder', recoverable: true }
+            }
             playback.revision += 1
             return { ...playback }
           }

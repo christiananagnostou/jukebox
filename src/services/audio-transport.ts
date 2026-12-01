@@ -34,11 +34,7 @@ export class BrowserAudioTransport implements AudioTransport {
   }
 
   get duration(): number {
-    const mediaDuration = this.element.duration
-    if (this.timeline.origin === undefined && Number.isFinite(mediaDuration) && mediaDuration > 0) {
-      return mediaDuration
-    }
-    return this.timeline.duration || mediaDuration
+    return this.timeline.duration || this.element.duration
   }
 
   get loadedSongId(): string | undefined {
@@ -115,8 +111,13 @@ export class BrowserAudioTransport implements AudioTransport {
   }
 
   subscribe(event: AudioTransportEvent, listener: () => void): () => void {
-    this.element.addEventListener(event, listener)
-    return () => this.element.removeEventListener(event, listener)
+    const current = () => {
+      // A load can supersede a queued event from the previous source.
+      if ((event === 'ended' && !this.element.ended) || (event === 'error' && !this.element.error)) return
+      listener()
+    }
+    this.element.addEventListener(event, current)
+    return () => this.element.removeEventListener(event, current)
   }
 
   clear(): void {

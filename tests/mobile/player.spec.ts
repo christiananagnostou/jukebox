@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 test.afterEach(async ({ request }) => {
   await request.post('/test/network?offline=0')

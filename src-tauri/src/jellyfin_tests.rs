@@ -17,6 +17,7 @@ struct Fixture {
     scope: Arc<AtomicU8>,
     mixed: Arc<AtomicBool>,
     search_fixture: Arc<AtomicBool>,
+    stream_sessions: Arc<std::sync::Mutex<Vec<String>>>,
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
 async fn endpoint(
@@ -106,8 +107,11 @@ async fn endpoint(
         "/Items/cf/Ancestors" => StatusCode::NOT_FOUND.into_response(),
         "/Items/cd/Ancestors" => Json(serde_json::json!([{"Id":"a1"}])).into_response(),
         "/Audio/aa/stream.mp3" => {
+            if let Some(session) = q.get("PlaySessionId") {
+                f.stream_sessions.lock().unwrap().push(session.clone());
+            }
             if let Some(ticks) = q.get("StartTimeTicks") {
-                assert_eq!(q.get("PlaySessionId"), Some(&format!("jukebox-seek-{ticks}")));
+                assert!(q.get("PlaySessionId").unwrap().ends_with(ticks));
                 assert_eq!(q.get("Static").map(String::as_str), Some("false"));
                 assert_eq!(q.get("EnableAutoStreamCopy").map(String::as_str), Some("false"));
                 assert!(headers.get("range").is_none());
@@ -916,7 +920,14 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
         headers.insert("range", "bytes=0-1".parse().unwrap());
         for position in [0, 1, 10_123, 114_999] {
             let response = state
-                .desktop_audio(&id, Some(position), &headers)
+                .desktop_audio(
+                    &id,
+                    DesktopAudioRequest {
+                        start_ms: Some(position),
+                        ..Default::default()
+                    },
+                    &headers,
+                )
                 .await
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
@@ -928,7 +939,14 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
             );
         }
         let tail = state
-            .desktop_audio(&id, Some(119_999), &headers)
+            .desktop_audio(
+                &id,
+                DesktopAudioRequest {
+                    start_ms: Some(119_999),
+                    ..Default::default()
+                },
+                &headers,
+            )
             .await
             .unwrap();
         assert_eq!(tail.status(), StatusCode::PARTIAL_CONTENT);
@@ -938,7 +956,14 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
             "11"
         );
         let full_tail = state
-            .desktop_audio(&id, Some(115_000), &HeaderMap::new())
+            .desktop_audio(
+                &id,
+                DesktopAudioRequest {
+                    start_ms: Some(115_000),
+                    ..Default::default()
+                },
+                &HeaderMap::new(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -950,7 +975,14 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
         for position in [120_000, u64::MAX] {
             assert_eq!(
                 state
-                    .desktop_audio(&id, Some(position), &headers)
+                    .desktop_audio(
+                        &id,
+                        DesktopAudioRequest {
+                            start_ms: Some(position),
+                            ..Default::default()
+                        },
+                        &headers
+                    )
                     .await
                     .unwrap_err()
                     .code,
@@ -960,12 +992,68 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
         let outside = session.identity("a1", "cc");
         assert_eq!(
             state
-                .desktop_audio(&outside, Some(1000), &headers)
+                .desktop_audio(
+                    &outside,
+                    DesktopAudioRequest {
+                        start_ms: Some(1000),
+                        ..Default::default()
+                    },
+                    &headers
+                )
                 .await
                 .unwrap_err()
                 .code,
             "item_missing"
         );
+        task.abort();
+    });
+}
+
+#[test]
+fn desktop_reload_uses_one_distinct_transcode_session_per_media_load() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(false).await;
+        let session = state.session(false).await.unwrap();
+        let id = session.identity("a1", "aa");
+        for (start_ms, stream_id) in [
+            (None, "run-1"),
+            (Some(12_000), "run-2"),
+            (Some(12_000), "run-3"),
+        ] {
+            let request = DesktopAudioRequest {
+                start_ms,
+                stream_id: Some(stream_id.into()),
+            };
+            assert_eq!(
+                state
+                    .desktop_audio(&id, request, &HeaderMap::new())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            *fixture.stream_sessions.lock().unwrap(),
+            [
+                "jukebox-run-1",
+                "jukebox-run-2-120000000",
+                "jukebox-run-3-120000000"
+            ]
+        );
+        let calls = fixture.calls.lock().unwrap().len();
+        assert!(state
+            .desktop_audio(
+                &id,
+                DesktopAudioRequest {
+                    start_ms: Some(0),
+                    stream_id: Some("bad&id=other".into())
+                },
+                &HeaderMap::new()
+            )
+            .await
+            .is_err());
+        assert_eq!(fixture.calls.lock().unwrap().len(), calls);
         task.abort();
     });
 }

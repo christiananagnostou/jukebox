@@ -167,6 +167,11 @@ class FakePlaybackBridge implements PlaybackBridge {
         break
       case 'next':
       case 'ended': {
+        if (command.type === 'ended' && this.snapshot.repeatMode === 'one') {
+          this.snapshot.positionMs = 0
+          this.snapshot.error = null
+          break
+        }
         if (this.snapshot.current) this.snapshot.history.push(this.snapshot.current)
         const queued = this.snapshot.queue.shift()
         if (queued) {
@@ -201,7 +206,10 @@ class FakePlaybackBridge implements PlaybackBridge {
         break
       case 'play':
         changed = this.snapshot.status !== 'playing'
-        if (this.snapshot.current) this.snapshot.status = 'playing'
+        if (this.snapshot.current) {
+          this.snapshot.status = 'playing'
+          this.snapshot.error = null
+        }
         break
       case 'pause':
         changed = this.snapshot.status === 'playing'
@@ -1314,5 +1322,108 @@ describe('playback event bindings', () => {
     cleanup()
     expect(transport.listenerCount('ended')).toBe(0)
     expect(transport.listenerCount('error')).toBe(0)
+  })
+})
+
+describe('Jellyfin playback interruptions', () => {
+  const remote = song('jf_abcdabcdabcdabcd_a1_aa', {
+    jellyfinAudio: { durationMs: 60_000, transcodes: true },
+  })
+  const next = song('next')
+
+  it.each(['ended', 'error', 'rewind'] as const)(
+    'recovers from %s at the current position without consuming the queue',
+    async (event) => {
+      for (const checkpoint of [2, 17.5, 57]) {
+        const { controller, store, bridge, transport } = setup(playbackStore([remote]))
+        await controller.initialize()
+        await controller.playSong(remote, 0)
+        await controller.setRepeatMode('one')
+        await controller.enqueueSong(next)
+        const cleanup = bindPlaybackEvents(store, transport, controller)
+        transport.currentTime = checkpoint
+        transport.emit('timeupdate')
+        await flushPromises()
+
+        if (event === 'rewind') {
+          transport.currentTime = 0
+          transport.emit('durationchange')
+          transport.emit('timeupdate')
+        } else if (event === 'ended') {
+          // A shortened decoder duration must not turn a partial stream into a completed track.
+          transport.duration = checkpoint
+          transport.emit('ended')
+          transport.emit('ended')
+        } else {
+          transport.emit('error')
+        }
+        await vi.waitFor(() => {
+          expect(transport.loadedSources).toHaveLength(2)
+          expect(store.playback.isPaused).toBe(false)
+        })
+        await flushPromises()
+        const original = new URL(transport.loadedSources[0].source)
+        const resumed = new URL(transport.loadedSources[1].source)
+        expect(resumed.searchParams.get('startMs')).toBe(String(Math.round(Math.min(checkpoint, 55) * 1000)))
+        expect(original.searchParams.get('streamId')).toBeTruthy()
+        expect(resumed.searchParams.get('streamId')).not.toBe(original.searchParams.get('streamId'))
+        expect(store.playback.current?.id).toBe(remote.id)
+        expect(store.playback.queue).toEqual([queueItem('entry-1', next)])
+        expect((await bridge.getSnapshot()).positionMs).toBe(Math.round(checkpoint * 1000))
+        expect((await bridge.getSnapshot()).durationMs).toBe(60_000)
+        cleanup()
+      }
+    }
+  )
+
+  it('pauses after the retry is exhausted and resumes manually from the new checkpoint', async () => {
+    const { controller, store, bridge, transport } = setup(playbackStore([remote]))
+    await controller.initialize()
+    await controller.playSong(remote, 0)
+    transport.currentTime = 10
+    await controller.handleEnded()
+    expect(transport.loadedSources).toHaveLength(2)
+    transport.currentTime = 16
+    await controller.handleEnded()
+    expect(transport.loadedSources).toHaveLength(2)
+    expect(store.playback.isPaused).toBe(true)
+    expect(store.playback.error).toMatch(/Jellyfin playback was interrupted/)
+    expect((await bridge.getSnapshot()).positionMs).toBe(16_000)
+    await controller.resumeSong()
+    expect(new URL(transport.loadedSources.at(-1)!.source).searchParams.get('startMs')).toBe('16000')
+    expect(store.playback.currentTime).toBe(16)
+    expect(store.playback.isPaused).toBe(false)
+  })
+
+  it('still repeats from the beginning after the expected end', async () => {
+    const { controller, store, transport } = setup(playbackStore([remote]))
+    await controller.initialize()
+    await controller.playSong(remote, 0)
+    await controller.setRepeatMode('one')
+    transport.currentTime = 59.8
+    await controller.handleEnded()
+    expect(store.playback.current?.id).toBe(remote.id)
+    expect(store.playback.currentTime).toBe(0)
+    expect(transport.loadedSources).toHaveLength(2)
+    const [initial, repeat] = transport.loadedSources.map(({ source }) => new URL(source).searchParams)
+    expect(repeat.has('startMs')).toBe(false)
+    expect(repeat.get('streamId')).not.toBe(initial.get('streamId'))
+  })
+
+  it('lets Next supersede an in-flight automatic resume', async () => {
+    const { controller, store, transport } = setup(playbackStore([remote, next]))
+    await controller.initialize()
+    await controller.playTracks([remote, next], 0)
+    transport.currentTime = 15
+    const resumed = deferred()
+    transport.queuePlay(resumed.promise)
+    const automatic = controller.handleEnded()
+    await flushPromises()
+    await controller.nextSong()
+    resumed.resolve()
+    await automatic
+    expect(store.playback.current?.id).toBe(next.id)
+    expect(store.playback.currentTime).toBe(0)
+    expect(transport.loadedSongId).toBe(next.id)
   })
 })

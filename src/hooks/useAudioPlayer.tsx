@@ -33,8 +33,12 @@ export {
 
 const POSITION_OBSERVATION_INTERVAL_MS = 250
 const CONTEXT_LOOKAHEAD_TRACKS = 8
+const REMOTE_END_TOLERANCE_SECONDS = 1
+const REMOTE_RECOVERY_TIMEOUT_MS = 8_000
+const REMOTE_INTERRUPTED_MESSAGE = 'Jellyfin playback was interrupted. Press Play to resume.'
 const SEEK_ERROR_MESSAGE = 'Could not seek in this Jellyfin track. Try again.'
 let queueSequence = 0
+let remoteStreamSequence = 0
 
 type PlaybackClientEvent =
   | 'activation_requested'
@@ -69,8 +73,16 @@ interface LoadedMedia {
   origin?: number
 }
 
+type TransitionCommand =
+  | PlaybackCommand
+  | {
+      type: 'recoverRemote'
+      position: number
+      duration: number
+    }
+
 interface ScheduledTransition {
-  command: PlaybackCommand
+  command: TransitionCommand
   signal: AbortSignal
   selection?: PreparedPlayback
   reject(error: unknown): void
@@ -80,6 +92,7 @@ interface ScheduledTransition {
 interface RunningTransition {
   state: 'running'
   completion: Promise<void>
+  command: TransitionCommand['type']
   queued: ScheduledTransition | undefined
 }
 
@@ -103,6 +116,7 @@ export interface PlaybackController {
   enqueueSong(song: Song): Promise<void>
   handleEnded(): Promise<void>
   handleMediaError(): Promise<void>
+  acceptMediaPosition(position: number): boolean
   initialize(): Promise<void>
   isCommittedMedia(): boolean
   moveQueuedSong(entryId: string, beforeEntryId?: string | null): Promise<void>
@@ -205,6 +219,7 @@ export function createPlaybackController(
   let intent: AbortController | undefined
   let loadedMedia: LoadedMedia | undefined
   let seekRequest = 0
+  let attemptedRecovery = false
 
   const loadMedia = (media: LoadedMedia, position = 0, forceOffset = false) => {
     const duration = (media.audio?.durationMs ?? 0) / 1000
@@ -214,9 +229,11 @@ export function createPlaybackController(
         : undefined
     loadedMedia = { ...media, origin }
     let url = media.url
-    if (origin !== undefined) {
+    if (media.audio) {
       const stream = new URL(media.url)
-      stream.searchParams.set('startMs', String(milliseconds(origin)))
+      remoteStreamSequence += 1
+      stream.searchParams.set('streamId', `${Date.now().toString(36)}-${remoteStreamSequence.toString(36)}`)
+      if (origin !== undefined) stream.searchParams.set('startMs', String(milliseconds(origin)))
       url = stream.href
     }
     transport.load(url, media.id, { duration, origin })
@@ -232,7 +249,7 @@ export function createPlaybackController(
     transition.state === 'idle' &&
     Boolean(transport.loadedSongId && transport.loadedSongId === store.playback.current?.id)
 
-  const playMedia = async (signal?: AbortSignal): Promise<boolean> => {
+  const playMedia = async (signal?: AbortSignal, timeoutMs?: number): Promise<boolean> => {
     if (signal?.aborted) return false
     if (!signal) {
       await transport.play()
@@ -246,9 +263,11 @@ export function createPlaybackController(
       }
       signal.addEventListener('abort', interrupt, { once: true })
     })
+    const timeout = timeoutMs === undefined ? undefined : setTimeout(interrupt, timeoutMs)
     try {
       return await Promise.race([transport.play().then(() => !signal.aborted), superseded])
     } finally {
+      clearTimeout(timeout)
       signal.removeEventListener('abort', interrupt)
     }
   }
@@ -420,7 +439,11 @@ export function createPlaybackController(
       const position = snapshot.positionMs / 1000
       if (source !== undefined) {
         loadMedia({ url: source, id: song.id, audio: song.jellyfinAudio }, position)
-      } else if (loadedMedia?.origin !== undefined && position < loadedMedia.origin) {
+      } else if (
+        loadedMedia &&
+        ((loadedMedia.origin !== undefined && position < loadedMedia.origin) ||
+          (loadedMedia.audio?.transcodes && position === 0))
+      ) {
         loadMedia(loadedMedia, position)
       } else {
         transport.currentTime = position
@@ -430,6 +453,7 @@ export function createPlaybackController(
           snapshot.transitionPending ? { type: 'commitTransition' } : { type: 'play' }
         )
         mirrorSnapshot(committed, selection)
+        attemptedRecovery = false
         return
       }
     } catch (error) {
@@ -568,8 +592,49 @@ export function createPlaybackController(
     return false
   }
 
+  const recoverRemoteMedia = async (media: LoadedMedia, position: number, duration: number, signal: AbortSignal) => {
+    let resumed = false
+    if (!attemptedRecovery) {
+      attemptedRecovery = true
+      try {
+        loadMedia(media, position, true)
+        resumed = await playMedia(signal, REMOTE_RECOVERY_TIMEOUT_MS)
+      } catch {
+        // The manual retry can reauthorize the asset after a failed recovery.
+      }
+    }
+    if (signal.aborted) {
+      clearMedia()
+      return
+    }
+    if (!resumed) clearMedia()
+    try {
+      const observed = await bridge.observePosition(media.id, milliseconds(position), milliseconds(duration), true)
+      if (signal.aborted) return
+      store.playback.currentTime = observed.positionMs / 1000
+      if (resumed) {
+        store.playback.isPaused = false
+        return
+      }
+      mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
+      store.playback.error = REMOTE_INTERRUPTED_MESSAGE
+    } catch {
+      if (!signal.aborted) {
+        clearMedia()
+        recordPlaybackFailure(store)
+      }
+    }
+  }
+
   const executeTransition = async ({ command, selection, signal }: ScheduledTransition): Promise<void> => {
     if (signal.aborted) return
+    if (command.type === 'recoverRemote') {
+      const media = loadedMedia
+      if (media && media.id === mirroredSnapshot?.current?.trackId) {
+        await recoverRemoteMedia(media, command.position, command.duration, signal)
+      }
+      return
+    }
     if (command.type === 'seek') {
       const track = mirroredSnapshot?.current
       const duration =
@@ -589,6 +654,7 @@ export function createPlaybackController(
         )
         if (!signal.aborted) {
           store.playback.currentTime = observed.positionMs / 1000
+          attemptedRecovery = false
           if (store.playback.error === SEEK_ERROR_MESSAGE) store.playback.error = ''
         }
       }
@@ -645,6 +711,7 @@ export function createPlaybackController(
   const drainTransitions = async (initial: ScheduledTransition, running: RunningTransition): Promise<void> => {
     let request: ScheduledTransition | undefined = initial
     while (request) {
+      running.command = request.command.type
       try {
         await executeTransition(request)
         request.resolve()
@@ -658,7 +725,7 @@ export function createPlaybackController(
   }
 
   const runTransition = (
-    command: PlaybackCommand,
+    command: TransitionCommand,
     signal: AbortSignal,
     selection?: PreparedPlayback
   ): Promise<void> => {
@@ -671,6 +738,7 @@ export function createPlaybackController(
         const running: RunningTransition = {
           state: 'running',
           completion: Promise.resolve().then(() => drainTransitions(request, running)),
+          command: command.type,
           queued: undefined,
         }
         transition = running
@@ -827,7 +895,10 @@ export function createPlaybackController(
       }
     }
     try {
-      if (await playMedia(signal)) mirrorSnapshot(await bridge.dispatch({ type: 'play' }))
+      if (await playMedia(signal)) {
+        mirrorSnapshot(await bridge.dispatch({ type: 'play' }))
+        attemptedRecovery = false
+      }
     } catch {
       if (signal.aborted) return
       try {
@@ -839,8 +910,14 @@ export function createPlaybackController(
     }
   }
 
-  const playByTransport = (command: PlaybackCommand) =>
-    transition.state === 'running' ? transition.completion : withIntent((signal) => runTransition(command, signal))
+  const playByTransport = (command: TransitionCommand) =>
+    transition.state === 'running' && transition.command !== 'recoverRemote'
+      ? transition.completion
+      : withIntent((signal) => runTransition(command, signal))
+
+  const remoteDuration = () => (loadedMedia?.audio?.durationMs ?? 0) / 1000
+  const recoverRemote = (position: number, duration: number) =>
+    playByTransport({ type: 'recoverRemote', position: Math.min(Math.max(0, position), duration), duration })
 
   return {
     clearUpcoming: async () => {
@@ -875,9 +952,31 @@ export function createPlaybackController(
         pendingQueueTracks.delete(entryId)
       }
     },
-    handleEnded: () => (intent ? Promise.resolve() : playByTransport({ type: 'ended' })),
+    acceptMediaPosition: (position) => {
+      if (!Number.isFinite(position)) return false
+      const duration = remoteDuration()
+      const previous = store.playback.currentTime
+      if (!duration || position + REMOTE_END_TOLERANCE_SECONDS >= previous) return true
+      if (!intent && mirroredSnapshot?.status === 'playing') {
+        void recoverRemote(previous, duration).catch(() => recordPlaybackFailure(store))
+      }
+      return false
+    },
+    handleEnded: () => {
+      if (intent || mirroredSnapshot?.status !== 'playing') return Promise.resolve()
+      const duration = remoteDuration()
+      const position = Math.max(store.playback.currentTime, transport.currentTime)
+      return duration && position + REMOTE_END_TOLERANCE_SECONDS < duration
+        ? recoverRemote(position, duration)
+        : playByTransport({ type: 'ended' })
+    },
     handleMediaError: async () => {
-      if (transition.state === 'running') return
+      if (transition.state === 'running' || intent) return
+      const duration = remoteDuration()
+      if (duration && mirroredSnapshot?.status === 'playing') {
+        await recoverRemote(store.playback.currentTime, duration)
+        return
+      }
       try {
         mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
       } catch {
@@ -901,7 +1000,11 @@ export function createPlaybackController(
       const trackId = transport.loadedSongId
       if (!trackId || !Number.isFinite(transport.duration) || transport.duration <= 0) return
       try {
-        await bridge.observePosition(trackId, milliseconds(transport.currentTime), milliseconds(transport.duration))
+        await bridge.observePosition(
+          trackId,
+          milliseconds(store.playback.currentTime),
+          milliseconds(transport.duration)
+        )
       } catch {
         // A concurrent transition or stale media event is safe to ignore.
       }
@@ -1026,20 +1129,19 @@ export function bindPlaybackEvents(
     lastPositionObservation = now
     void controller.observePosition()
   }
+  const updateTimeline = (durationChanged: boolean) => {
+    if (!controller.isCommittedMedia()) return
+    const position = transport.currentTime
+    if (!controller.acceptMediaPosition(position)) return
+    store.playback.currentTime = position
+    if (Number.isFinite(transport.duration) && transport.duration > 0) {
+      store.playback.duration = transport.duration
+    }
+    observePosition(durationChanged)
+  }
   const unsubscribe = [
-    transport.subscribe('durationchange', () => {
-      if (!controller.isCommittedMedia()) return
-      store.playback.duration = Number.isFinite(transport.duration) ? transport.duration : 0
-      observePosition(true)
-    }),
-    transport.subscribe('timeupdate', () => {
-      if (!controller.isCommittedMedia()) return
-      store.playback.currentTime = transport.currentTime
-      if (Number.isFinite(transport.duration) && transport.duration > 0) {
-        store.playback.duration = transport.duration
-      }
-      observePosition()
-    }),
+    transport.subscribe('durationchange', () => updateTimeline(true)),
+    transport.subscribe('timeupdate', () => updateTimeline(false)),
     transport.subscribe('play', () => {
       if (controller.isCommittedMedia()) store.playback.isPaused = false
     }),

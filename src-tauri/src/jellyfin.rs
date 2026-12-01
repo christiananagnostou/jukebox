@@ -317,10 +317,16 @@ struct AudioTimeline {
     transcodes: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopAudioRequest {
+    pub(crate) start_ms: Option<u64>,
+    pub(crate) stream_id: Option<String>,
+}
+
 enum MediaRequest {
     Artwork,
-    Audio { start_ms: Option<u64> },
+    Audio(DesktopAudioRequest),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct MusicArtistCredit {
@@ -1630,7 +1636,7 @@ impl JellyfinState {
         let media = if artwork {
             MediaRequest::Artwork
         } else {
-            MediaRequest::Audio { start_ms: None }
+            MediaRequest::Audio(DesktopAudioRequest::default())
         };
         self.media_for_session(&s, id, media, headers).await
     }
@@ -1638,11 +1644,20 @@ impl JellyfinState {
     pub(crate) async fn desktop_audio(
         &self,
         id: &str,
-        start_ms: Option<u64>,
+        request: DesktopAudioRequest,
         headers: &HeaderMap,
     ) -> Result<Response, JellyfinError> {
+        if request.stream_id.as_deref().is_some_and(|id| {
+            id.is_empty()
+                || id.len() > 48
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        }) {
+            return Err(JellyfinError::invalid());
+        }
         let session = self.session(false).await?;
-        self.media_for_session(&session, id, MediaRequest::Audio { start_ms }, headers)
+        self.media_for_session(&session, id, MediaRequest::Audio(request), headers)
             .await
     }
 
@@ -1658,7 +1673,7 @@ impl JellyfinState {
             .await?;
         let item_types = match media {
             MediaRequest::Artwork => "Audio,MusicAlbum",
-            MediaRequest::Audio { .. } => "Audio",
+            MediaRequest::Audio(_) => "Audio",
         };
         let item = self
             .finish(
@@ -1685,7 +1700,10 @@ impl JellyfinState {
                 self.fetch_media(s, Self::cover_request(s, image_item, None)?, headers)
                     .await
             }
-            MediaRequest::Audio { start_ms } => {
+            MediaRequest::Audio(DesktopAudioRequest {
+                start_ms,
+                stream_id,
+            }) => {
                 let direct = start_ms.is_none() && item.streams_original_audio();
                 let stream = if direct { "stream" } else { "stream.mp3" };
                 let mut request = s.request(&format!("Audio/{item_id}/{stream}"))?.query(&[
@@ -1710,7 +1728,10 @@ impl JellyfinState {
                     let buffered = start_ms >= tail_start;
                     let ticks = start_ms.min(tail_start) * 10_000;
                     // Jellyfin keys the transcode by playback session rather than by seek time.
-                    let play_session = format!("jukebox-seek-{ticks}");
+                    let play_session = match stream_id {
+                        Some(id) => format!("jukebox-{id}-{ticks}"),
+                        None => format!("jukebox-seek-{ticks}"),
+                    };
                     request = request.query(&[
                         ("StartTimeTicks", ticks.to_string().as_str()),
                         ("PlaySessionId", play_session.as_str()),
@@ -1733,6 +1754,11 @@ impl JellyfinState {
                         headers.get("range"),
                     )
                     .unwrap_or_else(IntoResponse::into_response));
+                }
+                if !direct {
+                    if let Some(id) = stream_id {
+                        request = request.query(&[("PlaySessionId", format!("jukebox-{id}"))]);
+                    }
                 }
                 self.fetch_media(s, request, headers).await
             }

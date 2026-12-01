@@ -1,3 +1,4 @@
+use crate::jellyfin::DesktopAudioRequest;
 use crate::library::LibraryState;
 use crate::music_source::JellyfinItemRef;
 use crate::remote_access::{stream_file, ApiError};
@@ -172,7 +173,7 @@ async fn jellyfin_artwork(
 async fn stream_playback_asset(
     State(state): State<PlaybackHttpState>,
     AxumPath((token, track_id)): AxumPath<(String, String)>,
-    Query(position): Query<PlaybackPosition>,
+    Query(request): Query<DesktopAudioRequest>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if token != state.token {
@@ -181,7 +182,7 @@ async fn stream_playback_asset(
     if JellyfinItemRef::parse(&track_id).is_some() {
         return state
             .jellyfin
-            .desktop_audio(&track_id, position.start_ms, &headers)
+            .desktop_audio(&track_id, request, &headers)
             .await
             .map_err(|_| ApiError::not_found());
     }
@@ -189,12 +190,6 @@ async fn stream_playback_asset(
         .await
         .map_err(|_| ApiError::not_found())?;
     stream_file(&path, headers.get(RANGE)).await
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PlaybackPosition {
-    start_ms: Option<u64>,
 }
 
 fn valid_track_id(track_id: &str) -> bool {
