@@ -2,7 +2,7 @@ use crate::diagnostics::DiagnosticsState;
 use crate::library::{
     AggregateQuery as LibraryAggregateQuery, AlbumPage as LibraryAlbumPage,
     ArtistPage as LibraryArtistPage, LibraryError, LibraryState, TrackQuery as LibraryTrackQuery,
-    TrackSummary as LibraryTrackSummary, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
+    TrackSort, TrackSummary as LibraryTrackSummary, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
 use crate::settings::{save_settings, AppState};
 use axum::body::Body;
@@ -84,6 +84,7 @@ pub struct RemoteAccessStatus {
 struct RemoteTrackQuery {
     album: Option<String>,
     artist: Option<String>,
+    compilation: Option<bool>,
     q: Option<String>,
     limit: Option<u32>,
     cursor: Option<String>,
@@ -107,6 +108,7 @@ struct RemoteTrackSummary {
     artist: String,
     duration: String,
     codec: String,
+    compilation: i64,
 }
 
 impl From<LibraryTrackSummary> for RemoteTrackSummary {
@@ -119,6 +121,7 @@ impl From<LibraryTrackSummary> for RemoteTrackSummary {
             artist: track.artist,
             duration: track.duration,
             codec: track.codec,
+            compilation: track.compilation,
         }
     }
 }
@@ -138,6 +141,7 @@ struct RemoteAlbumSummary {
     artist: String,
     artist_value: String,
     date: String,
+    is_compilation: bool,
     name: String,
     track_count: i64,
     value: String,
@@ -180,6 +184,7 @@ impl From<LibraryAlbumPage> for RemotePage<RemoteAlbumSummary> {
                     artist: album.artist,
                     artist_value: album.artist_value,
                     date: album.date,
+                    is_compilation: album.is_compilation,
                     name: album.name,
                     track_count: album.track_count,
                     value: album.value,
@@ -405,6 +410,15 @@ fn router(state: HttpState) -> Router {
         .route("/sw.js", get(service_worker))
         .route("/icons/icon-192.png", get(icon_192))
         .route("/icons/icon-512.png", get(icon_512))
+        .route(
+            "/jellyfin-icon.svg",
+            get(|| async {
+                static_asset(
+                    include_str!("../../public/jellyfin-icon.svg"),
+                    "image/svg+xml",
+                )
+            }),
+        )
         .route("/api/tracks", get(list_tracks))
         .route("/api/artists", get(list_artists))
         .route("/api/albums", get(list_albums))
@@ -550,12 +564,19 @@ async fn list_tracks(
     State(state): State<HttpState>,
     Query(query): Query<RemoteTrackQuery>,
 ) -> Result<Response, ApiError> {
+    let sort = if query.album.is_some() {
+        TrackSort::Track
+    } else {
+        TrackSort::default()
+    };
     let page = state
         .library
         .query_tracks(LibraryTrackQuery {
             album: query.album,
             artist: query.artist,
+            compilation: query.compilation,
             cursor: query.cursor,
+            sort,
             limit: query
                 .limit
                 .unwrap_or(DEFAULT_PAGE_SIZE)
@@ -640,6 +661,7 @@ fn api_json<T: Serialize>(value: T) -> Result<Response, ApiError> {
 struct ArtworkQuery {
     album: String,
     artist: Option<String>,
+    compilation: Option<bool>,
 }
 
 async fn album_artwork(
@@ -648,7 +670,7 @@ async fn album_artwork(
 ) -> Result<Response, ApiError> {
     let path = sqlx::query_scalar::<_, String>(
         "SELECT visualsPath FROM songs WHERE album = ?
-         AND (? IS NULL OR artist = ?) AND visualsPath <> ''
+         AND (? IS NULL OR artist = ?) AND (? IS NULL OR (compilation <> 0) = ?) AND visualsPath <> ''
          AND availability = 'available'
          AND (root_id IS NULL OR root_id IN (SELECT id FROM library_roots WHERE enabled = 1))
          ORDER BY visualsPath LIMIT 1",
@@ -656,6 +678,8 @@ async fn album_artwork(
     .bind(query.album)
     .bind(&query.artist)
     .bind(&query.artist)
+    .bind(query.compilation)
+    .bind(query.compilation)
     .fetch_optional(&state.pool)
     .await
     .map_err(|_| ApiError::internal())?
@@ -1321,6 +1345,73 @@ mod tests {
             pool.close().await;
             drop(pool);
             std::fs::remove_dir_all(fixture).expect("remove router fixture");
+        });
+    }
+
+    #[test]
+    fn private_album_queries_distinguish_compilations_from_same_named_editions() {
+        run_async(async {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .expect("open fixture database");
+            let library = LibraryState::from_pool(pool.clone());
+            library
+                .query_tracks(LibraryTrackQuery::default())
+                .await
+                .expect("prepare the library schema");
+            for (id, artist, number) in [
+                ("single", "Alpha", 1),
+                ("part2", "Alpha", 2),
+                ("part1", "Zulu", 1),
+            ] {
+                insert_song(
+                    &pool,
+                    id,
+                    FilePath::new("fixture.mp3"),
+                    id,
+                    "Edition",
+                    artist,
+                    number,
+                )
+                .await;
+            }
+            sqlx::query("UPDATE songs SET compilation = 1 WHERE id IN ('part1', 'part2')")
+                .execute(&pool)
+                .await
+                .expect("mark compilation tracks");
+
+            let app = router(HttpState {
+                music_root: MusicRootSource::Fixed(String::new()),
+                library,
+                pool,
+            });
+            let albums = request(&app, "/api/albums?q=Edition", None).await;
+            let albums: Value =
+                serde_json::from_slice(&response_bytes(albums).await).expect("album JSON");
+            assert_eq!(albums["total"], 2);
+            for (query, expected, compilation) in [
+                ("album=Edition&compilation=true", vec!["part1", "part2"], 1),
+                (
+                    "album=Edition&artist=Alpha&compilation=false",
+                    vec!["single"],
+                    0,
+                ),
+            ] {
+                let tracks = request(&app, &format!("/api/tracks?{query}"), None).await;
+                assert_eq!(tracks.status(), StatusCode::OK);
+                let tracks: Vec<Value> =
+                    serde_json::from_slice(&response_bytes(tracks).await).expect("track JSON");
+                assert_eq!(
+                    tracks
+                        .iter()
+                        .filter_map(|item| item["id"].as_str())
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(tracks.iter().all(|item| item["compilation"] == compilation));
+            }
         });
     }
 

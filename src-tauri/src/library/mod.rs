@@ -25,7 +25,7 @@ pub use playlists::{
     PlaylistEntryPage, PlaylistEntryQuery, PlaylistMoveDirection, PlaylistMutation, PlaylistPage,
     PlaylistPlayback, PlaylistQuery, PlaylistSummary,
 };
-pub use query::{LibraryError, TrackQuery, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
+pub use query::{LibraryError, TrackQuery, TrackSort, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
 pub use reconciliation::LibraryReconciliation;
 pub use refresh::{
     cancel_library_refresh, get_library_refresh, list_library_refreshes, start_library_refresh,

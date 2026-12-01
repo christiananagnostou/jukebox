@@ -92,6 +92,13 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - One exact metadata read checks mobile sharing, the account binding, the music library, and the selected track before showing restored Jellyfin metadata. A delayed response cannot overwrite a newer track. Revoking mobile sharing blanks the remote details and leaves the queue positions and local playback available.
 - Generated tests cover 81 mixed arrangements, including duplicates and both checkpoint versions. The same 500-entry mixed fixture used 71,070 bytes in the current format, down from 100,983. Across 300 local runs, p95 was 0.53 ms to parse and restore and 0.40 ms to encode. Chromium and WebKit verified paused mixed restore, exact seek, revoked sharing, and offline local playback. The installed iPhone flow still needs verification.
 
+## Verified private-player browsing
+
+- The private player remembers All sources or a set of authorized libraries on each device. One query drives Songs, Albums, and Artists. Local rows can appear while discovery or a Jellyfin read is pending. A source can fail or retry independently. Exact album and artist links resolve by source and collection identity. Back restores the catalog search and selected sources. The native fixture distinguishes a compilation from a regular album with the same title.
+- A section accepts a result only while its request still owns the section. A test removes and re-adds the same source during a held read. An old success replaced the new results and an old denial disconnected the account before the fix. Both replies are now ignored. A changed local cursor or a detected offset overlap reloads that source from its first page.
+- The 650-song loopback fixture rendered 25 song buttons with 600 results loaded in a 390 × 844 viewport in both engines. Tapping song 521 played it and Next played song 522. The queue captures an ordered window of up to 500 loaded songs. Five cold loads per engine showed local albums in a median of 62 ms in Chromium and 126 ms in WebKit with Jellyfin discovery held for 800 ms. Each load made one local Albums request.
+- Computer Use at 390 × 844 verified multi-select, Escape and focus restoration, and an exact artist link while Jellyfin audio progressed. The Home Screen install and live Jellyfin playlist checks remain open.
+
 ## Delivery sequence
 
 Start approved implementation from current `master` as small stacked PRs. At each phase compare the entry points below against `git diff --stat 6a72656..HEAD -- src src-tauri tests` and reconcile changes against live behavior. Keep legacy local data and deep links readable as each phase lands.

@@ -1,5 +1,6 @@
 import { component$, useContext } from '@builder.io/qwik'
 import type { Signal } from '@builder.io/qwik'
+import { artistCredits, trackMetadataDestinations } from '../../services/library-destination'
 import { MobileContext } from '../context'
 import { detail, formatTime, trackArtwork } from '../model'
 import { Artwork, Icon, TransportButton } from './primitives'
@@ -121,6 +122,10 @@ export const NowPlaying = component$<{
 }>((refs) => {
   const { player, runtime } = useContext(MobileContext)
   const position = player.scrubbing ? (player.preview / 100) * player.duration : player.position
+  const track = player.active
+  const credits = track ? artistCredits(track).filter(({ name }) => Boolean(name)) : []
+  const album =
+    track && (track.remoteState || track.compilation !== undefined) ? trackMetadataDestinations(track).album : undefined
   return (
     <dialog id="now-playing-panel" aria-labelledby="player-heading" ref={refs.panel}>
       <div class="player-screen">
@@ -173,28 +178,33 @@ export const NowPlaying = component$<{
           <strong id="now-playing">
             {player.active ? player.active.title || player.active.file : 'Nothing playing'}
           </strong>
-          <button
-            id="now-artist"
-            class="text-link"
-            type="button"
-            disabled={!player.active?.artist}
-            onClick$={() => {
-              if (player.active) return runtime.value?.navigate('albums', player.active.artist)
-            }}
-          >
-            {player.active?.artist || ''}
-          </button>
-          <button
-            id="now-playing-detail"
-            class="text-link"
-            type="button"
-            disabled={!player.active?.album}
-            onClick$={() => {
-              if (player.active) return runtime.value?.navigate('tracks', '', player.active.album)
-            }}
-          >
-            {player.active?.album || (player.active ? 'Unknown album' : 'Choose a song to begin')}
-          </button>
+          {credits.map(({ name, destination }, index) =>
+            destination ? (
+              <button
+                key={`${name}:${index}`}
+                id={index === 0 ? 'now-artist' : undefined}
+                class="text-link"
+                type="button"
+                onClick$={() => runtime.value?.openCollection(destination, name)}
+              >
+                {name}
+              </button>
+            ) : (
+              <span key={`${name}:${index}`}>{name}</span>
+            )
+          )}
+          {album && track ? (
+            <button
+              id="now-playing-detail"
+              class="text-link"
+              type="button"
+              onClick$={() => runtime.value?.openCollection(album, track.album)}
+            >
+              {track.album}
+            </button>
+          ) : (
+            <span id="now-playing-detail">{track?.album || (track ? 'Unknown album' : 'Choose a song to begin')}</span>
+          )}
         </div>
         <div class="seek-control">
           <input
