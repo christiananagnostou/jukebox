@@ -9,8 +9,8 @@ const MAX_DISPLAY_LENGTH = 1024
 const MAX_FILE_LENGTH = 512
 const MAX_DURATION_LENGTH = 64
 const MAX_FUTURE_CLOCK_SKEW_MILLISECONDS = 5 * 60 * 1000
-const LOCAL_TRACK_FIELDS = new Set(['id', 'file', 'title', 'album', 'artist', 'duration', 'codec'])
-const TRACK_FIELDS = new Set([...LOCAL_TRACK_FIELDS, 'remoteState'])
+const LOCAL_TRACK_FIELDS = new Set(['id', 'file', 'title', 'album', 'artist', 'duration', 'codec', 'compilation'])
+const TRACK_FIELDS = new Set([...LOCAL_TRACK_FIELDS, 'remoteState', 'jellyfinAlbumId', 'jellyfinArtists'])
 const LOCAL_ENTRY_FIELDS = new Set(['source', 'track'])
 const JELLYFIN_ENTRY_FIELDS = new Set(['source', 'id'])
 const SESSION_FIELDS = new Set([
@@ -32,7 +32,10 @@ const LEGACY_SESSION_FIELDS = new Set([...SESSION_FIELDS, 'catalogRevision'])
  * @property {string} artist
  * @property {string} duration
  * @property {string} codec
+ * @property {number} [compilation]
  * @property {'authorized' | 'unverified'} [remoteState]
+ * @property {string} [jellyfinAlbumId]
+ * @property {{ id: string, name: string }[]} [jellyfinArtists]
  */
 
 /**
@@ -395,10 +398,32 @@ export const normalizeTrack = (value) => {
   if (file.includes('/') || file.includes('\\') || /^(blob|data):/i.test(file)) {
     throw new TypeError('Playback state cannot contain a file path or URL.')
   }
+  const inSameLibrary = (/** @type {unknown} */ id) => {
+    const ref = parseJellyfinId(id)
+    return (
+      ref &&
+      provider &&
+      ref.library === provider.library &&
+      (ref.key === provider.key || (provider.binding === 'legacySession' && ref.binding === 'account'))
+    )
+  }
+  const jellyfinArtists =
+    provider && Array.isArray(value.jellyfinArtists)
+      ? value.jellyfinArtists.flatMap((artist) =>
+          typeof artist?.id === 'string' && inSameLibrary(artist.id) && typeof artist.name === 'string'
+            ? [{ id: artist.id, name: artist.name }]
+            : []
+        )
+      : []
 
   return {
     id,
     ...(provider ? { remoteState: /** @type {const} */ ('authorized') } : {}),
+    ...(provider && typeof value.jellyfinAlbumId === 'string' && inSameLibrary(value.jellyfinAlbumId)
+      ? { jellyfinAlbumId: value.jellyfinAlbumId }
+      : {}),
+    ...(jellyfinArtists.length ? { jellyfinArtists } : {}),
+    ...(!provider && typeof value.compilation === 'number' ? { compilation: value.compilation !== 0 ? 1 : 0 } : {}),
     file,
     title: displayString(value.title, MAX_DISPLAY_LENGTH),
     album: displayString(value.album, MAX_DISPLAY_LENGTH),

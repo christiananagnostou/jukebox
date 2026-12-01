@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { computeVirtualRange, scrollTopForVirtualRow } from './VirtualList'
+import { computeVirtualRange, scrollTopForVirtualRow } from './virtual-range'
 
 describe('computeVirtualRange', () => {
   it('bounds rendered rows independently of library size', () => {

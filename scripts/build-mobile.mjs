@@ -33,7 +33,16 @@ for (const file of ['app.css', 'data-cache.js', 'manifest.webmanifest'])
 await mkdir(join(output, 'icons'), { recursive: true })
 await copyFile(join(source, 'icon-192.png'), join(output, 'icons/icon-192.png'))
 await copyFile('src-tauri/icons/icon.png', join(output, 'icons/icon-512.png'))
-const paths = ['/', '/app.css', '/data-cache.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png']
+await copyFile('public/jellyfin-icon.svg', join(output, 'jellyfin-icon.svg'))
+const paths = [
+  '/',
+  '/app.css',
+  '/data-cache.js',
+  '/manifest.webmanifest',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/jellyfin-icon.svg',
+]
 const collect = async (directory, prefix) => {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (entry.isDirectory()) await collect(join(directory, entry.name), `${prefix}/${entry.name}`)

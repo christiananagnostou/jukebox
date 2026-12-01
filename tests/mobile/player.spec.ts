@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test'
 
 test.afterEach(async ({ request }) => {
   await request.post('/test/network?offline=0')
+  await request.post('/test/large-library?enabled=0')
 })
 test('Qwik resumes under strict CSP, navigates without replacing audio, and retains controls', async ({ page }) => {
   const errors: string[] = []
@@ -10,9 +11,9 @@ test('Qwik resumes under strict CSP, navigates without replacing audio, and reta
     if (message.type() === 'error') errors.push(message.text())
   })
   await page.goto('/')
-  await expect(page.locator('.album-item')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
   await expect(page.locator('#view-title')).toHaveText('Albums')
-  await page.locator('.album-item').click()
+  await page.getByRole('region', { name: 'On your computer' }).locator('.album-item').click()
   await expect(page.locator('[data-track-id]')).toHaveCount(6)
   await page.locator('[data-track-id="0"]').click()
   await page.waitForFunction(() => {
@@ -21,9 +22,9 @@ test('Qwik resumes under strict CSP, navigates without replacing audio, and reta
   })
   const audio = await page.locator('audio').elementHandle()
   await page.locator('[data-view="artists"]').click()
-  await expect(page.locator('.artist-item')).toBeVisible()
-  await page.locator('.artist-item').click()
-  await expect(page.locator('.album-item')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.artist-item')).toBeVisible()
+  await page.getByRole('region', { name: 'On your computer' }).locator('.artist-item').click()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
   expect(await audio!.evaluate((element) => element === document.querySelector('audio') && !element.paused)).toBe(true)
   await page.locator('#mini-player [data-transport="next"]').click()
   await expect(page.locator('#mini-title')).toHaveText('Song 2')
@@ -71,12 +72,12 @@ test('saved audio and all Qwik screens work after an unavailable-host reload', a
   browserName,
 }) => {
   await page.goto('/')
-  await expect(page.locator('.album-item')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
   await page.evaluate(() => navigator.serviceWorker.ready)
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
   await page.locator('#refresh-library').click()
   await page.locator('[data-view="artists"]').click()
-  await expect(page.locator('.artist-item')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.artist-item')).toBeVisible()
   await page.locator('[data-view="tracks"]').click()
   await page.locator('[data-track-id="0"]').click()
   await page.locator('#open-player').click()
@@ -85,10 +86,10 @@ test('saved audio and all Qwik screens work after an unavailable-host reload', a
   if (browserName === 'chromium') await context.setOffline(true)
   else await request.post('/test/network?offline=1')
   await page.reload()
-  await expect(page.locator('.album-item')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
   await expect(page.locator('#status')).toContainText('Offline')
   await page.locator('[data-view="artists"]').click()
-  await expect(page.locator('.artist-item')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.artist-item')).toBeVisible()
   await page.locator('#open-player').click()
   await expect(page.locator('#now-playing')).toHaveText('Song 1')
   await page.locator('.transport [data-transport="toggle"]').click()
@@ -99,4 +100,36 @@ test('saved audio and all Qwik screens work after an unavailable-host reload', a
   })
   expect(range).toEqual({ status: 206, size: 100 })
   await context.setOffline(false)
+})
+
+test('virtualizes Songs past 500 and starts playback from the exact tapped result', async ({ page, request }) => {
+  await request.post('/test/large-library?enabled=1')
+  await page.goto('/')
+  const picker = page.locator('.source-trigger')
+  await picker.click()
+  await page.getByRole('checkbox', { name: 'On your computer', exact: true }).check()
+  await page.keyboard.press('Escape')
+  await page.locator('[data-view="tracks"]').click()
+  await expect(page.locator('[data-track-id="0"]')).toBeVisible()
+  for (let cursor = 50; cursor <= 550; cursor += 50) {
+    const response = page.waitForResponse(
+      (response) =>
+        response.url().includes('/api/tracks?') && new URL(response.url()).searchParams.get('cursor') === String(cursor)
+    )
+    await page.locator('.load-more').scrollIntoViewIfNeeded()
+    await response
+    await expect(page.locator('.load-more')).toBeEnabled()
+  }
+  const rows = page.locator('.song-rows')
+  await rows.evaluate((element) => {
+    const height = parseFloat(getComputedStyle(element).getPropertyValue('--song-row-height'))
+    window.scrollTo(0, window.scrollY + element.getBoundingClientRect().top + 520 * height - 160)
+  })
+  await expect(page.locator('[data-track-id="520"]')).toBeInViewport()
+  expect(await page.locator('[data-track-id]').count()).toBeLessThanOrEqual(27)
+  await page.locator('[data-track-id="520"]').click()
+  await expect(page.locator('#mini-title')).toHaveText('Song 521')
+  await page.waitForFunction(() => !document.querySelector('audio')!.paused)
+  await page.locator('#mini-player [data-transport="next"]').click()
+  await expect(page.locator('#mini-title')).toHaveText('Song 522')
 })

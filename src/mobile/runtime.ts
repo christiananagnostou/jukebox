@@ -1,6 +1,7 @@
 import { LibraryController } from './library'
 import { PlayerController } from './player'
 import { scrollBehavior, createPlayerSheet } from '../../src-tauri/src/remote_access/player-sheet.js'
+import type { LibraryDestination } from '../services/library-destination'
 import type { LibraryModel, PlayerModel, Recovery, View } from './model'
 
 export interface MobileElements {
@@ -29,7 +30,7 @@ export class MobileRuntime {
       /* Private browsing may deny storage. */
     }
     this.player = new PlayerController(playerState, elements.audio, storage)
-    this.library = new LibraryController(libraryState, fetch, () => this.player.jellyfinAccessLost())
+    this.library = new LibraryController(libraryState, fetch, () => this.player.jellyfinAccessLost(), storage)
     this.sheet = createPlayerSheet(elements.panel, elements.handle)
     const options = { signal: this.abort.signal }
     elements.root.addEventListener(
@@ -48,9 +49,12 @@ export class MobileRuntime {
           case 'previous':
             void this.player.previous()
             break
-          case 'track':
-            void this.player.select(libraryState.tracks, index)
+          case 'track': {
+            const { browseGeneration, sourceId, trackId } = button.dataset
+            const selection = this.library.playbackSelection(Number(browseGeneration), sourceId ?? '', trackId ?? '')
+            if (selection) void this.player.select(selection.tracks, selection.index)
             break
+          }
           case 'queue':
             void this.player.playAt(index)
             break
@@ -112,7 +116,7 @@ export class MobileRuntime {
     window.addEventListener(
       'offline',
       () => {
-        this.library.invalidate()
+        this.library.offline()
         this.player.offline()
       },
       options
@@ -120,26 +124,56 @@ export class MobileRuntime {
     window.addEventListener(
       'online',
       () => {
-        this.library.invalidate()
+        void this.library.refresh()
         if (playerState.active?.remoteState) this.player.refreshRemoteAccess()
         else this.player.feedback('Back online', '', playerState.active && elements.audio.paused ? ['retry'] : [])
       },
       options
     )
-    void this.library.load()
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (document.visibilityState === 'visible' && navigator.onLine) void this.library.discover()
+      },
+      options
+    )
+    elements.root.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || elements.panel.open) return
+        if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]'))
+          return
+        const search = elements.root.querySelector<HTMLInputElement>('#search')
+        if (!search) return
+        event.preventDefault()
+        search.focus({ preventScroll: true })
+        search.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
+      },
+      options
+    )
+    void this.library.initialize()
     if ('serviceWorker' in navigator)
       void navigator.serviceWorker.register('/sw.js', { type: 'module' }).catch(() => {
         this.player.feedback('Offline mode unavailable', 'Reconnect and reload to enable offline access.')
       })
   }
-  navigate(view: View, artist = '', album = '') {
+  navigate(view: View) {
     void this.sheet.close()
     window.scrollTo({ top: 0, behavior: scrollBehavior() })
-    return this.library.navigate(view, artist, album)
+    return this.library.navigate(view)
   }
-  search() {
+  openCollection(destination: LibraryDestination, label: string) {
+    void this.sheet.close()
     window.scrollTo({ top: 0, behavior: scrollBehavior() })
-    return this.library.load()
+    return this.library.openCollection(destination, label)
+  }
+  openSource(id: string) {
+    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    return this.library.openSource(id)
+  }
+  search(value: string) {
+    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    return this.library.search(value)
   }
   back() {
     window.scrollTo({ top: 0, behavior: scrollBehavior() })

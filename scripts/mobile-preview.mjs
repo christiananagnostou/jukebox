@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve, extname, sep } from 'node:path'
 
 const root = resolve('.mobile-dist')
-const tracks = Array.from({ length: 6 }, (_, i) => ({
+const tracks = Array.from({ length: 650 }, (_, i) => ({
   id: String(i),
   title: `Song ${i + 1}`,
   file: `${i}.wav`,
@@ -12,13 +12,17 @@ const tracks = Array.from({ length: 6 }, (_, i) => ({
   album: 'Together',
   duration: '0:30',
   codec: 'wav',
+  compilation: 1,
 }))
+const jellyfinSource = 'jf_1234567890abcdef_a1'
 const jellyfinTracks = [0, 1].map((i) => ({
-  id: `jf_1234567890abcdef_a1_a${i}`,
+  id: `${jellyfinSource}_a${i}`,
   name: `Server song ${i + 1}`,
   kind: 'tracks',
   album: 'Server album',
+  albumId: `${jellyfinSource}_aa`,
   artist: 'Server artist',
+  artists: [{ id: `${jellyfinSource}_ab`, name: 'Server artist' }],
   duration: '0:30',
   trackNumber: i + 1,
 }))
@@ -37,6 +41,7 @@ wave.write('data', 36)
 wave.writeUInt32LE(wave.length - 44, 40)
 let offline = false
 let jellyfinExpired = false
+let largeLibrary = false
 const csp =
   "default-src 'none'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 http
@@ -50,6 +55,11 @@ http
       }
       if (url.pathname === '/test/network' && req.method === 'POST') {
         offline = url.searchParams.get('offline') === '1'
+        res.end('ok')
+        return
+      }
+      if (url.pathname === '/test/large-library' && req.method === 'POST') {
+        largeLibrary = url.searchParams.get('enabled') === '1'
         res.end('ok')
         return
       }
@@ -72,7 +82,7 @@ http
         }
         if (url.pathname === '/api/jellyfin/libraries') {
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify([{ id: 'a1', name: 'Synthetic Jellyfin music' }]))
+          res.end(JSON.stringify([{ id: 'a1', name: 'Synthetic Jellyfin music', sourceId: jellyfinSource }]))
           return
         }
         const metadata = /^\/api\/jellyfin\/(jf_[a-f0-9_]+)\/metadata$/.exec(url.pathname)
@@ -85,17 +95,22 @@ http
         }
         if (url.pathname === '/api/jellyfin/items') {
           const kind = url.searchParams.get('kind')
-          if (url.searchParams.get('library') !== 'a1' || !['tracks', 'albums', 'artists'].includes(kind)) {
+          const search = url.searchParams.get('search')?.toLowerCase() ?? ''
+          if (
+            url.searchParams.get('library') !== 'a1' ||
+            url.searchParams.get('sourceId') !== jellyfinSource ||
+            !['tracks', 'albums', 'artists'].includes(kind)
+          ) {
             res.writeHead(400)
             res.end('{}')
             return
           }
-          const items =
+          const items = (
             kind === 'tracks'
               ? jellyfinTracks
               : [
                   {
-                    id: 'jf_1234567890abcdef_a1_aa',
+                    id: `${jellyfinSource}_${kind === 'albums' ? 'aa' : 'ab'}`,
                     name: kind === 'albums' ? 'Server album' : 'Server artist',
                     kind,
                     album: '',
@@ -104,8 +119,12 @@ http
                     trackNumber: 0,
                   },
                 ]
+          ).filter((item) => item.name.toLowerCase().includes(search))
+          const album = url.searchParams.get('album')
+          const artist = url.searchParams.get('artist')
+          const matches = (!album || album === 'aa') && (!artist || artist === 'ab') ? items : []
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ items, total: items.length }))
+          res.end(JSON.stringify({ items: matches, total: matches.length }))
           return
         }
       }
@@ -132,30 +151,43 @@ http
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('x-jukebox-catalog-revision', '1')
         const q = (url.searchParams.get('q') || '').toLowerCase()
+        if (url.pathname === '/api/tracks') {
+          const matches = (largeLibrary ? tracks : tracks.slice(0, 6)).filter((track) =>
+            track.title.toLowerCase().includes(q)
+          )
+          const offset = Number(url.searchParams.get('cursor') || 0)
+          const limit = Number(url.searchParams.get('limit') || 50)
+          if (offset + limit < matches.length) res.setHeader('x-jukebox-next-cursor', String(offset + limit))
+          res.end(JSON.stringify(matches.slice(offset, offset + limit)))
+          return
+        }
         res.end(
           JSON.stringify(
-            url.pathname === '/api/tracks'
-              ? tracks.filter((t) => t.title.toLowerCase().includes(q))
-              : url.pathname === '/api/artists'
-                ? {
-                    items: [{ name: 'First artist', value: 'First artist', albumCount: 1, trackCount: 6 }],
-                    total: 1,
-                    revision: 1,
-                  }
-                : {
-                    items: [
-                      {
-                        name: 'Together',
-                        value: 'Together',
-                        artist: 'Various Artists',
-                        artistValue: '',
-                        date: '2026',
-                        trackCount: 6,
-                      },
-                    ],
-                    total: 1,
-                    revision: 1,
-                  }
+            url.pathname === '/api/artists'
+              ? {
+                  items: 'first artist'.includes(q)
+                    ? [{ name: 'First artist', value: 'First artist', albumCount: 1, trackCount: 6 }]
+                    : [],
+                  total: Number('first artist'.includes(q)),
+                  revision: 1,
+                }
+              : {
+                  items: 'together'.includes(q)
+                    ? [
+                        {
+                          name: 'Together',
+                          value: 'Together',
+                          artist: 'Various Artists',
+                          artistValue: '',
+                          date: '2026',
+                          trackCount: 6,
+                          isCompilation: true,
+                        },
+                      ]
+                    : [],
+                  total: Number('together'.includes(q)),
+                  revision: 1,
+                }
           )
         )
         return
@@ -175,6 +207,7 @@ http
         '.json': 'application/json',
         '.webmanifest': 'application/manifest+json',
         '.png': 'image/png',
+        '.svg': 'image/svg+xml',
       }[extname(path)]
       res.setHeader('Content-Type', mime || 'application/octet-stream')
       res.setHeader('Cache-Control', 'no-store')

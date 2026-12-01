@@ -25,10 +25,12 @@ Published installers are not yet signed, notarized, or delivered through an auto
 
 ## Jellyfin music
 
-Connect your own Jellyfin server in **Settings → Library → Jellyfin**. Enter its
-full URL and your own account credentials, then sign in. Jukebox opens a separate
-Jellyfin browser with albums, artists, songs, search, and queue controls. Local
-music folders and the local catalog remain independent.
+Connect your Jellyfin server in **Settings → Library → Jellyfin** using its full
+URL and your own account credentials. Open **Sources** below Jukebox in the
+sidebar to browse all sources or select specific libraries. The same Songs,
+Albums, Artists, and search controls work across the selected sources. Changing
+sources leaves the current playback queue in place. Folders shows the directories
+on the computer running Jukebox.
 
 Connections use HTTPS by default. **Connection options → Allow HTTP** supports
 an explicitly trusted private network; HTTP sends credentials and audio without
@@ -41,26 +43,24 @@ Disconnect removes the saved session and stops active streams. A revoked or
 expired server token requires signing in again.
 
 To listen through the private PWA, select **Listen on mobile** before signing in
-and enable Jukebox's Remote listening feature. Choose **Jellyfin music** in the
-mobile music-source selector. That opt-in makes this account's music available
-to devices that can reach the private player. Server tokens remain in the Rust
-backend; browsers use Jukebox's scoped music endpoints.
+and enable **Remote listening**. That opt-in makes the account's music available
+to devices that can reach the private player. Open **Sources** in the web app's
+header to filter the library. Server tokens stay in the Rust backend and the web
+app uses Jukebox's scoped music endpoints.
 
 Only account-authorized libraries marked as music are browsed. Queries and
 streams are restricted to audio, music albums, and music artists inside those
 libraries. The library-discovery envelope is reduced to collection types and
-IDs; names and items are requested only for music roots. Jellyfin responses and
-audio bypass the offline cache. Downloads, server favorites, and server playlist
-editing are not supported yet. Desktop browsing uses infinite virtual scrolling,
-fetching 100-item pages around the visible window. Recent pages and exact
-collection details are reused from a bounded memory cache for up to five minutes.
-Jukebox preloads the current track's album and primary artist so their links open
-quickly. **Refresh music** clears the cache and reloads the current view. Changing
-the Jellyfin sign-in clears the cache.
-Desktop playback uses the selected song's loaded 100-item window; mobile playback
-uses the loaded songs.
-Album play buttons and songs selected within an album queue the complete album
-in disc/track order, independently of the current browsing window.
+IDs. Names and items are requested only for music roots. Jellyfin audio requires
+a live connection. Jukebox playlists can contain both local and Jellyfin tracks,
+and Jukebox keeps its own favorites and listening history. Visible server playlists
+are read-only and can be copied into an editable Jukebox playlist.
+
+Desktop Songs playback starts from the selected source and follows its result
+order when you navigate elsewhere. The private player queues a window of up to
+500 loaded songs. Its paused restore keeps the queue order and seeks to the saved
+position. Jellyfin details are checked against current mobile-sharing permissions
+before they appear after a restart.
 
 ## Private mobile player
 

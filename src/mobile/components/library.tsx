@@ -1,50 +1,193 @@
-import { component$, useContext } from '@builder.io/qwik'
+import { component$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+import { albumSummaryDestination, artistDestination, jellyfinDestination } from '../../services/library-destination'
+import { resolveMusicScope } from '../../services/music-sources'
 import { MobileContext } from '../context'
-import { albumArtwork, detail, libraryStatus, libraryTitle, trackArtwork } from '../model'
+import { albumArtwork, destinationSourceId, detail, libraryTitle } from '../model'
+import type { SourceSection, View } from '../model'
 import { Artwork, Icon } from './primitives'
+import { SongList } from './song-list'
+import { SourcesPicker } from './source-picker'
+
+const PREVIEW_ROWS = 6
+
+const MoreResults = component$<{ id: string; automatic: boolean; busy: boolean }>((props) => {
+  const { runtime } = useContext(MobileContext)
+  const sentinel = useSignal<HTMLDivElement>()
+  useVisibleTask$(({ cleanup, track }) => {
+    if (
+      !track(() => props.automatic) ||
+      track(() => props.busy) ||
+      !sentinel.value ||
+      typeof IntersectionObserver === 'undefined'
+    )
+      return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) void runtime.value?.library.nextPage(props.id)
+      },
+      { rootMargin: '320px 0px' }
+    )
+    observer.observe(sentinel.value)
+    cleanup(() => observer.disconnect())
+  })
+  return (
+    <div ref={sentinel}>
+      <button
+        class="load-more"
+        type="button"
+        disabled={props.busy}
+        onClick$={() => runtime.value?.library.nextPage(props.id)}
+      >
+        {props.busy ? 'Loading…' : 'Load more'}
+      </button>
+    </div>
+  )
+})
+
+const LibrarySection = component$<{ section: SourceSection; view: View; preview: boolean }>(
+  ({ section, view, preview }) => {
+    const { library, runtime } = useContext(MobileContext)
+    const { source, read } = section
+    const page = 'page' in read ? read.page : undefined
+    const rows = preview ? (page?.rows.slice(0, PREVIEW_ROWS) ?? []) : (page?.rows ?? [])
+    const label = source.kind === 'local' ? 'On your computer' : source.label
+    const busy = read.state === 'loading' || read.state === 'refreshing' || read.state === 'paging'
+    const canShowAll = preview && page && (page.rows.length > PREVIEW_ROWS || page.next)
+
+    return (
+      <section class="catalog-section" aria-label={label} aria-busy={busy}>
+        {preview && (
+          <div class="source-heading">
+            <h3>{label}</h3>
+            {canShowAll && (
+              <button class="quiet-action" type="button" onClick$={() => runtime.value?.openSource(source.id)}>
+                View all
+              </button>
+            )}
+          </div>
+        )}
+        {rows.length > 0 && (
+          <div class="catalog-items" data-layout={view}>
+            {view === 'tracks' ? (
+              <SongList rows={rows} sourceId={source.id} generation={library.generation} preview={preview} />
+            ) : (
+              rows.map((row) => {
+                if (row.kind === 'albums') {
+                  const { album } = row
+                  const destination =
+                    source.kind === 'jellyfin'
+                      ? jellyfinDestination('album', album.value)
+                      : albumSummaryDestination({ ...album, isCompilation: album.isCompilation ?? !album.artistValue })
+                  return (
+                    <button
+                      key={row.key}
+                      class="item album-item"
+                      type="button"
+                      disabled={!destination}
+                      onClick$={() => destination && runtime.value?.openCollection(destination, album.name)}
+                    >
+                      <Artwork url={albumArtwork(album, source)} />
+                      <span class="item-copy">
+                        <strong>{album.name}</strong>
+                        <span>{detail([album.artist, album.date], 'Unknown artist')}</span>
+                      </span>
+                    </button>
+                  )
+                }
+                if (row.kind !== 'artists') return null
+                const { artist } = row
+                const destination =
+                  source.kind === 'jellyfin'
+                    ? jellyfinDestination('artist', artist.value)
+                    : artistDestination(artist.value)
+                return (
+                  <button
+                    key={row.key}
+                    class="item artist-item"
+                    type="button"
+                    disabled={!destination}
+                    onClick$={() => destination && runtime.value?.openCollection(destination, artist.name)}
+                  >
+                    <Artwork class="artist-art" />
+                    <span class="item-copy">
+                      <strong>{artist.name}</strong>
+                      {source.kind === 'local' && (
+                        <span>
+                          {artist.albumCount} album{artist.albumCount === 1 ? '' : 's'} · {artist.trackCount} track
+                          {artist.trackCount === 1 ? '' : 's'}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                )
+              })
+            )}
+          </div>
+        )}
+        {read.state === 'loading' && (
+          <p class="library-message" role="status">
+            Loading…
+          </p>
+        )}
+        {read.state === 'ready' && !page?.rows.length && (
+          <p class="library-message">No matching {view === 'tracks' ? 'songs' : view}.</p>
+        )}
+        {read.state === 'error' && (
+          <div class="library-message">
+            <span role="status">{read.message}</span>
+            <button class="quiet-action" type="button" onClick$={() => runtime.value?.library.retry(source.id)}>
+              Retry
+            </button>
+          </div>
+        )}
+        {!preview && page?.next && read.state !== 'error' && (
+          <MoreResults id={source.id} automatic={view === 'tracks'} busy={busy} />
+        )}
+      </section>
+    )
+  }
+)
 
 export const Library = component$(() => {
-  const { library: state, player, runtime } = useContext(MobileContext)
+  const { library: state, runtime } = useContext(MobileContext)
+  const { sources, location, sections } = state
+  const collectionSource = location.kind === 'collection' ? destinationSourceId(location.destination) : undefined
+  const activeSource = location.kind === 'source' ? location.sourceId : collectionSource
+  const activeSection = sections.find(({ source }) => source.id === activeSource)
+  const catalogMissing = location.kind === 'catalog' && resolveMusicScope(sources).unavailableIds.length > 0
+  const missing = catalogMissing || (activeSource && !activeSection)
+  const remote = sources.jellyfin
+  const preview = sections.length > 1
+  const contextTitle =
+    location.kind === 'collection'
+      ? activeSection && !(activeSection.read.state === 'error' && !activeSection.read.page)
+        ? location.label
+        : location.destination.kind === 'album'
+          ? 'Album'
+          : 'Artist'
+      : location.kind === 'source' && location.sourceId !== 'local'
+        ? activeSection?.source.label || 'Jellyfin library'
+        : 'On your computer'
+
   return (
     <main id="library">
       <header class="library-header">
         <div class="heading-row">
           <h1>Jukebox</h1>
-          <span class="library-caption">Your music, everywhere.</span>
+          <SourcesPicker />
         </div>
-        <label class="library-source">
-          Music source
-          <select
-            aria-label="Music source"
-            value={state.source}
-            onChange$={(_, input) => runtime.value?.library.selectSource(input.value as 'local' | 'jellyfin')}
-          >
-            <option value="local">Local library</option>
-            <option value="jellyfin">Jellyfin music</option>
-          </select>
-        </label>
-        {state.source === 'jellyfin' && state.musicLibraries.length > 1 && (
-          <label class="library-source">
-            Music library
-            <select
-              aria-label="Music library"
-              value={state.musicLibrary}
-              onChange$={(_, input) => runtime.value?.library.selectSource('jellyfin', input.value)}
-            >
-              {state.musicLibraries.map((library) => (
-                <option key={library.id} value={library.id}>
-                  {library.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <form id="search-form" role="search" preventdefault:submit onSubmit$={() => runtime.value?.search()}>
+        <form
+          id="search-form"
+          role="search"
+          preventdefault:submit
+          onSubmit$={(_, form) => runtime.value?.search(String(new FormData(form).get('search') ?? ''))}
+        >
           <Icon name="search" />
           <input
             id="search"
+            name="search"
             type="search"
-            placeholder={`Search ${state.view}`}
+            placeholder={`Search ${libraryTitle(state).toLowerCase()}`}
             aria-label="Search library"
             value={state.search}
             onInput$={(_, input) => {
@@ -55,104 +198,59 @@ export const Library = component$(() => {
             <Icon name="arrow" />
           </button>
         </form>
-        <div id="context" hidden={!state.artist && !state.album}>
-          <button id="back" class="icon-button" type="button" aria-label="Back" onClick$={() => runtime.value?.back()}>
-            <Icon name="back" />
-          </button>
-          <strong id="context-label">
-            {detail([state.albumLabel || state.album, state.artistLabel || state.artist])}
-          </strong>
-        </div>
+        {location.kind !== 'catalog' && (
+          <div id="context">
+            <button
+              id="back"
+              class="icon-button"
+              type="button"
+              aria-label="Back"
+              onClick$={() => runtime.value?.back()}
+            >
+              <Icon name="back" />
+            </button>
+            <strong id="context-label">{contextTitle}</strong>
+          </div>
+        )}
         <div class="section-heading">
           <h2 id="view-title">{libraryTitle(state)}</h2>
           <div class="status-row">
             <p id="status" role="status">
-              {libraryStatus(state)}
+              {sections.some(({ read }) => 'page' in read && read.page?.offline) ? 'Offline' : ''}
             </p>
             <button
               id="refresh-library"
               class="icon-button"
               type="button"
               aria-label="Refresh library"
-              onClick$={() => runtime.value?.library.load(false, true)}
+              onClick$={() => runtime.value?.library.refresh()}
             >
               <Icon name="refresh" />
-            </button>
-            <button
-              id="library-retry"
-              class="quiet-action"
-              type="button"
-              hidden={!state.error}
-              onClick$={() => runtime.value?.library.load(false, true)}
-            >
-              Retry
             </button>
           </div>
         </div>
       </header>
-      <section id="items" aria-label={libraryTitle(state)} data-layout={state.view} aria-busy={state.loading}>
-        {state.view === 'albums' &&
-          state.albums.map((album, index) => (
-            <button
-              key={`${album.value}:${album.artistValue}:${index}`}
-              class="item album-item"
-              type="button"
-              onClick$={() => runtime.value?.navigate('tracks', album.artistValue, album.value)}
-            >
-              <Artwork url={albumArtwork(album)} />
-              <span class="item-copy">
-                <strong>{album.name}</strong>
-                <span>{detail([album.artist, album.date], 'Unknown artist')}</span>
-              </span>
-            </button>
-          ))}
-        {state.view === 'artists' &&
-          state.artists.map((artist, index) => (
-            <button
-              key={`${artist.value}:${index}`}
-              class="item artist-item"
-              type="button"
-              onClick$={() => runtime.value?.navigate('albums', artist.value)}
-            >
-              <Artwork class="artist-art" />
-              <span class="item-copy">
-                <strong>{artist.name}</strong>
-                <span hidden={state.source === 'jellyfin'}>
-                  {artist.albumCount} album{artist.albumCount === 1 ? '' : 's'} · {artist.trackCount} track
-                  {artist.trackCount === 1 ? '' : 's'}
-                </span>
-              </span>
-            </button>
-          ))}
-        {state.view === 'tracks' &&
-          state.tracks.map((track, index) => (
-            <button
-              key={`${track.id}:${index}`}
-              class={`item ${player.active?.id === track.id ? 'is-current' : ''}`}
-              data-track-id={track.id}
-              data-player-action="track"
-              data-index={index}
-              type="button"
-              disabled={!player.ready}
-            >
-              <Artwork url={trackArtwork(track)} />
-              <span class="item-copy">
-                <strong>{track.title || track.file}</strong>
-                <span>{detail([track.artist, track.album], 'Unknown artist')}</span>
-              </span>
-              <span class="item-duration">{track.duration}</span>
-            </button>
-          ))}
-      </section>
-      <button
-        id="load-more"
-        type="button"
-        hidden={!state.more}
-        disabled={state.loading}
-        onClick$={() => runtime.value?.library.load(true)}
-      >
-        Load more
-      </button>
+      <div id="items">
+        {sections.map((section) => (
+          <LibrarySection key={section.source.id} section={section} view={state.view} preview={preview} />
+        ))}
+        {missing && (
+          <div class="library-message">
+            <span role="status">
+              {remote.state === 'checking'
+                ? 'Checking Jellyfin…'
+                : remote.state === 'unavailable'
+                  ? remote.message
+                  : 'Enable the library for mobile sharing in desktop Library settings.'}
+            </span>
+            {remote.state !== 'checking' && (
+              <button class="quiet-action" type="button" onClick$={() => runtime.value?.library.discover()}>
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </main>
   )
 })
