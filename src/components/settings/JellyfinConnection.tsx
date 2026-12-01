@@ -1,9 +1,8 @@
 import { $, component$, useStore, useVisibleTask$ } from '@builder.io/qwik'
-import { Link, useNavigate } from '@builder.io/qwik-city'
+import { Link } from '@builder.io/qwik-city'
 import { jellyfinConnect, jellyfinDisconnect, jellyfinError, jellyfinStatus } from '~/services/jellyfin'
 
 export const JellyfinConnection = component$(() => {
-  const navigate = useNavigate()
   const state = useStore({
     server: '',
     username: '',
@@ -44,7 +43,7 @@ export const JellyfinConnection = component$(() => {
       state.connected = status.connected
       state.mobile = status.mobileEnabled
       if (!status.connected) throw new Error('Sign-in did not complete. Try again.')
-      await navigate('/jellyfin/')
+      state.error = status.warning || ''
     } catch (error) {
       state.connected = (await jellyfinStatus().catch(() => ({ connected: false }))).connected
       state.error = jellyfinError(error)
@@ -73,8 +72,8 @@ export const JellyfinConnection = component$(() => {
               : 'Connected for desktop listening. Mobile sharing is off.'}
           </p>
           <div class="settings-action-row">
-            <Link class="workspace-primary-action" href="/jellyfin/">
-              Browse music
+            <Link class="workspace-primary-action" href="/albums/">
+              Browse albums
             </Link>
             <button
               class="workspace-secondary-action"

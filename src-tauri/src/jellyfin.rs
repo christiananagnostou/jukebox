@@ -28,6 +28,8 @@ const MAX_TRACK_LOOKUP: usize = 32;
 mod artwork;
 #[path = "jellyfin_credentials.rs"]
 mod credentials;
+#[path = "jellyfin_playlists.rs"]
+pub mod playlists;
 use artwork::{ArtworkCache, Cover, CoverKey, MAX_COVER_BYTES};
 #[cfg(test)]
 use credentials::MemoryCredentials;
@@ -451,11 +453,14 @@ impl Session {
             .header("Authorization", self.authorization_header()))
     }
     fn source_id(&self, library: &str) -> String {
-        let key = match &self.identity {
+        format!("jf_{}_{library}", self.account_key())
+    }
+
+    fn account_key(&self) -> &str {
+        match &self.identity {
             AccountIdentity::Verified(account) => &account.key,
             AccountIdentity::Legacy(_) => &self.namespace,
-        };
-        format!("jf_{key}_{library}")
+        }
     }
 
     fn identity(&self, library: &str, item: &str) -> String {
@@ -547,6 +552,13 @@ async fn checked(
 async fn json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
 ) -> Result<T, JellyfinError> {
+    bounded_json(request, MAX_JSON).await
+}
+
+async fn bounded_json<T: serde::de::DeserializeOwned>(
+    request: reqwest::RequestBuilder,
+    max_bytes: usize,
+) -> Result<T, JellyfinError> {
     let mut response = checked(request.timeout(Duration::from_secs(20)).send().await).await?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
@@ -554,7 +566,7 @@ async fn json<T: serde::de::DeserializeOwned>(
         .await
         .map_err(|_| JellyfinError::unavailable())?
     {
-        if bytes.len() + chunk.len() > MAX_JSON {
+        if chunk.len() > max_bytes - bytes.len() {
             return Err(JellyfinError::invalid());
         }
         bytes.extend_from_slice(&chunk);
@@ -1601,3 +1613,7 @@ mod tests {
 #[cfg(test)]
 #[path = "jellyfin_tests.rs"]
 mod integration_tests;
+
+#[cfg(test)]
+#[path = "jellyfin_playlist_tests.rs"]
+mod playlist_tests;

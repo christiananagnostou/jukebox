@@ -1,8 +1,18 @@
 import { invoke } from '@tauri-apps/api/core'
 import type { Song } from '~/App'
 import { JellyfinBrowseCache } from '~/jellyfin/browse'
-import type { JellyfinItem, JellyfinLibrary, JellyfinStatus, JellyfinQuery, JellyfinPage } from '~/jellyfin/model'
+import type {
+  JellyfinItem,
+  JellyfinLibrary,
+  JellyfinStatus,
+  JellyfinQuery,
+  JellyfinPage,
+  JellyfinPlaylistDetail,
+  JellyfinPlaylistSummary,
+} from '~/jellyfin/model'
+import type { LiveOffsetPage } from './library-client'
 import type { JellyfinDestination } from './library-destination'
+import type { PlaylistPage, PlaylistPageQuery, PlaylistSummary } from './playlist-client'
 export * from '~/jellyfin/model'
 
 type SessionEvent = 'changing' | 'settled' | 'expired'
@@ -57,6 +67,23 @@ export const jellyfinQuery = (query: JellyfinQuery) =>
   readSession(() => invoke<JellyfinPage>('jellyfin_query', { query }))
 export const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>
   readSession(() => invoke<JellyfinItem>('jellyfin_collection', { id, kind }))
+export async function listJellyfinPlaylists(
+  query: PlaylistPageQuery & { q: string }
+): Promise<LiveOffsetPage<JellyfinPlaylistSummary>> {
+  const page = await readSession(() =>
+    invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>>>('list_jellyfin_playlists', { query })
+  )
+  return {
+    kind: 'live',
+    items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })),
+    itemIds: page.items.map(({ id }) => id),
+    total: page.total,
+  }
+}
+export const getJellyfinPlaylist = (id: string) =>
+  readSession(() => invoke<JellyfinPlaylistDetail>('get_jellyfin_playlist', { id }))
+export const copyJellyfinPlaylist = (id: string, revision: string, name: string) =>
+  readSession(() => invoke<PlaylistSummary>('copy_jellyfin_playlist', { id, revision, name }))
 export const jellyfinBrowseCache = new JellyfinBrowseCache(jellyfinQuery, jellyfinCollection)
 
 export async function jellyfinStatus(): Promise<JellyfinStatus> {

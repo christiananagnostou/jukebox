@@ -173,6 +173,16 @@ impl LibraryState {
             .await
     }
 
+    pub(crate) async fn create_copied_playlist(
+        &self,
+        name: String,
+        song_ids: Vec<String>,
+        tracks: std::collections::HashMap<String, crate::jellyfin::MusicItem>,
+    ) -> Result<PlaylistSummary, LibraryError> {
+        self.ensure_initialized().await?;
+        playlists::create_copied_playlist(&self.repository.pool(), name, song_ids, tracks).await
+    }
+
     pub async fn list_playlist_entries(
         &self,
         playlist_id: String,

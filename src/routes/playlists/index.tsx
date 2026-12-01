@@ -17,6 +17,8 @@ import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
 import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
 import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
+import JellyfinPlaylistIndex from '~/components/playlists/JellyfinPlaylistIndex'
+import JellyfinPlaylistView from '~/components/playlists/JellyfinPlaylistView'
 import M3uImportView from '~/components/playlists/M3uImportView'
 import SmartPlaylistView from '~/components/playlists/SmartPlaylistView'
 import { BUILT_IN_COLLECTIONS } from '~/components/playlists/built-in-collections'
@@ -27,6 +29,7 @@ import {
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { LIBRARY_SEARCH_DELAY_MS, LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
+import type { JellyfinPlaylistSummary } from '~/services/jellyfin'
 import { LOCAL_SOURCE, musicScope } from '~/services/music-sources'
 import { playbackSong } from '~/services/playback-view'
 import { type BuiltInCollectionKind, resolvePlaybackTracks } from '~/services/library-client'
@@ -107,7 +110,7 @@ export default component$(() => {
     renameName: '',
     selectedBuiltIn: '' as '' | BuiltInCollectionKind,
     selectedId: '',
-    selectedKind: '' as '' | PlaylistSummary['kind'],
+    selectedKind: '' as '' | PlaylistSummary['kind'] | 'jellyfin',
     selectedName: '',
     smartCreating: false,
   })
@@ -178,7 +181,7 @@ export default component$(() => {
     track(() => exportSummaryRef.value)?.focus()
   })
 
-  const selectPlaylist = $((playlist: PlaylistSummary) => {
+  const selectPlaylist = $((playlist: PlaylistSummary | JellyfinPlaylistSummary) => {
     state.error = ''
     state.notice = ''
     state.selectedBuiltIn = ''
@@ -189,6 +192,13 @@ export default component$(() => {
     state.selectedKind = playlist.kind
     state.selectedName = playlist.name
     state.renameName = playlist.name
+  })
+
+  const jellyfinPlaylistCopied = $(async (playlist: PlaylistSummary, copiedFrom: string) => {
+    void playlistPager.value?.reload()
+    if (state.selectedKind !== 'jellyfin' || state.selectedId !== copiedFrom) return
+    await selectPlaylist(playlist)
+    state.notice = `Copied ${playlist.entryCount} ${playlist.entryCount === 1 ? 'track' : 'tracks'} from Jellyfin.`
   })
 
   const selectBuiltIn = $((kind: BuiltInCollectionKind) => {
@@ -587,7 +597,23 @@ export default component$(() => {
             </div>
           </details>
 
-          <details class="playlist-section playlist-section-grow" open>
+          <div class="border-b border-gray-800 px-2 py-2">
+            <input
+              type="search"
+              class={`${INPUT_CLASS} w-full`}
+              aria-label="Search playlist names"
+              placeholder="Search playlists"
+              value={nameSearch.value}
+              maxLength={LIBRARY_SEARCH_MAX_LENGTH}
+              onInput$={(_, input) => (nameSearch.value = input.value)}
+            />
+          </div>
+
+          <details
+            class="playlist-section playlist-section-grow"
+            style={{ '--playlist-index-content-height': `${Math.max(2, playlists.total) * PLAYLIST_ROW_HEIGHT}px` }}
+            open
+          >
             <summary class="playlist-section-summary">
               <span>Your playlists</span>
               <span class="playlist-section-count">{playlists.total.toLocaleString()}</span>
@@ -595,17 +621,6 @@ export default component$(() => {
                 ›
               </span>
             </summary>
-            <div class="px-2 py-1">
-              <input
-                type="search"
-                class={`${INPUT_CLASS} w-full`}
-                aria-label="Search playlist names"
-                placeholder="Search playlists"
-                value={nameSearch.value}
-                maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-                onInput$={(_, input) => (nameSearch.value = input.value)}
-              />
-            </div>
             <div class="relative min-h-0 flex-1">
               {playlists.status === 'ready' && playlists.total === 0 && (
                 <p class="p-4 text-sm leading-relaxed text-slate-400">
@@ -646,6 +661,12 @@ export default component$(() => {
               />
             </div>
           </details>
+          <JellyfinPlaylistIndex
+            search={nameSearch.value}
+            selectedId={state.selectedId}
+            disabled={busy.value}
+            onSelect$={selectPlaylist}
+          />
         </aside>
 
         <div class="flex min-h-0 min-w-0 flex-col">
@@ -671,6 +692,12 @@ export default component$(() => {
                 <p class="mt-2">Choose one from the list or create a new collection.</p>
               </div>
             </div>
+          ) : state.selectedKind === 'jellyfin' ? (
+            <JellyfinPlaylistView
+              key={state.selectedId}
+              playlist={{ id: state.selectedId, kind: 'jellyfin', name: state.selectedName }}
+              onCopied$={jellyfinPlaylistCopied}
+            />
           ) : state.selectedKind === 'smart' ? (
             <SmartPlaylistView
               playlistId={state.selectedId}

@@ -2539,11 +2539,12 @@ select.app-form-control {
 
 .playlist-section-grow {
   min-height: 0;
-  flex: 1;
 }
 
 .playlist-section-grow[open] {
   display: flex;
+  min-height: min(82px, 20vh);
+  flex: 0 1 calc(38px + var(--playlist-index-content-height));
   flex-direction: column;
 }
 

@@ -55,7 +55,7 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - Both fixture browsers rendered local Albums using one album query and zero song queries before a held Jellyfin read settled. A newer search reached both sources before the older Jellyfin response was released. The 8,000-song fixture used fewer than 60 rendered song rows, including when navigating to track 541. Back restored the scope, scroll, focus, and search. Scope changes left the active track playing.
 - Source refresh retains confirmed rows until replacement. Tests exercise six refresh and search interleavings, independent cache invalidation, offset overlap at an unchanged total, and expiry while an exact Jellyfin collection is open. The legacy Jellyfin URLs still resolve.
 - The desktop suite passed 32 Chromium and WebKit cases. Computer Use confirmed matching column positions at 1280 × 720 and focus restoration after returning from an exact artist. The 100,000-track native reference reported 0.61 ms p95 for the first Songs page, 0.84 ms for search, and 80.15 ms for the first Albums page. These are local fixture results.
-- Source-aware manual playlists, Favorites, and history are verified below. Read-only provider playlists and iPhone source parity remain open.
+- Source-aware manual playlists, Favorites, history, and read-only Jellyfin playlists are implemented below. The private iPhone experience remains open.
 
 ## Verified Songs playback continuation
 
@@ -69,7 +69,7 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - The source picker filters the playlist list by membership. Empty lists remain reachable. Opening a playlist keeps all entries in authored order. Searching saved tracks changes the visible rows while selecting a match still plays its exact occurrence in the full order. Local smart rules retain their original behavior and are marked On this device.
 - Playlist rows read Jellyfin metadata only for the visible range and clear it when authorization changes. Both browsers played local audio while a Jellyfin metadata request was held, and restored the same remote occurrences after sign-in. The native fixture confirmed that a forbidden track lookup leaves the active Jellyfin session intact.
 - The native 10,005-entry fixture prepared contexts of up to 10,000 IDs in 10 to 22 ms across three selected positions in a debug build. An occurrence beyond the cap starts its own bounded window. M3U8 preview and export apply the same local-path eligibility check and count all remote occurrences as omitted.
-- The current layer covers Jukebox-owned manual playlists. Provider-owned lists still need compatibility tests against the authenticated ordered-items endpoint, including duplicate occurrences, mixed media, and forbidden responses. [Jellyfin playlist controller](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/PlaylistsController.cs)
+- Jukebox-owned manual playlists share the same page with the read-only Jellyfin lists described below.
 
 ## Verified favorites and listening history
 
@@ -78,6 +78,13 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - The native test enumerates all 16 commit and cancel traces over four Jellyfin tracks and checks the exact saved history after each transition. The collection tests check verified aliases, source filters, unavailable metadata, and atomic rating changes. Browser tests cover keyboard navigation, sign-out and reconnect, and a held rating read that completes after the user switches tracks.
 - A favorite past position `offset + limit` in either indexed input already has at least that many entries ahead of it in the combined order. The query can bound both inputs before joining metadata. Every offset and page size in the mixed fixture produces the same slice as the complete order.
 - On the 100,000-track release fixture, Recently Played went from 35.74 to 16.74 ms p95 and Most Played from 31.43 to 14.42 ms p95. Never Played measured 65.33 ms p95. The index and bounded merge cut the initial Favorites implementation from 95.73 to 2.78 ms p95. These timings measure native query and page construction on the local fixture.
+
+## Read-only Jellyfin playlists
+
+- Playlists shows an independent **Jellyfin** group when the scope includes an available Jellyfin music library. The playlist-name search covers both groups. Jellyfin 10.10.7 and 10.11.0 check the authenticated caller’s access before returning ordered, visible playlist items. Jukebox verifies each audio item using the account’s authorized music roots. [Jellyfin 10.10.7 playlist controller](https://github.com/jellyfin/jellyfin/blob/v10.10.7/Jellyfin.Api/Controllers/PlaylistsController.cs), [Jellyfin 10.11.0 playlist controller](https://github.com/jellyfin/jellyfin/blob/v10.11.0/Jellyfin.Api/Controllers/PlaylistsController.cs)
+- A successful Jellyfin sign-in is confirmed in Library settings, where Browse albums opens the shared Albums screen with the current source preference.
+- Each occurrence gets its own position, including duplicates and file-backed entries with no server occurrence ID. The playback index equals the number of playable positions before the selected row. Searching changes the rows on screen and preserves their positions. Copy to Jukebox previews the playable and skipped counts, rechecks the ordered snapshot, then creates an editable Jukebox playlist in one SQLite transaction. Denial and changed order leave the database untouched. [Native adapter](../src-tauri/src/jellyfin_playlists.rs), [occurrence mapping](../src/jellyfin/playlists.ts)
+- The loopback fixture checked a non-admin account, two music roots, forbidden lists, changed order, unavailable audio, and mixed media. A 1,024-occurrence snapshot with 96 distinct tracks took five authenticated reads and about 29 ms on loopback. The serialized snapshot was 106 KB. Generated tests covered every five-entry sequence over two playable identities and two unavailable states. The current snapshot limit is 10,000 items. Live verification on a deployed Jellyfin server is still open.
 
 ## Delivery sequence
 
