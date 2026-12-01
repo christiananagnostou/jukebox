@@ -45,7 +45,7 @@ describe('playbackSourceCopy', () => {
     expect(playbackSourceCopy({ kind: 'artist', label: 'Miles Davis' }, songs).href).toBe(
       `/artists/view/#id=${artistId}`
     )
-    expect(playbackSourceCopy({ kind: 'library', label: 'Library' }, songs).href).toBe('/jellyfin/#view=tracks')
+    expect(playbackSourceCopy({ kind: 'library', label: 'Library' }, songs).href).toBe('/songs/')
     expect(playbackSourceCopy({ kind: 'album', label: 'Kind of Blue' }, [...songs, song('local')]).href).toBe(
       '/albums/'
     )
@@ -56,7 +56,7 @@ describe('playbackSourceCopy', () => {
       { ...song('jf_1234567890abcdef_a1_aa'), jellyfinAlbumId: 'jf_1234567890abcdef_a1_ab' },
       { ...song('jf_1234567890abcdef_a1_ba'), jellyfinAlbumId: 'jf_1234567890abcdef_a1_bb' },
     ]
-    expect(playbackSourceCopy(undefined, songs).href).toBe('/jellyfin/#view=albums')
+    expect(playbackSourceCopy(undefined, songs).href).toBe('/albums/')
   })
   it.each([
     [{ kind: 'album', label: 'Kind of Blue' }, 'From Kind of Blue', 'Continuing this album'],

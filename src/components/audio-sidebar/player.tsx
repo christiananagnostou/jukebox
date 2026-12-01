@@ -10,7 +10,6 @@ import { jellyfinBrowseCache } from '~/services/jellyfin'
 import { updateFavoriteRating } from '~/services/library-db'
 import {
   artistCredits,
-  jellyfinBrowseHref,
   jellyfinDestination,
   libraryDestinationHref,
   trackMetadataDestinations,
@@ -100,12 +99,9 @@ export default component$(() => {
     }, 200)
     cleanup(() => clearTimeout(timer))
   })
-  const songLibraryHref = useComputed$(() =>
-    current.value?.id.startsWith('jf_') ? jellyfinBrowseHref('tracks') : '/songs/'
-  )
   const trackHref = useComputed$(() => {
     const album = destinations.value.album
-    return album && 'source' in album ? libraryDestinationHref(album) : songLibraryHref.value
+    return album && 'source' in album ? libraryDestinationHref(album) : '/songs/'
   })
   const nextFavorite = useComputed$(() =>
     current.value ? (((current.value.favorRating + 1) % 3) as Song['favorRating']) : 0
@@ -169,7 +165,7 @@ export default component$(() => {
             </MetadataLink>
           ) : (
             <PlaybackLink
-              href={songLibraryHref.value}
+              href="/songs/"
               ariaLabel={`Find ${current.value.title} in the library`}
               title="Find in library"
               class="playback-artwork-link mx-auto block max-w-[240px] overflow-hidden rounded-sm bg-slate-900 shadow-[0_14px_32px_rgba(0,0,0,0.22)]"

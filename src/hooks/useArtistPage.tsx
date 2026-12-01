@@ -34,7 +34,7 @@ export function useArtistPage(store: Store, storeActions: StoreActions) {
         const artist = aggregateItemAt(store.artistView.artists, artistIdx)
         if (!artist) return
         store.artistView.albumIdx = 0
-        const q = store.searchTerms.local ?? ''
+        const q = store.catalogSearch
         await storeActions.playSelection(
           $(async (signal: AbortSignal) => ({
             songs: await loadTrackSelection({ artist: artist.value, direction: 'asc', q, sort: 'default' }, { signal }),

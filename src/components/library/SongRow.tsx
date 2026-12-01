@@ -41,6 +41,7 @@ export const SongRow = component$<SongRowProps>(
       <div
         role="row"
         aria-rowindex={index + 2}
+        data-catalog-item={song.id}
         data-selected={selected ? 'true' : undefined}
         data-playing={playing ? 'true' : undefined}
         style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }}

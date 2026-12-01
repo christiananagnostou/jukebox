@@ -1,7 +1,7 @@
 import {
   AGGREGATE_PAGE_SIZE,
   type AggregateCatalogSnapshot,
-  type AggregatePage,
+  type LiveOffsetPage,
   type AggregateQuery,
 } from '~/services/library-client'
 import type { JellyfinDestination } from '~/services/library-destination'
@@ -38,14 +38,13 @@ export function applyBrowseSearch(
 // Capture scope once per controller: old responses cannot leak into a new view.
 export function jellyfinPageFetcher(
   scope: BrowseScope,
-  revision: number,
   queryItems: FetchPage
-): (query: AggregateQuery) => Promise<AggregatePage<JellyfinItem>> {
+): (query: AggregateQuery) => Promise<LiveOffsetPage<JellyfinItem>> {
   const context = queryScope(scope)
-  return async ({ offset, limit }) => ({
-    ...(await queryItems({ ...context, offset, limit })),
-    revision,
-  })
+  return async ({ offset, limit }) => {
+    const page = await queryItems({ ...context, offset, limit })
+    return { ...page, kind: 'live', itemIds: page.items.map((item) => item.id) }
+  }
 }
 
 type CachedPage = {
@@ -98,6 +97,14 @@ class RecentReads<Value> {
     return request
   }
 
+  clearMatching(match: (key: string) => boolean): void {
+    for (const key of [...this.values.keys(), ...this.pending.keys()]) {
+      if (!match(key)) continue
+      this.values.delete(key)
+      this.pending.delete(key)
+    }
+  }
+
   clear(): void {
     this.values.clear()
     this.pending.clear()
@@ -110,8 +117,7 @@ const collectionKey = ({ kind, id }: JellyfinDestination) => `${kind}:${id}`
 export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
-  private readonly prefetching = new Set<string>()
-  private generation = 0
+  private readonly prefetching = new Map<string, symbol>()
 
   constructor(
     private readonly fetchPage: FetchPage,
@@ -125,7 +131,7 @@ export class JellyfinBrowseCache {
   async load(query: JellyfinQuery): Promise<JellyfinPage> {
     const scope = jellyfinScopeKey(query)
     const { offset, limit } = query
-    const entry = await this.pages.load(JSON.stringify([scope, offset, limit]), async () => ({
+    const entry = await this.pages.load(JSON.stringify([query.library, scope, offset, limit]), async () => ({
       scope,
       offset,
       limit,
@@ -146,12 +152,12 @@ export class JellyfinBrowseCache {
     const identity = parseJellyfinId(destination.id)
     const key = collectionKey(destination)
     if (!identity || this.prefetching.has(key) || this.prefetching.size >= MAX_PREFETCHES) return
-    const generation = this.generation
-    this.prefetching.add(key)
+    const request = Symbol()
+    this.prefetching.set(key, request)
     try {
       // Verify the exact identity in the native session before warming the scoped rows.
       await this.loadCollection(destination)
-      if (generation !== this.generation) return
+      if (this.prefetching.get(key) !== request) return
       await this.load({
         library: identity.library,
         kind: destination.kind === 'album' ? 'tracks' : 'albums',
@@ -164,11 +170,11 @@ export class JellyfinBrowseCache {
     } catch {
       // Opening the page retries the read and reports any error there.
     } finally {
-      this.prefetching.delete(key)
+      if (this.prefetching.get(key) === request) this.prefetching.delete(key)
     }
   }
 
-  snapshot(scope: BrowseScope, revision: number): AggregateCatalogSnapshot<JellyfinItem> | undefined {
+  snapshot(scope: BrowseScope): AggregateCatalogSnapshot<JellyfinItem> | undefined {
     const key = jellyfinScopeKey(scope)
     const retained = this.pages
       .freshEntries()
@@ -176,16 +182,33 @@ export class JellyfinBrowseCache {
     const first = retained.find(([, entry]) => entry.offset === 0)?.[1]
     if (!first) return
     const pages: Record<string, JellyfinItem[]> = {}
-    for (const [cacheKey, entry] of retained) {
-      if (entry.page.total !== first.page.total) continue
-      pages[String(entry.offset / AGGREGATE_PAGE_SIZE)] = entry.page.items
+    const liveIdsByPage: Record<string, string[]> = {}
+    const seen = new Set<string>()
+    for (const [cacheKey, entry] of retained.sort((a, b) => a[1].offset - b[1].offset)) {
+      const ids = entry.page.items.map((item) => item.id)
+      if (entry.page.total !== first.page.total || new Set(ids).size !== ids.length || ids.some((id) => seen.has(id))) {
+        // An overlap invalidates this result set, even when the total is unchanged.
+        this.pages.clearMatching((candidate) => JSON.parse(candidate)[1] === key)
+        return undefined
+      }
+      const index = String(entry.offset / AGGREGATE_PAGE_SIZE)
+      for (const id of ids) seen.add(id)
+      pages[index] = entry.page.items
+      liveIdsByPage[index] = ids
       this.pages.get(cacheKey)
     }
-    return { pages, revision, total: first.page.total }
+    return pages['0'] ? { pages, liveIdsByPage, revision: 0, total: first.page.total } : undefined
+  }
+
+  clearSource(source: { libraryId: string }): void {
+    const sameLibrary = (key: string) => parseJellyfinId(key.split(':')[1])?.library === source.libraryId
+    this.pages.clearMatching((key) => JSON.parse(key)[0] === source.libraryId)
+    this.collections.clearMatching(sameLibrary)
+    for (const key of this.prefetching.keys()) if (sameLibrary(key)) this.prefetching.delete(key)
   }
 
   clear(): void {
-    this.generation += 1
+    this.prefetching.clear()
     this.pages.clear()
     this.collections.clear()
   }

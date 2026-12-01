@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import type { Store, StoreActions } from '~/App'
 import { matchesNavigationShortcut, NAVIGATION_COMMANDS } from '~/services/app-commands'
 import { lastLoadedLibraryIndex, librarySongAt } from '~/services/library-client'
+import { resolveMusicScope, scopeIncludesLocal } from '~/services/music-sources'
 import { keyboardTargetOwnsKey } from '~/services/search-shortcut'
 
 import { useArtistPage } from './useArtistPage'
@@ -28,7 +29,11 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
       if (keyboardTargetOwnsKey(keyboardEvent)) return
       const pathname = location.url.pathname.replace(/\/$/, '')
 
-      if (pathname === '/songs') {
+      if (
+        pathname === '/songs' &&
+        scopeIncludesLocal(store.musicSources) &&
+        resolveMusicScope(store.musicSources).sources.length === 1
+      ) {
         if (key === 'j') libraryActions.highlightDown()
         if (key === 'k') libraryActions.highlightUp()
         if (key === 'Enter') libraryActions.playHighlighted()
@@ -43,7 +48,11 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
         }
       }
 
-      if (pathname === '/artists') {
+      if (
+        pathname === '/artists' &&
+        scopeIncludesLocal(store.musicSources) &&
+        resolveMusicScope(store.musicSources).sources.length === 1
+      ) {
         if (key === 'j') artistActions.moveCursorDown()
         if (key === 'k') artistActions.moveCursorUp()
         if (key === 'l') artistActions.moveCursorRight()

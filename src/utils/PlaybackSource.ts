@@ -1,10 +1,5 @@
 import type { PlaybackSource, Song } from '~/App'
-import {
-  jellyfinBrowseHref,
-  jellyfinDestination,
-  libraryDestinationHref,
-  trackMetadataDestinations,
-} from '~/services/library-destination'
+import { jellyfinDestination, libraryDestinationHref, trackMetadataDestinations } from '~/services/library-destination'
 
 export interface PlaybackSourceCopy {
   description: string
@@ -34,7 +29,7 @@ export function playbackSourceCopy(source: PlaybackSource | undefined, songs: So
       })
     )
       return libraryDestinationHref(first)
-    return jellyfinBrowseHref(tab)
+    return `/${tab}/`
   }
   if (source?.kind === 'album') {
     return {
@@ -63,7 +58,7 @@ export function playbackSourceCopy(source: PlaybackSource | undefined, songs: So
     return {
       heading: 'From your library',
       description: 'Continuing your current library order',
-      href: remote ? jellyfinBrowseHref('tracks') : '/',
+      href: '/songs/',
     }
   }
 
@@ -80,6 +75,6 @@ export function playbackSourceCopy(source: PlaybackSource | undefined, songs: So
   return {
     heading: 'From your library',
     description: 'Continuing your current library order',
-    href: remote ? jellyfinBrowseHref('tracks') : '/',
+    href: '/songs/',
   }
 }

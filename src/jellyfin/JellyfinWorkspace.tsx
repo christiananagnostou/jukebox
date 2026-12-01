@@ -14,9 +14,7 @@ import { AlbumCard, AlbumCardPlaceholder } from '~/components/library/AlbumCard'
 import { AlbumGrid } from '~/components/library/AlbumGrid'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import { BrowseRow, BROWSE_ROW_HEIGHT } from '~/components/library/BrowseRow'
-import { SONG_COLUMNS } from '~/components/library/columns'
-import { SongRow } from '~/components/library/SongRow'
-import { SongTable, SONG_ROW_HEIGHT } from '~/components/library/SongTable'
+import { JellyfinSongTable } from '~/components/library/JellyfinSongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { MusicNote } from '~/components/svg/MusicNote'
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
@@ -47,6 +45,7 @@ import {
   jellyfinLibraries,
   jellyfinSong,
   jellyfinStatus,
+  subscribeJellyfinSession,
   type JellyfinItem,
   type JellyfinQuery,
   parseJellyfinId,
@@ -54,8 +53,6 @@ import {
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { JellyfinWorkspaceContext } from './workspace'
 
-const SONGS = ['title', 'artist', 'album', 'duration', 'queue'] as const
-const ALBUM_SONGS = ['track', ...SONGS] as const
 const DETAIL_LOADING_DELAY_MS = 200
 
 function emptyCatalog(): AggregateCatalogState<JellyfinItem> {
@@ -99,9 +96,12 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     const cache = jellyfinBrowseCache
     const destination = state.destination
     const keepVisible = refresh && !state.loading && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
-    if (refresh) cache.clear()
+    if (refresh) {
+      if (state.library) cache.clearSource({ libraryId: state.library })
+      else cache.clear()
+    }
     const known = destination ? (state.collection ?? cache.collection(destination)) : undefined
-    const cached = !discover && state.library ? cache.snapshot(state, request) : undefined
+    const cached = !discover && state.library ? cache.snapshot(state) : undefined
     state.loading = !keepVisible && !(cached && (!destination || known))
     state.refreshing = refresh
     state.error = ''
@@ -139,9 +139,9 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
       state.collection = known
       const key = jellyfinScopeKey(state)
       const query = { direction: 'asc', q: state.search } as const
-      const fetch = jellyfinPageFetcher(state, request, (request) => cache.load(request))
+      const fetch = jellyfinPageFetcher(state, (request) => cache.load(request))
       const rows = async () => {
-        const snapshot = cached ?? (!refresh ? cache.snapshot(state, request) : undefined)
+        const snapshot = cached ?? (!refresh ? cache.snapshot(state) : undefined)
         if (snapshot) return snapshot
         const next = emptyCatalog()
         const loader = new AggregatePager(next, fetch)
@@ -152,7 +152,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           await loader.ensureRange(start, end)
         }
         if (next.error) throw new Error(next.error)
-        return next
+        return loader.snapshot()
       }
       const [collection, snapshot] = await Promise.all([
         destination && (!known || refresh) ? cache.loadCollection(destination) : known,
@@ -186,6 +186,35 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
       }
     }
   })
+  useVisibleTask$(
+    ({ cleanup }) => {
+      cleanup(
+        subscribeJellyfinSession((event) => {
+          if (event === 'settled') {
+            void load(true)
+            return
+          }
+          generation.value += 1
+          playbackGeneration.value += 1
+          pager.value?.dispose()
+          pager.value = undefined
+          connection.connected = false
+          connection.checked = false
+          connection.roots = []
+          connection.library = ''
+          state.collection = undefined
+          state.loading = false
+          state.refreshing = false
+          state.error = ''
+          state.playbackError = ''
+          state.pendingAlbum = ''
+          state.viewKey = ''
+          Object.assign(catalog, emptyCatalog())
+        })
+      )
+    },
+    { strategy: 'document-ready' }
+  )
   useVisibleTask$(({ cleanup, track }) => {
     const pending = track(() => state.loading)
     const detail = track(() => props.collectionKind)
@@ -326,17 +355,9 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     visibleRange.value = { start, end }
     return pager.value?.ensureRange(start, end)
   })
-  const queueSong = $(async (item: JellyfinItem) => {
-    try {
-      await actions.enqueueSong(jellyfinSong(item))
-    } catch (error) {
-      state.playbackError = jellyfinError(error)
-    }
-  })
   const showResults =
     !state.loading && connection.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
   const showLoading = state.loading && (!props.collectionKind || detailLoading.value)
-  const trackColumns = state.album ? ALBUM_SONGS : SONGS
   const backHref = props.collectionKind === 'artist' ? '/artists/' : '/albums/'
   const invalidDestination = props.collectionKind && state.initialized && !state.destination
   const browseTabs =
@@ -617,43 +638,19 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                 />
               </div>
             ) : (
-              <div class="jellyfin-songs" data-album={state.album ? 'true' : undefined}>
-                <SongTable
-                  key={state.viewKey}
-                  label={state.collection ? `${state.collection.name} tracks` : 'Jellyfin songs'}
-                  count={catalog.total}
-                  initialScrollTop={state.restoreTop}
-                  onScrollPositionChange={rememberScroll}
-                  onRangeChange={loadRange}
-                  renderItem={component$(({ index, style }) => {
-                    const item = aggregateItemAt(catalog, index)
-                    if (!item) return <div style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
-                    return (
-                      <SongRow
-                        key={item.id}
-                        index={index}
-                        style={style}
-                        song={jellyfinSong(item)}
-                        columns={trackColumns}
-                        playing={store.playback.current?.id === item.id}
-                        onPlay$={$(() => playSong(item, index))}
-                        onQueue$={$(() => queueSong(item))}
-                      />
-                    )
-                  })}
-                  renderHeader={component$(() =>
-                    trackColumns.map((column) =>
-                      column === 'queue' ? (
-                        <span key={column} role="columnheader" aria-label="Queue" />
-                      ) : (
-                        <span key={column} role="columnheader" class="songs-column-label">
-                          {SONG_COLUMNS.find((candidate) => candidate.id === column)?.label}
-                        </span>
-                      )
-                    )
-                  )}
-                />
-              </div>
+              <JellyfinSongTable
+                key={state.viewKey}
+                catalog={catalog}
+                label={state.collection ? `${state.collection.name} tracks` : 'Jellyfin songs'}
+                album={Boolean(state.album)}
+                initialScrollTop={state.restoreTop}
+                onScrollPositionChange$={rememberScroll}
+                onRangeChange$={loadRange}
+                onPlay$={playSong}
+                onQueueError$={$((error) => {
+                  state.playbackError = jellyfinError(error)
+                })}
+              />
             )}
             {(catalog.error || state.error) && (
               <div class="jellyfin-scroll-error" role="alert">

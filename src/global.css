@@ -277,9 +277,12 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.jellyfin-songs {
+:is(.jellyfin-songs, .source-browse-preview .songs-table) {
   --song-grid: 24px var(--album-track-column,) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 88px 40px;
   --song-min-width: 29rem;
+}
+
+.jellyfin-songs {
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2978,24 +2981,33 @@ html,
   }
 }
 
-.source-album-grid {
+.source-browse-full {
   display: flex;
   min-height: 0;
   flex: 1;
   flex-direction: column;
 }
 
-.source-album-sections {
+.source-browse-sections {
   min-height: 0;
   flex: 1;
   overflow: auto;
+  overscroll-behavior: none;
 }
 
-.source-album-preview + .source-album-preview {
+.source-browse-preview + .source-browse-preview {
   border-top: 1px solid var(--app-border);
 }
 
-.source-album-heading {
+.source-browse-preview .songs-table {
+  height: auto;
+}
+
+.source-browse-preview .library-browse-row {
+  padding-inline: 1rem;
+}
+
+.source-browse-heading {
   display: flex;
   min-height: 2.625rem;
   align-items: center;
@@ -3003,7 +3015,7 @@ html,
   padding: 0.5rem 1rem;
 }
 
-.source-album-heading h2 {
+.source-browse-heading h2 {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3012,22 +3024,25 @@ html,
   font-weight: 600;
 }
 
-.source-album-heading button {
+.source-browse-actions {
+  display: flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
   margin-inline-start: auto;
 }
 
-:is(.source-album-heading, .source-album-message) .page-utility-button {
+:is(.source-browse-heading, .source-browse-message) .page-utility-button {
   padding: 0.3rem 0.5rem;
   border-radius: 4px;
   color: var(--app-accent);
   font-size: 0.75rem;
 }
 
-:is(.source-album-heading, .source-album-message) .page-utility-button:hover {
+:is(.source-browse-heading, .source-browse-message) .page-utility-button:hover {
   background: color-mix(in srgb, var(--app-accent) 12%, transparent);
 }
 
-:is(.source-album-heading, .source-album-message) .page-utility-button:focus-visible {
+:is(.source-browse-heading, .source-browse-message) .page-utility-button:focus-visible {
   outline: 2px solid var(--app-accent);
   outline-offset: 1px;
 }
@@ -3039,7 +3054,7 @@ html,
   padding: 0 1rem 1rem;
 }
 
-.source-album-message {
+.source-browse-message {
   display: flex;
   align-items: center;
   flex-wrap: wrap;

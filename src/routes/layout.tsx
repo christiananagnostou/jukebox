@@ -25,11 +25,12 @@ import AudioSidebar from '~/components/audio-sidebar'
 import { ArtistPageState } from '~/hooks/useArtistPage'
 import { LibraryStore } from '~/hooks/useLibraryPage'
 import { useAudioPlayer } from '~/hooks/useAudioPlayer'
+import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
 import { useMusicSources } from '~/hooks/useMusicSources'
 import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
 import { useLibraryCatalog } from '~/services/library-client'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
-import { createMusicSources } from '~/services/music-sources'
+import { createMusicSources, scopeIncludesLocal } from '~/services/music-sources'
 import { createPlaybackViewState } from '~/services/playback-view'
 
 export const StoreContext = createContextId<Store>('store-context')
@@ -50,6 +51,7 @@ export default component$(() => {
       musicSources: createMusicSources(),
       playback: createPlaybackViewState(),
       sorting: 'default',
+      catalogSearch: '',
       searchTerms: {},
       settings: {
         closeOnX: false,
@@ -85,6 +87,7 @@ export default component$(() => {
   })
   useContextProvider(JellyfinWorkspaceContext, { connection: jellyfinConnection })
 
+  useCommittedCatalogSearch(store)
   const audioActions = useAudioPlayer(store)
   const sourceActions = useMusicSources(store)
   const location = useLocation()
@@ -99,7 +102,12 @@ export default component$(() => {
     },
     { strategy: 'document-ready' }
   )
-  const songsPage = useComputed$(() => /^\/songs\/?$/.test(location.url.pathname))
+  const songsPage = useComputed$(
+    () =>
+      /^\/songs\/?$/.test(location.url.pathname) &&
+      store.musicSources.preference.state === 'ready' &&
+      scopeIncludesLocal(store.musicSources)
+  )
   const libraryActions = useLibraryCatalog(store, songsPage)
   const storeActions: StoreActions = { ...audioActions, ...libraryActions, ...sourceActions }
   useContextProvider(StoreActionsContext, storeActions)

@@ -1,5 +1,7 @@
 import { libraryDestinationParameters, parseJellyfinDestination, parseLibraryDestination } from './library-destination'
 
+export const CATALOG_SEARCH_KEY = 'catalog'
+export const FOLDERS_SEARCH_KEY = 'folders'
 export const LIBRARY_SEARCH_DELAY_MS = 120
 export const LIBRARY_SEARCH_MAX_LENGTH = 256
 
@@ -10,10 +12,9 @@ interface SearchScope {
 
 export function librarySearchScope(url: URL): SearchScope | undefined {
   const path = url.pathname.replace(/\/$/, '')
-  if (path === '/jellyfin') return { key: 'jellyfin', placeholder: 'Search your library' }
-  if (path === '/songs' || path === '/albums' || path === '/artists')
-    return { key: 'local', placeholder: 'Search your library' }
-  if (path === '/storage') return { key: 'local', placeholder: 'Search folders' }
+  if (path === '/songs' || path === '/albums' || path === '/artists' || path === '/jellyfin')
+    return { key: CATALOG_SEARCH_KEY, placeholder: 'Search your library' }
+  if (path === '/storage') return { key: FOLDERS_SEARCH_KEY, placeholder: 'Search folders' }
 
   for (const kind of ['album', 'artist'] as const) {
     const placeholder = kind === 'album' ? 'Search this album' : 'Search this artist'
