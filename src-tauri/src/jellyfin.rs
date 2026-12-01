@@ -141,7 +141,7 @@ pub struct JellyfinError {
     pub message: &'static str,
 }
 impl JellyfinError {
-    fn new(code: &'static str, message: &'static str) -> Self {
+    pub(crate) fn new(code: &'static str, message: &'static str) -> Self {
         Self { code, message }
     }
     fn disconnected() -> Self {
@@ -1118,6 +1118,18 @@ impl JellyfinState {
             return;
         };
         sources.retain(|source| session.parse_identity(&format!("{source}_0")).is_ok());
+    }
+
+    pub(crate) async fn favorite_track_id(&self, id: &str) -> Result<String, JellyfinError> {
+        let session = self.session(false).await?;
+        let (root, item) = session.parse_identity(id)?;
+        if !matches!(session.identity, AccountIdentity::Verified(_)) {
+            return Err(JellyfinError::new(
+                "unverified_account",
+                "Reconnect to a verifiable Jellyfin account to rate this track.",
+            ));
+        }
+        Ok(session.identity(root, item))
     }
 
     pub(crate) async fn playlist_tracks(

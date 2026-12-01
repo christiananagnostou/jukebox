@@ -9,20 +9,26 @@ export interface BuiltInCollectionDefinition {
 
 export const BUILT_IN_COLLECTIONS: readonly BuiltInCollectionDefinition[] = [
   {
-    description: 'Tracks ordered by their latest successful playback start.',
-    emptyMessage: 'Play a track to start building local listening history.',
+    description: 'Favorites you’ve marked in Jukebox.',
+    emptyMessage: 'Use the star in Now Playing to add a favorite.',
+    kind: 'favorites',
+    label: 'Favorites',
+  },
+  {
+    description: 'Your latest plays in Jukebox.',
+    emptyMessage: 'Play a track to start building your listening history.',
     kind: 'recently_played',
     label: 'Recently Played',
   },
   {
-    description: 'Tracks ordered by completed plays, with recent plays breaking ties.',
+    description: 'Tracks ranked by completed plays in Jukebox.',
     emptyMessage: 'Completed plays will appear here.',
     kind: 'most_played',
     label: 'Most Played',
   },
   {
-    description: 'Available library tracks with no retained successful playback start.',
-    emptyMessage: 'Every available library track has been played.',
+    description: 'Tracks on this device without an entry in your retained Jukebox history.',
+    emptyMessage: 'No unplayed tracks in your local library.',
     kind: 'never_played',
     label: 'Never Played',
   },

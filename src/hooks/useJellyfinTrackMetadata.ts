@@ -3,14 +3,9 @@ import { $, noSerialize, useContext, useSignal, useVisibleTask$, type NoSerializ
 import type { PlaybackTrackView } from '~/App'
 import { StoreContext } from '~/routes/layout'
 import { jellyfinResolveTracks, jellyfinSong, subscribeJellyfinSession } from '~/services/jellyfin'
-import { LOCAL_SOURCE } from '~/services/music-sources'
 import { PlaybackMetadata } from '~/services/playback-metadata'
-import { playlistEntryAt, type PlaylistCatalogState, type PlaylistEntry } from '~/services/playlist-client'
 
-export function usePlaylistTrackMetadata(
-  entries: PlaylistCatalogState<PlaylistEntry>,
-  range: Signal<{ start: number; end: number }>
-) {
+export function useJellyfinTrackMetadata(retainedIds: Signal<string[]>, visibleIds = retainedIds) {
   const store = useContext(StoreContext)
   const cache = useSignal<NoSerialize<PlaybackMetadata>>()
   const tracks = useSignal<Record<string, PlaybackTrackView>>({})
@@ -38,23 +33,8 @@ export function usePlaylistTrackMetadata(
     const metadata = track(() => cache.value)
     const connection = track(() => store.musicSources.jellyfin)
     track(() => revision.value)
-    const ids = track(
-      () =>
-        new Set(
-          Object.values(entries.pages).flatMap((page) =>
-            page.filter((entry) => entry.sourceId !== LOCAL_SOURCE.id).map((entry) => entry.songId)
-          )
-        )
-    )
-    const visible = track(() => {
-      const { start, end } = range.value
-      const result: string[] = []
-      for (let index = start; index <= Math.min(end, entries.total - 1); index += 1) {
-        const entry = playlistEntryAt(entries, index)
-        if (entry && entry.sourceId !== LOCAL_SOURCE.id) result.push(entry.songId)
-      }
-      return result
-    })
+    const ids = new Set(track(() => retainedIds.value))
+    const visible = track(() => visibleIds.value)
     if (!metadata) return
     if (knownGeneration.value !== connection.generation) {
       knownGeneration.value = connection.generation
@@ -95,8 +75,9 @@ export function usePlaylistTrackMetadata(
     const metadata = cache.value
     if (!metadata || store.musicSources.jellyfin.state !== 'ready') return
     const authorization = revision.value
+    const generation = store.musicSources.jellyfin.generation
     await metadata.resolve([id], true)
-    if (authorization === revision.value && id in tracks.value)
+    if (authorization === revision.value && generation === store.musicSources.jellyfin.generation && id in tracks.value)
       tracks.value = { ...tracks.value, [id]: metadata.get(id) }
   })
   return { tracks, retry }

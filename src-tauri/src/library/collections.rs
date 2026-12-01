@@ -5,59 +5,38 @@ use sqlx::{Row, SqlitePool};
 
 const MAX_COLLECTION_OFFSET: u32 = 100_000;
 
-const RECENT_COUNT: &str = "SELECT COUNT(*) FROM (
-       SELECT history.track_id
-       FROM play_history AS history
-       JOIN songs ON songs.id = history.track_id
-       WHERE songs.availability = 'available'
-       GROUP BY history.track_id
+const MAX_SOURCE_SELECTION: usize = 500;
+
+const HISTORY_ITEMS: &str = "SELECT collection_track_id AS track_id,
+            collection_source_id AS source_id, SUM(completed) AS play_count,
+            SUM(listened_ms) AS listened_ms, MAX(started_at) AS last_played_at,
+            MAX(id) AS last_history_id, NULL AS favorite_rating
+     FROM source_play_history";
+
+const REQUESTED_SOURCES: &str = "requested_sources AS (
+       SELECT CASE WHEN aliases.account_key IS NULL THEN requested.value
+                   ELSE 'jf_' || aliases.account_key || SUBSTR(requested.value, 20) END AS source_id
+       FROM json_each(?1) AS requested
+       LEFT JOIN jellyfin_source_aliases AS aliases
+         ON SUBSTR(requested.value, 20, 1) = '_'
+        AND aliases.legacy_namespace = SUBSTR(requested.value, 4, 16)
      )";
 
-const RECENT_PAGE: &str = "WITH history_metrics AS (
-       SELECT track_id, SUM(completed) AS play_count, SUM(listened_ms) AS listened_ms,
-              MAX(started_at) AS last_played_at, MAX(id) AS last_history_id
-       FROM play_history
-       GROUP BY track_id
-     )
-     SELECT songs.id, songs.path, songs.file, songs.title, songs.album, songs.artist,
-            songs.genre, songs.bpm, songs.compilation, songs.date, songs.encoder,
-            songs.trackTotal, songs.trackNumber, songs.codec, songs.duration,
-            songs.sampleRate, songs.side, songs.startTime, songs.favorRating,
-            songs.dateAdded, songs.visualsPath, history_metrics.play_count,
-            history_metrics.listened_ms, history_metrics.last_played_at
-     FROM history_metrics
-     JOIN songs ON songs.id = history_metrics.track_id
-     WHERE songs.availability = 'available'
-     ORDER BY history_metrics.last_history_id DESC, songs.id COLLATE BINARY ASC
-     LIMIT ? OFFSET ?";
-
-const MOST_PLAYED_COUNT: &str = "SELECT COUNT(*) FROM (
-       SELECT history.track_id
-       FROM play_history AS history
-       JOIN songs ON songs.id = history.track_id
-       WHERE history.completed = 1 AND songs.availability = 'available'
-       GROUP BY history.track_id
+const FAVORITE_ITEMS: &str = "local_favorites AS (
+       SELECT id AS track_id, 'local' AS source_id, favorRating AS favorite_rating
+       FROM songs INDEXED BY idx_songs_rated_available
+       WHERE favorRating > 0 AND availability = 'available'
+         AND (?1 IS NULL OR 'local' IN (SELECT source_id FROM requested_sources))
+     ), remote_favorites AS (
+       SELECT track_id, source_id, rating AS favorite_rating
+       FROM jellyfin_track_ratings
+       WHERE ?1 IS NULL OR source_id IN (SELECT source_id FROM requested_sources)
      )";
 
-const MOST_PLAYED_PAGE: &str = "WITH history_metrics AS (
-       SELECT track_id, COUNT(*) AS play_count, SUM(listened_ms) AS listened_ms,
-              MAX(started_at) AS last_played_at, MAX(id) AS last_history_id
-       FROM play_history
-       WHERE completed = 1
-       GROUP BY track_id
-     )
-     SELECT songs.id, songs.path, songs.file, songs.title, songs.album, songs.artist,
-            songs.genre, songs.bpm, songs.compilation, songs.date, songs.encoder,
-            songs.trackTotal, songs.trackNumber, songs.codec, songs.duration,
-            songs.sampleRate, songs.side, songs.startTime, songs.favorRating,
-            songs.dateAdded, songs.visualsPath, history_metrics.play_count,
-            history_metrics.listened_ms, history_metrics.last_played_at
-     FROM history_metrics
-     JOIN songs ON songs.id = history_metrics.track_id
-     WHERE songs.availability = 'available'
-     ORDER BY history_metrics.play_count DESC, history_metrics.last_history_id DESC,
-              songs.id COLLATE BINARY ASC
-     LIMIT ? OFFSET ?";
+const SCOPED_HISTORY: &str = "FROM collection
+     LEFT JOIN songs ON collection.source_id = 'local' AND songs.id = collection.track_id
+     WHERE (collection.source_id <> 'local' OR songs.availability = 'available')
+       AND (?1 IS NULL OR collection.source_id IN (SELECT source_id FROM requested_sources))";
 
 const NEVER_PLAYED_COUNT: &str = "SELECT COUNT(*)
      FROM songs
@@ -67,12 +46,8 @@ const NEVER_PLAYED_COUNT: &str = "SELECT COUNT(*)
        )";
 
 const NEVER_PLAYED_PAGE: &str =
-    "SELECT songs.id, songs.path, songs.file, songs.title, songs.album, songs.artist,
-            songs.genre, songs.bpm, songs.compilation, songs.date, songs.encoder,
-            songs.trackTotal, songs.trackNumber, songs.codec, songs.duration,
-            songs.sampleRate, songs.side, songs.startTime, songs.favorRating,
-            songs.dateAdded, songs.visualsPath, 0 AS play_count, 0 AS listened_ms,
-            NULL AS last_played_at
+    "SELECT songs.*, 'local' AS source_id, 0 AS play_count, 0 AS listened_ms,
+            NULL AS last_played_at, NULL AS favorite_rating
      FROM songs
      WHERE songs.availability = 'available'
        AND NOT EXISTS (
@@ -92,6 +67,8 @@ pub enum BuiltInCollectionKind {
     Frequent,
     #[serde(rename = "never_played")]
     Unplayed,
+    #[serde(rename = "favorites")]
+    Favorites,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -100,6 +77,7 @@ pub struct BuiltInCollectionQuery {
     pub kind: BuiltInCollectionKind,
     pub limit: u32,
     pub offset: u32,
+    pub source_ids: Option<Vec<String>>,
 }
 
 impl Default for BuiltInCollectionQuery {
@@ -108,23 +86,37 @@ impl Default for BuiltInCollectionQuery {
             kind: BuiltInCollectionKind::default(),
             limit: 50,
             offset: 0,
+            source_ids: None,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BuiltInCollectionItem {
+pub struct BuiltInCollectionItem<T = TrackSummary> {
     pub last_played_at: Option<String>,
     pub listened_ms: u64,
     pub play_count: u64,
-    pub track: TrackSummary,
+    pub track: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favorite_rating: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CollectionTrack {
+    Local(Box<TrackSummary>),
+    #[serde(rename_all = "camelCase")]
+    Jellyfin {
+        id: String,
+        source_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuiltInCollectionPage {
-    pub items: Vec<BuiltInCollectionItem>,
+    pub items: Vec<BuiltInCollectionItem<CollectionTrack>>,
     pub revision: String,
     pub total: i64,
 }
@@ -134,6 +126,7 @@ struct NormalizedCollectionQuery {
     kind: BuiltInCollectionKind,
     limit: u32,
     offset: u32,
+    source_ids: Option<Vec<String>>,
 }
 
 impl BuiltInCollectionQuery {
@@ -148,10 +141,18 @@ impl BuiltInCollectionQuery {
                 "Built-in collection offset is outside the supported range.",
             ));
         }
+        if self.source_ids.as_ref().is_some_and(|ids| {
+            ids.len() > MAX_SOURCE_SELECTION || ids.iter().any(|id| id.is_empty() || id.len() > 100)
+        }) {
+            return Err(LibraryError::invalid_query(
+                "The collection source filter is too large.",
+            ));
+        }
         Ok(NormalizedCollectionQuery {
             kind: self.kind,
             limit: self.limit.min(MAX_PAGE_SIZE),
             offset: self.offset,
+            source_ids: self.source_ids,
         })
     }
 }
@@ -162,50 +163,168 @@ pub(crate) async fn load_built_in_collection(
 ) -> Result<BuiltInCollectionPage, LibraryError> {
     let query = query.normalize()?;
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
-    let catalog_revision: i64 =
-        sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
+    let (catalog_revision, jellyfin_ratings_revision): (i64, i64) =
+        sqlx::query_as("SELECT revision, jellyfin_ratings_revision FROM catalog_meta WHERE id = 1")
             .fetch_one(&mut *transaction)
             .await
             .map_err(|_| LibraryError::database())?;
-    let (last_history_id, completed_plays): (i64, i64) = sqlx::query_as(
-        "SELECT COALESCE(MAX(id), 0), COALESCE(SUM(completed), 0) FROM play_history",
-    )
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|_| LibraryError::database())?;
-    let (count_sql, page_sql) = match query.kind {
-        BuiltInCollectionKind::Recent => (RECENT_COUNT, RECENT_PAGE),
-        BuiltInCollectionKind::Frequent => (MOST_PLAYED_COUNT, MOST_PLAYED_PAGE),
-        BuiltInCollectionKind::Unplayed => (NEVER_PLAYED_COUNT, NEVER_PLAYED_PAGE),
-    };
-    let total = sqlx::query_scalar(count_sql)
+    let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jellyfin_source_aliases")
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-    let rows = sqlx::query(page_sql)
-        .bind(i64::from(query.limit))
-        .bind(i64::from(query.offset))
-        .fetch_all(&mut *transaction)
+    let revision = if query.kind == BuiltInCollectionKind::Favorites {
+        format!("{catalog_revision}:{jellyfin_ratings_revision}:{aliases}")
+    } else {
+        let (last_history_id, completed_plays): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(MAX(id), 0), COALESCE(SUM(completed), 0) FROM play_history",
+        )
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
+        format!("{catalog_revision}:{last_history_id}:{completed_plays}:{aliases}")
+    };
+
+    let limit = i64::from(query.limit);
+    let offset = i64::from(query.offset);
+    let (total, rows) = if query.kind == BuiltInCollectionKind::Unplayed {
+        if query
+            .source_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.iter().any(|id| id == "local"))
+        {
+            return Ok(BuiltInCollectionPage {
+                items: Vec::new(),
+                revision,
+                total: 0,
+            });
+        }
+        let total = sqlx::query_scalar(NEVER_PLAYED_COUNT)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+        let rows = sqlx::query(NEVER_PLAYED_PAGE)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+        (total, rows)
+    } else {
+        let sources = query
+            .source_ids
+            .map(|ids| serde_json::json!(ids).to_string());
+        if query.kind == BuiltInCollectionKind::Favorites {
+            let total = sqlx::query_scalar(&format!(
+                "WITH {REQUESTED_SOURCES}, {FAVORITE_ITEMS}
+                 SELECT (SELECT COUNT(*) FROM local_favorites) + (SELECT COUNT(*) FROM remote_favorites)"
+            ))
+            .bind(&sources)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+            // Bound each side of the merge before joining the page to local metadata.
+            // Any entry past offset + limit in its own side already has that many earlier entries.
+            let rows = sqlx::query(&format!(
+                "WITH {REQUESTED_SOURCES}, {FAVORITE_ITEMS},
+                 candidates AS (
+                   SELECT * FROM (SELECT * FROM local_favorites
+                                  ORDER BY favorite_rating DESC, track_id DESC LIMIT ?4)
+                   UNION ALL
+                   SELECT * FROM (SELECT * FROM remote_favorites
+                                  ORDER BY favorite_rating DESC, track_id DESC LIMIT ?4)
+                 ), page AS (
+                   SELECT * FROM candidates
+                   ORDER BY favorite_rating DESC, source_id <> 'local', track_id DESC
+                   LIMIT ?2 OFFSET ?3
+                 )
+                 SELECT songs.*, page.track_id AS entry_track_id, page.source_id, page.favorite_rating,
+                        0 AS play_count, 0 AS listened_ms, NULL AS last_played_at
+                 FROM page LEFT JOIN songs ON page.source_id = 'local' AND songs.id = page.track_id
+                 ORDER BY page.favorite_rating DESC, page.source_id <> 'local', page.track_id DESC"
+            ))
+            .bind(&sources)
+            .bind(limit)
+            .bind(offset)
+            .bind(offset + limit)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+            (total, rows)
+        } else {
+            let (completion_filter, order) = if query.kind == BuiltInCollectionKind::Frequent {
+                (
+                    "WHERE completed = 1",
+                    "play_count DESC, last_history_id DESC, track_id",
+                )
+            } else {
+                ("", "last_history_id DESC, track_id")
+            };
+            let ctes = format!(
+                "WITH {REQUESTED_SOURCES}, collection AS (
+                 {HISTORY_ITEMS} {completion_filter} GROUP BY collection_track_id, collection_source_id
+                 )"
+            );
+            let total = sqlx::query_scalar(&format!("{ctes} SELECT COUNT(*) {SCOPED_HISTORY}"))
+                .bind(&sources)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|_| LibraryError::database())?;
+            let rows = sqlx::query(&format!(
+                "{ctes}
+                 SELECT songs.*, collection.track_id AS entry_track_id, collection.source_id,
+                        collection.favorite_rating, collection.play_count,
+                        collection.listened_ms, collection.last_played_at
+                 {SCOPED_HISTORY}
+                 ORDER BY {order} LIMIT ?2 OFFSET ?3"
+            ))
+            .bind(&sources)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+            (total, rows)
+        }
+    };
     transaction
         .commit()
         .await
         .map_err(|_| LibraryError::database())?;
 
+    let items = rows
+        .iter()
+        .map(|row| {
+            let source_id: String = row
+                .try_get("source_id")
+                .map_err(|_| LibraryError::database())?;
+            let track = if source_id == "local" {
+                CollectionTrack::Local(Box::new(track_from_row(row)?))
+            } else {
+                CollectionTrack::Jellyfin {
+                    id: row
+                        .try_get("entry_track_id")
+                        .map_err(|_| LibraryError::database())?,
+                    source_id,
+                }
+            };
+            let rating = row
+                .try_get("favorite_rating")
+                .map_err(|_| LibraryError::database())?;
+            collection_item_from_row(row, track, rating)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(BuiltInCollectionPage {
-        items: rows
-            .iter()
-            .map(collection_item_from_row)
-            .collect::<Result<Vec<_>, _>>()?,
-        revision: format!("{catalog_revision}:{last_history_id}:{completed_plays}"),
+        items,
+        revision,
         total,
     })
 }
 
-pub(super) fn collection_item_from_row(
+pub(super) fn collection_item_from_row<T>(
     row: &sqlx::sqlite::SqliteRow,
-) -> Result<BuiltInCollectionItem, LibraryError> {
+    track: T,
+    favorite_rating: Option<i64>,
+) -> Result<BuiltInCollectionItem<T>, LibraryError> {
     let play_count = row
         .try_get::<i64, _>("play_count")
         .map_err(|_| LibraryError::database())?;
@@ -218,7 +337,8 @@ pub(super) fn collection_item_from_row(
             .map_err(|_| LibraryError::database())?,
         listened_ms: u64::try_from(listened_ms).map_err(|_| LibraryError::database())?,
         play_count: u64::try_from(play_count).map_err(|_| LibraryError::database())?,
-        track: track_from_row(row)?,
+        track,
+        favorite_rating,
     })
 }
 
@@ -283,8 +403,15 @@ mod tests {
         BuiltInCollectionQuery {
             kind,
             limit: 100,
-            offset: 0,
+            ..Default::default()
         }
+    }
+
+    fn local(track: &CollectionTrack) -> &TrackSummary {
+        let CollectionTrack::Local(track) = track else {
+            panic!("expected local track")
+        };
+        track
     }
 
     #[test]
@@ -341,7 +468,7 @@ mod tests {
                 recent
                     .items
                     .iter()
-                    .map(|item| item.track.id.as_str())
+                    .map(|item| local(&item.track).id.as_str())
                     .collect::<Vec<_>>(),
                 ["beta", "alpha"]
             );
@@ -354,7 +481,7 @@ mod tests {
                 .await
                 .expect("load most played");
             assert_eq!(most.total, 1);
-            assert_eq!(most.items[0].track.id, "alpha");
+            assert_eq!(local(&most.items[0].track).id, "alpha");
             assert_eq!(most.items[0].play_count, 2);
             assert_eq!(most.items[0].listened_ms, 130_000);
 
@@ -362,7 +489,7 @@ mod tests {
                 .await
                 .expect("load never played");
             assert_eq!(never.total, 1);
-            assert_eq!(never.items[0].track.id, "gamma");
+            assert_eq!(local(&never.items[0].track).id, "gamma");
             assert_eq!(never.items[0].play_count, 0);
             assert!(never.items[0].last_played_at.is_none());
 
@@ -372,11 +499,12 @@ mod tests {
                     kind: BuiltInCollectionKind::Recent,
                     limit: 1,
                     offset: 1,
+                    ..Default::default()
                 },
             )
             .await
             .expect("page recently played");
-            assert_eq!(second_recent.items[0].track.id, "alpha");
+            assert_eq!(local(&second_recent.items[0].track).id, "alpha");
         });
     }
 
@@ -412,7 +540,154 @@ mod tests {
                     .await
                     .expect("load catalog revision");
             assert_ne!(history_changed.revision, catalog_changed.revision);
-            assert_eq!(catalog_changed.items[0].track.title, "Beta revised");
+            assert_eq!(local(&catalog_changed.items[0].track).title, "Beta revised");
+        });
+    }
+
+    #[test]
+    fn mixed_history_only_groups_proven_aliases_and_never_infers_remote_unplayed() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            let legacy = "jf_0123456789abcdef_a1";
+            let account = "jf_11111111111111111111111111111111_a1";
+            let other = "jf_22222222222222222222222222222222_a1";
+            for (source, plays) in [(legacy, 3), (account, 2), (other, 1)] {
+                for _ in 0..plays {
+                    sqlx::query(
+                        "INSERT INTO play_history (
+                           track_id, catalog_source_id, title_snapshot, artist_snapshot, album_snapshot,
+                           source_kind, ended_at, completed, open_slot
+                         ) VALUES (?, ?, '', '', '', 'queue', '2026-08-27T04:01:00.000Z', 1, NULL)",
+                    )
+                    .bind(format!("{source}_0"))
+                    .bind(source)
+                    .execute(&pool)
+                    .await
+                    .expect("record source history");
+                }
+            }
+            let mixed = |kind| BuiltInCollectionQuery {
+                source_ids: Some(vec![
+                    legacy.to_owned(),
+                    account.to_owned(),
+                    other.to_owned(),
+                ]),
+                ..query(kind)
+            };
+            let before = load_built_in_collection(&pool, mixed(BuiltInCollectionKind::Frequent))
+                .await
+                .unwrap();
+            assert_eq!(
+                before
+                    .items
+                    .iter()
+                    .map(|item| item.play_count)
+                    .collect::<Vec<_>>(),
+                [3, 2, 1]
+            );
+            assert_eq!(before.total, 3);
+            sqlx::query(
+                "INSERT INTO jellyfin_source_aliases (legacy_namespace, account_key)
+                 VALUES ('0123456789abcdef', '11111111111111111111111111111111')",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            for kind in [
+                BuiltInCollectionKind::Recent,
+                BuiltInCollectionKind::Frequent,
+                BuiltInCollectionKind::Unplayed,
+            ] {
+                for source in [legacy, account, other] {
+                    let page = load_built_in_collection(
+                        &pool,
+                        BuiltInCollectionQuery {
+                            source_ids: Some(vec![source.to_owned()]),
+                            ..query(kind)
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    if kind == BuiltInCollectionKind::Unplayed {
+                        assert_eq!(page.total, 0);
+                        continue;
+                    }
+                    let expected_source = if source == legacy { account } else { source };
+                    assert_eq!(page.total, 1);
+                    assert_eq!(
+                        page.items[0].play_count,
+                        if expected_source == account { 5 } else { 1 }
+                    );
+                    assert_eq!(
+                        serde_json::to_value(&page.items[0].track).unwrap(),
+                        serde_json::json!({
+                            "id": format!("{expected_source}_0"), "sourceId": expected_source
+                        })
+                    );
+                    if kind == BuiltInCollectionKind::Frequent {
+                        assert_ne!(page.revision, before.revision);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn favorites_are_positive_device_ratings_scoped_to_exact_sources() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            sqlx::raw_sql(
+                "UPDATE songs SET favorRating = 1 WHERE id IN ('alpha', 'hidden');
+                 INSERT INTO jellyfin_track_ratings (track_id, source_id, rating) VALUES
+                   ('jf_11111111111111111111111111111111_a1_0', 'jf_11111111111111111111111111111111_a1', 2),
+                   ('jf_22222222222222222222222222222222_a1_0', 'jf_22222222222222222222222222222222_a1', 1);"
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+
+            let favorites = query(BuiltInCollectionKind::Favorites);
+            let all = load_built_in_collection(&pool, favorites.clone())
+                .await
+                .unwrap();
+            assert_eq!(all.total, 3);
+            assert_eq!(all.items[0].favorite_rating, Some(2));
+            assert_eq!(local(&all.items[1].track).id, "alpha");
+            for offset in 0..=all.items.len() {
+                for limit in 1..=all.items.len() {
+                    let page = load_built_in_collection(
+                        &pool,
+                        BuiltInCollectionQuery {
+                            offset: offset as u32,
+                            limit: limit as u32,
+                            ..favorites.clone()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(page.total, all.total);
+                    assert_eq!(
+                        page.items,
+                        all.items[offset..(offset + limit).min(all.items.len())]
+                    );
+                }
+            }
+            let selected = load_built_in_collection(
+                &pool,
+                BuiltInCollectionQuery {
+                    source_ids: Some(vec!["jf_22222222222222222222222222222222_a1".to_owned()]),
+                    ..favorites
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(selected.total, 1);
+            assert_eq!(selected.items[0].favorite_rating, Some(1));
+            assert!(matches!(
+                selected.items[0].track,
+                CollectionTrack::Jellyfin { .. }
+            ));
         });
     }
 

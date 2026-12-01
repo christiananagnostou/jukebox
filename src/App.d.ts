@@ -6,6 +6,8 @@ export interface Store {
   musicSources: MusicSourcesState
   libraryCatalog: LibraryCatalogState
   playback: PlaybackViewState
+  jellyfinRatingsRevision: number
+  listeningHistoryRevision: number
   catalogSearch: string
   searchTerms: Record<string, string>
   searchSummary?: { key: string; text: string }

@@ -31,8 +31,11 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
 
   await page.getByLabel('Sources, On this device', { exact: true }).press('Enter')
   await page.getByRole('checkbox', { name: 'Fixture music' }).press('Space')
-  await page.getByRole('checkbox', { name: 'On this device' }).press('Space')
-  await page.getByRole('checkbox', { name: 'Fixture music' }).press('Escape')
+  const localSource = page.getByRole('checkbox', { name: 'On this device' })
+  await expect(localSource).toBeEnabled()
+  await localSource.press('Space')
+  await expect(page.getByLabel('Sources, Fixture music', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
   const firstCover = page.getByRole('link', { name: 'Open album Album 1', exact: true })
   const firstImage = firstCover.locator('img')
   await expect.poll(() => firstImage.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)

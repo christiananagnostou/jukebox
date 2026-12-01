@@ -339,10 +339,10 @@ impl Default for PlaybackState {
 }
 
 impl PlaybackState {
-    pub fn new(pool: sqlx::SqlitePool) -> Self {
+    pub fn new(pool: sqlx::SqlitePool, app: Option<tauri::AppHandle>) -> Self {
         Self {
             checkpoint: Mutex::new(None),
-            history: Some(PlayHistoryRecorder::new(pool.clone())),
+            history: Some(PlayHistoryRecorder::new(pool.clone(), app)),
             machine: Mutex::new(PlaybackMachine::default()),
             repository: Some(PlaybackRepository::new(pool)),
             restored: OnceCell::new(),
@@ -2482,7 +2482,7 @@ mod tests {
                 .await
                 .expect("insert playback history track");
             }
-            let state = PlaybackState::new(pool);
+            let state = PlaybackState::new(pool, None);
             let history = state.history.as_ref().expect("history recorder");
 
             let prepared = state
@@ -2588,6 +2588,67 @@ mod tests {
     }
 
     #[test]
+    fn every_remote_commit_and_cancel_trace_records_only_committed_source_references() {
+        tauri::async_runtime::block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+            let source = "jf_11111111111111111111111111111111_a1";
+            for mask in 0..16 {
+                let playback = PlaybackState::new(pool.clone(), None);
+                let history = playback.history.as_ref().unwrap();
+                history.clear().await.unwrap();
+                let mut revision = 0;
+                let mut expected = Vec::new();
+                for index in 0..4 {
+                    let id = format!("{source}_{index}");
+                    let draft = playback
+                        .dispatch_with_history(request(revision, replace(&[&id], 0)))
+                        .unwrap();
+                    assert!(draft.transition_pending);
+                    assert_eq!(
+                        history
+                            .page(PlayHistoryQuery::default())
+                            .await
+                            .unwrap()
+                            .total,
+                        expected.len() as i64
+                    );
+                    let command = if mask & (1 << index) == 0 {
+                        PlaybackCommand::CancelTransition
+                    } else {
+                        expected.insert(0, id);
+                        PlaybackCommand::CommitTransition
+                    };
+                    revision = playback
+                        .dispatch_with_history(request(draft.revision, command))
+                        .unwrap()
+                        .revision;
+                    let page = history.page(PlayHistoryQuery::default()).await.unwrap();
+                    assert_eq!(
+                        page.items
+                            .iter()
+                            .map(|item| &item.track_id)
+                            .collect::<Vec<_>>(),
+                        expected.iter().collect::<Vec<_>>()
+                    );
+                    assert!(page
+                        .items
+                        .iter()
+                        .all(|item| item.catalog_source_id == source
+                            && item.availability == "unverified"
+                            && item.title.is_empty()
+                            && item.artist.is_empty()
+                            && item.album.is_empty()));
+                }
+            }
+        });
+    }
+
+    #[test]
     fn listening_history_storage_failure_never_blocks_playback_commands() {
         tauri::async_runtime::block_on(async {
             let pool = sqlx::sqlite::SqlitePoolOptions::new()
@@ -2595,7 +2656,7 @@ mod tests {
                 .connect("sqlite::memory:")
                 .await
                 .expect("open missing history schema fixture");
-            let state = PlaybackState::new(pool);
+            let state = PlaybackState::new(pool, None);
             let prepared = state
                 .dispatch_with_history(request(0, replace(&["one"], 0)))
                 .expect("prepare playback without history schema");
@@ -2637,7 +2698,7 @@ mod tests {
                 .connect("sqlite::memory:")
                 .await
                 .expect("open persistence failure fixture");
-            let state = PlaybackState::new(pool);
+            let state = PlaybackState::new(pool, None);
             state.persist(PlaybackSnapshot::default()).await;
             let snapshot = state.snapshot().expect("read warning snapshot");
             assert!(snapshot.persistence_warning);
@@ -2669,7 +2730,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("insert invalid saved session");
-            let state = PlaybackState::new(pool.clone());
+            let state = PlaybackState::new(pool.clone(), None);
 
             state.ensure_restored().await;
 

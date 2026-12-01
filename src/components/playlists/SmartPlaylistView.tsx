@@ -290,9 +290,7 @@ export default component$((props: SmartPlaylistViewProps) => {
       </PageToolbar>
       <div class="playlist-detail-status">
         <p class="text-xs text-slate-400">
-          {props.playlistId
-            ? `${catalog.total} matching tracks`
-            : 'Build a live collection from indexed library and listening-history rules.'}
+          {props.playlistId ? `${catalog.total} tracks on this device` : 'Use rules to collect music from this device.'}
         </p>
         {state.confirmDelete && (
           <div class="mt-3 flex flex-wrap items-center gap-3 border border-red-900 bg-red-950 px-3 py-2 text-sm">

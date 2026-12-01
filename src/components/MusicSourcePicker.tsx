@@ -73,9 +73,12 @@ export const MusicSourcePicker = component$(() => {
                   type="checkbox"
                   checked={selected}
                   disabled={selected && scope.value.kind === 'selected' && scope.value.sourceIds.length === 1}
-                  onChange$={(_, input) =>
-                    actions.selectMusicScope(setMusicSourceChecked(scope.value, source.id, input.checked))
-                  }
+                  onChange$={(_, input) => {
+                    const next = setMusicSourceChecked(scope.value, source.id, input.checked)
+                    if (next.kind === 'selected' && next.sourceIds.length === 1 && next.sourceIds[0] === source.id)
+                      trigger.value?.focus()
+                    return actions.selectMusicScope(next)
+                  }}
                 />
                 <NavigationIcon name={source.kind === 'jellyfin' ? 'jellyfin' : 'folder'} />
                 <span class="truncate">{source.label}</span>

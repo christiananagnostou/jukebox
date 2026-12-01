@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core'
 export interface PlayHistoryItem {
   album: string
   artist: string
-  availability: 'available' | 'unavailable' | 'missing'
+  availability: 'available' | 'unavailable' | 'missing' | 'unverified'
+  catalogSourceId: string
   completed: boolean
   durationMs: number
   endedAt?: string | null

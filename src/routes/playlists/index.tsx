@@ -10,10 +10,11 @@ import {
   useVisibleTask$,
   type NoSerialize,
 } from '@builder.io/qwik'
-import { Link, type DocumentHead } from '@builder.io/qwik-city'
+import type { DocumentHead } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
-import { usePlaylistTrackMetadata } from '~/hooks/usePlaylistTrackMetadata'
+import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
+import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
 import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
 import M3uImportView from '~/components/playlists/M3uImportView'
@@ -27,7 +28,7 @@ import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { LIBRARY_SEARCH_DELAY_MS, LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
 import { LOCAL_SOURCE, musicScope } from '~/services/music-sources'
-import { playbackSong, playbackTrackStatus } from '~/services/playback-view'
+import { playbackSong } from '~/services/playback-view'
 import { type BuiltInCollectionKind, resolvePlaybackTracks } from '~/services/library-client'
 import {
   pickM3uExport,
@@ -74,7 +75,21 @@ export default component$(() => {
   const playlistPager = useSignal<NoSerialize<PlaylistPager>>()
   const entryPager = useSignal<NoSerialize<PlaylistEntryPager>>()
   const entryRange = useSignal({ start: 0, end: 0 })
-  const remote = usePlaylistTrackMetadata(entries, entryRange)
+  const retainedRemoteIds = useComputed$(() =>
+    Object.values(entries.pages).flatMap((page) =>
+      page.filter((entry) => entry.sourceId !== LOCAL_SOURCE.id).map((entry) => entry.songId)
+    )
+  )
+  const visibleRemoteIds = useComputed$(() => {
+    const { start, end } = entryRange.value
+    const ids: string[] = []
+    for (let index = start; index <= Math.min(end, entries.total - 1); index += 1) {
+      const entry = playlistEntryAt(entries, index)
+      if (entry && entry.sourceId !== LOCAL_SOURCE.id) ids.push(entry.songId)
+    }
+    return ids
+  })
+  const remote = useJellyfinTrackMetadata(retainedRemoteIds, visibleRemoteIds)
   const nameSearch = useSignal('')
   const entrySearch = useSignal('')
   const exportSummaryRef = useSignal<HTMLElement>()
@@ -642,7 +657,7 @@ export default component$(() => {
               onDiscarded$={m3uImportDiscarded}
             />
           ) : state.selectedBuiltIn ? (
-            <BuiltInCollectionView kind={state.selectedBuiltIn} />
+            <BuiltInCollectionView key={state.selectedBuiltIn} kind={state.selectedBuiltIn} />
           ) : state.smartCreating ? (
             <SmartPlaylistView
               onCreated$={smartPlaylistCreated}
@@ -917,29 +932,7 @@ export default component$(() => {
                         />
                         <span class="flex items-center justify-between gap-2 border-l border-gray-800 px-2">
                           {jellyfin ? (
-                            <span
-                              class="flex min-w-0 flex-col text-xs"
-                              title={track ? playbackTrackStatus(track) : undefined}
-                            >
-                              <span class="truncate text-slate-400">Jellyfin</span>
-                              {track?.state === 'unavailable' &&
-                                (track.reason === 'signIn' ? (
-                                  <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
-                                    Reconnect
-                                  </Link>
-                                ) : track.reason === 'unreachable' && store.musicSources.jellyfin.state === 'ready' ? (
-                                  <button
-                                    class="text-left playback-accent-text"
-                                    onClick$={() => remote.retry(entry.songId)}
-                                  >
-                                    Retry
-                                  </button>
-                                ) : (
-                                  <span class="truncate text-slate-500">
-                                    {track.reason === 'missing' ? 'Missing' : 'Unavailable'}
-                                  </span>
-                                ))}
-                            </span>
+                            <JellyfinTrackAvailability track={track} onRetry$={() => remote.retry(entry.songId)} />
                           ) : (
                             <span class={available ? 'text-slate-500' : 'text-amber-300'}>
                               {available ? 'Ready' : entry.availability === 'missing' ? 'Missing' : 'Offline'}

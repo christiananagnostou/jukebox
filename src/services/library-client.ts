@@ -6,6 +6,7 @@ import type {
   AlbumSummary,
   ArtistSummary,
   LibraryCatalogState,
+  PlaybackTrackView,
   Song,
   StorageNode,
   Store,
@@ -95,19 +96,23 @@ export interface TrackPage {
   total: number
 }
 
-export type BuiltInCollectionKind = 'recently_played' | 'most_played' | 'never_played'
+export type BuiltInCollectionKind = 'recently_played' | 'most_played' | 'never_played' | 'favorites'
 
 export interface BuiltInCollectionQuery {
   kind: BuiltInCollectionKind
   limit: number
   offset: number
+  sourceIds?: string[]
 }
 
+export type CollectionTrack = Song | { id: string; sourceId: string }
+
 export interface BuiltInCollectionItem {
+  favoriteRating?: 1 | 2
   lastPlayedAt?: string | null
   listenedMs: number
   playCount: number
-  track: Song
+  track: CollectionTrack
 }
 
 export interface BuiltInCollectionPage {
@@ -155,7 +160,10 @@ export function queryBuiltInCollection(query: BuiltInCollectionQuery): Promise<B
 export class BuiltInCollectionPager {
   private generation = 0
   private kind: BuiltInCollectionKind = 'recently_played'
-  private queryKey = ''
+  private sourceIds?: string[]
+  private scopeKey = ''
+  private refreshKey = ''
+  private visiblePages = { start: 0, end: 0 }
   private queue = Promise.resolve()
 
   constructor(
@@ -163,27 +171,31 @@ export class BuiltInCollectionPager {
     private readonly fetchPage: BuiltInCollectionPageFetcher = queryBuiltInCollection
   ) {}
 
-  reset(kind: BuiltInCollectionKind): Promise<void> {
-    if (kind === this.queryKey && this.state.status !== 'error') return this.queue
+  reset(kind: BuiltInCollectionKind, sourceIds?: string[], refreshKey = ''): Promise<void> {
+    const sources = sourceIds && [...new Set(sourceIds)].sort()
+    const scopeKey = JSON.stringify([kind, sources])
+    const sameScope = scopeKey === this.scopeKey
+    if (sameScope && refreshKey === this.refreshKey && this.state.status !== 'error') return this.queue
     this.kind = kind
-    this.queryKey = kind
-    return this.enqueueRange(0, 0, this.beginQuery())
+    this.sourceIds = sources
+    this.scopeKey = scopeKey
+    this.refreshKey = refreshKey
+    const warm = sameScope && this.state.status === 'ready'
+    if (!warm) this.visiblePages = { start: 0, end: 0 }
+    const { start, end } = this.visiblePages
+    return this.enqueueRange(start, end, this.beginQuery(warm), warm)
   }
 
   reload(): Promise<void> {
-    this.queryKey = ''
-    return this.reset(this.kind)
-  }
-
-  clear(): void {
-    this.queryKey = ''
-    this.beginQuery()
+    this.scopeKey = ''
+    return this.reset(this.kind, this.sourceIds, this.refreshKey)
   }
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
     if (this.state.status === 'error' || endIndex < 0) return Promise.resolve()
     const startPage = Math.max(0, Math.floor(startIndex / BUILT_IN_COLLECTION_PAGE_SIZE))
     const endPage = Math.max(startPage, Math.floor(endIndex / BUILT_IN_COLLECTION_PAGE_SIZE))
+    this.visiblePages = { start: startPage, end: endPage }
     return this.enqueueRange(startPage, endPage, this.generation)
   }
 
@@ -191,25 +203,28 @@ export class BuiltInCollectionPager {
     this.generation += 1
   }
 
-  private enqueueRange(startPage: number, endPage: number, generation: number): Promise<void> {
-    this.queue = this.queue.then(() => this.loadRange(startPage, endPage, generation))
+  private enqueueRange(startPage: number, endPage: number, generation: number, revalidate = false): Promise<void> {
+    this.queue = this.queue.then(() => this.loadRange(startPage, endPage, generation, revalidate))
     return this.queue
   }
 
-  private async loadRange(startPage: number, endPage: number, generation: number): Promise<void> {
+  private async loadRange(startPage: number, endPage: number, generation: number, revalidate: boolean): Promise<void> {
     try {
       for (let pageIndex = startPage; pageIndex <= endPage; pageIndex += 1) {
         if (generation !== this.generation) return
-        if (this.state.pages[String(pageIndex)]) continue
+        const refresh = revalidate && pageIndex === startPage
+        if (!refresh && this.state.pages[String(pageIndex)]) continue
+        if (pageIndex > startPage && pageIndex * BUILT_IN_COLLECTION_PAGE_SIZE >= this.state.total) break
         const page = await this.fetchPage({
           kind: this.kind,
           limit: BUILT_IN_COLLECTION_PAGE_SIZE,
           offset: pageIndex * BUILT_IN_COLLECTION_PAGE_SIZE,
+          sourceIds: this.sourceIds,
         })
         if (generation !== this.generation) return
-        if (this.state.revision && page.revision !== this.state.revision) {
-          await this.loadRange(0, 0, this.beginQuery())
-          return
+        if (page.revision !== this.state.revision) {
+          if (!refresh && this.state.revision) return this.enqueueRange(0, 0, this.beginQuery())
+          this.state.pages = {}
         }
 
         this.state.pages[String(pageIndex)] = page.items
@@ -227,13 +242,16 @@ export class BuiltInCollectionPager {
     }
   }
 
-  private beginQuery(): number {
+  private beginQuery(warm = false): number {
     this.generation += 1
+    this.queue = Promise.resolve()
     this.state.error = ''
-    this.state.pages = {}
-    this.state.revision = ''
-    this.state.status = 'loading'
-    this.state.total = 0
+    if (!warm) {
+      this.state.pages = {}
+      this.state.revision = ''
+      this.state.status = 'loading'
+      this.state.total = 0
+    }
     return this.generation
   }
 
@@ -258,14 +276,28 @@ export function builtInCollectionItemAt(
   return state.pages[String(pageIndex)]?.[index % BUILT_IN_COLLECTION_PAGE_SIZE]
 }
 
-export function builtInCollectionPlaybackAt(
-  state: BuiltInCollectionCatalogState,
-  index: number
-): { playlist: Song[]; playlistIndex: number; song: Song } | undefined {
-  const page = state.pages[String(Math.floor(index / BUILT_IN_COLLECTION_PAGE_SIZE))]
-  const playlistIndex = index % BUILT_IN_COLLECTION_PAGE_SIZE
-  const song = page?.[playlistIndex]?.track
-  return song ? { playlist: page.map((item) => item.track), playlistIndex, song } : undefined
+export function builtInCollectionPageAt(state: BuiltInCollectionCatalogState, index: number) {
+  return state.pages[String(Math.floor(index / BUILT_IN_COLLECTION_PAGE_SIZE))]
+}
+
+export function collectionSong(track: CollectionTrack, remote: Record<string, PlaybackTrackView>): Song | undefined {
+  if (!('sourceId' in track)) return track
+  const match = remote[track.id]
+  return match?.state === 'ready' ? match.song : undefined
+}
+
+export function collectionPlayback(
+  items: BuiltInCollectionItem[] | undefined,
+  index: number,
+  remote: Record<string, PlaybackTrackView>
+) {
+  const item = items?.[index]
+  const song = item && collectionSong(item.track, remote)
+  return song && items ? { song, index, trackIds: items.map(({ track }) => track.id) } : undefined
+}
+
+export function jellyfinCollectionTrackIds(items: BuiltInCollectionItem[]): string[] {
+  return items.flatMap(({ track }) => ('sourceId' in track ? [track.id] : []))
 }
 
 export function queryFacets(query: FacetQuery): Promise<AggregatePage<FacetItem>> {

@@ -1,13 +1,12 @@
-import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { component$, useComputed$, useContext, useVisibleTask$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
-import type { Song } from '~/App'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import MetadataLink from '~/components/library/MetadataLink'
+import { usePlaybackFavorite } from '~/hooks/usePlaybackFavorite'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { jellyfinBrowseCache } from '~/services/jellyfin'
-import { updateFavoriteRating } from '~/services/library-db'
 import {
   artistCredits,
   jellyfinDestination,
@@ -18,7 +17,6 @@ import {
   DEFAULT_VOLUME_PERCENT,
   PLAYBACK_ACCESS_ERROR_MESSAGE,
   playbackSong,
-  playbackTrackOccurrences,
   playbackTrackStatus,
   playbackTrackTitle,
 } from '~/services/playback-view'
@@ -79,9 +77,15 @@ const PlayerArtwork = component$<{ src: string }>(({ src }) => (
 export default component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
-  const favoriteState = useStore({ busy: false, error: '' })
   const selection = useComputed$(() => store.playback.current)
   const current = useComputed$(() => playbackSong(selection.value))
+  const { favorite, saving, next, cycle, error: favoriteError } = usePlaybackFavorite(current)
+  const favoriteLabel = useComputed$(() => {
+    const value = favorite.value
+    if (value.state === 'ready') return `Set favorite rating to ${next.value}`
+    if (value.state === 'loading') return 'Loading favorite rating'
+    return value.state === 'retry' ? 'Retry favorite rating' : value.message
+  })
   const destinations = useComputed$(() => (current.value ? trackMetadataDestinations(current.value) : {}))
   useVisibleTask$(({ track, cleanup }) => {
     const album = jellyfinDestination(
@@ -103,10 +107,6 @@ export default component$(() => {
     const album = destinations.value.album
     return album && 'source' in album ? libraryDestinationHref(album) : '/songs/'
   })
-  const nextFavorite = useComputed$(() =>
-    current.value ? (((current.value.favorRating + 1) % 3) as Song['favorRating']) : 0
-  )
-
   const albumArt = useComputed$(() => {
     const visualsPath = current.value?.visualsPath
     if (current.value?.id.startsWith('jf_') && /^http:\/\/127\.0\.0\.1:\d+\/art\//.test(visualsPath || ''))
@@ -114,22 +114,7 @@ export default component$(() => {
     return visualsPath ? convertFileSrc(visualsPath) : ''
   })
 
-  const setFavorite = $(async (rating: Song['favorRating']) => {
-    const song = playbackSong(store.playback.current)
-    if (!song || favoriteState.busy) return
-
-    favoriteState.busy = true
-    favoriteState.error = ''
-    try {
-      await updateFavoriteRating(song.id, rating)
-      for (const occurrence of playbackTrackOccurrences(store.playback, song.id)) occurrence.favorRating = rating
-      store.libraryCatalog.refreshKey += 1
-    } catch {
-      favoriteState.error = 'Favorite rating could not be updated.'
-    } finally {
-      favoriteState.busy = false
-    }
-  })
+  const rating = favorite.value.state === 'ready' ? favorite.value.rating : undefined
 
   return (
     <section aria-label="Now playing" class="border-b border-slate-700/80">
@@ -137,18 +122,12 @@ export default component$(() => {
         <button
           type="button"
           class="playback-interactive grid h-8 w-8 place-items-center rounded text-lg"
-          disabled={!current.value || favoriteState.busy || current.value.id.startsWith('jf_')}
-          aria-label={current.value ? `Set favorite rating to ${nextFavorite.value}` : 'No track selected'}
-          title={
-            current.value?.id.startsWith('jf_')
-              ? 'Jellyfin favorites are managed on your server'
-              : current.value
-                ? `Favorite rating: ${current.value.favorRating}`
-                : 'No track selected'
-          }
-          onClick$={() => setFavorite(nextFavorite.value)}
+          disabled={saving.value || favorite.value.state === 'loading' || favorite.value.state === 'blocked'}
+          aria-label={favoriteLabel.value}
+          title={rating === undefined ? favoriteLabel.value : `Jukebox favorite rating: ${rating}`}
+          onClick$={cycle}
         >
-          {current.value?.favorRating === 1 ? <Star1 /> : current.value?.favorRating === 2 ? <Star2 /> : <Star0 />}
+          {rating === 1 ? <Star1 /> : rating === 2 ? <Star2 /> : <Star0 />}
         </button>
       </div>
 
@@ -337,9 +316,9 @@ export default component$(() => {
         </div>
       </div>
 
-      {(store.playback.error || favoriteState.error) && (
+      {(store.playback.error || favoriteError.value) && (
         <div role="alert" class="mx-3 mb-3 border-l-2 border-red-500 bg-red-950/60 px-3 py-2 text-xs text-red-100">
-          <p>{favoriteState.error || store.playback.error}</p>
+          <p>{favoriteError.value || store.playback.error}</p>
           {store.playback.error === PLAYBACK_ACCESS_ERROR_MESSAGE ? (
             <Link
               class="mt-2 inline-block font-semibold text-red-200 underline decoration-red-500/60 underline-offset-2 hover:text-white"
