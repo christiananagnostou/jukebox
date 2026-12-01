@@ -43,8 +43,8 @@ export function columnLayout(preferences: ColumnPreferences): Record<string, str
     ...Object.fromEntries(
       SONG_COLUMNS.map((column) => [`--song-${column.id}-width`, `${preferences[column.id].width}px`])
     ),
-    '--song-grid': `24px ${widths.join(' ')} minmax(0, 1fr)`,
-    '--song-min-width': `calc(24px + ${widths.join(' + ')} + var(--scrollbar-width))`,
+    '--song-grid': `var(--song-leading-columns) ${widths.join(' ')} minmax(var(--song-action-width), 1fr)`,
+    '--song-min-width': `calc(24px + var(--song-source-width) + ${widths.join(' + ')} + var(--song-action-width) + var(--scrollbar-width))`,
   }
 }
 

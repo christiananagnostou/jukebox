@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test'
-import { expireJellyfinOnNextRead, mockDesktop, recordedCalls } from './fixtures'
+import { desktopAudioState, expireJellyfinOnNextRead, mockDesktop, recordedCalls } from './fixtures'
 
 function albumGridGeometry(grid: Locator) {
   return grid.evaluate((element) => {
@@ -21,7 +21,11 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
   await mockDesktop(page, { exposeSources: true })
   await page.route('**/favicon.svg?art=jf_aa10aa10aa10aa10_a1_ab01', (route) => route.fulfill({ status: 404 }))
   await page.goto('/albums/')
-  await page.getByRole('button', { name: 'Browse all from On this device', exact: true }).click()
+  await page.getByLabel('Sources, All sources', { exact: true }).press('Enter')
+  const localOnly = page.getByRole('checkbox', { name: 'On this device' })
+  await expect(page.getByRole('checkbox', { name: 'Fixture music' })).toBeVisible()
+  await localOnly.press('Space')
+  await localOnly.press('Escape')
   await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
   const grid = page.locator('.album-grid')
   const { rowGap: localRowGap, rowSpacing: localRowSpacing, ...local } = await albumGridGeometry(grid)
@@ -72,6 +76,8 @@ test('shared Jellyfin rows provide metadata links, album playback, queue actions
   await page.getByRole('link', { name: 'Open album Album 1', exact: true }).click()
   await expect(page).toHaveURL(/\/albums\/view\/#id=jf_aa10aa10aa10aa10_a1_ab00/)
 
+  const albumDetails = page.getByLabel('Album details', { exact: true })
+  await expect(albumDetails.getByRole('button', { name: 'Play album', exact: true })).toBeVisible()
   const table = page.getByRole('table', { name: 'Album 1 tracks' })
   await expect(table.getByRole('columnheader', { name: 'Track', exact: true })).toBeVisible()
   const track = page.getByRole('button', { name: 'Play Track 2 by Fixture artist', exact: true })
@@ -142,7 +148,10 @@ test('an album artist link opens the exact artist page on navigation and reload'
   await expect(page.getByRole('searchbox')).toHaveValue('')
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Artist 1', exact: true, level: 1 })).toBeVisible()
-  await page.getByRole('button', { name: 'Songs', exact: true }).click()
+  const details = page.getByLabel('Artist details', { exact: true })
+  await expect(details.getByRole('button', { name: 'Albums', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('link', { name: 'Open album Album 1', exact: true })).toBeVisible()
+  await details.getByRole('button', { name: 'Tracks', exact: true }).click()
   await expect(page.getByRole('table', { name: 'Artist 1 tracks' })).toBeVisible()
   await expect.poll(async () => (await recordedCalls(page)).some((call) =>
     call.command === 'jellyfin_query' && (call.args.query as { artist: string; kind: string }).artist === 'ac00' &&
@@ -161,4 +170,33 @@ test('an expired Jellyfin session drops the open collection and leaves local bro
   await expect(page.getByRole('table', { name: 'Album 1 tracks' })).toHaveCount(0)
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Songs', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
+})
+
+
+test('seeks a converted Jellyfin track while playing and within its buffered tail while paused', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, transcodedJellyfin: true })
+  await page.goto('/songs/')
+  await page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true }).click()
+  const player = page.getByRole('region', { name: 'Now playing', exact: true })
+  const pause = player.getByRole('button', { name: 'Pause', exact: true })
+  await expect(pause).toBeVisible()
+  const slider = player.getByRole('slider', { name: 'Playback position' })
+  await expect(slider).toHaveAttribute('max', '30')
+  const setPosition = (seconds: number, event: 'input' | 'change') => slider.evaluate((element, data) => {
+    ;(element as HTMLInputElement).value = String(data.seconds)
+    element.dispatchEvent(new Event(data.event, { bubbles: true }))
+  }, { seconds, event })
+  await setPosition(12.5, 'input')
+  await expect.poll(async () => (await desktopAudioState(page))?.src).not.toContain('startMs')
+  await setPosition(12.5, 'change')
+  await expect.poll(async () => (await desktopAudioState(page))?.src).toContain('startMs=12500')
+  await expect.poll(async () => (await desktopAudioState(page))?.time ?? 0).toBeGreaterThan(0.15)
+  await pause.click()
+  await expect(player.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
+  await setPosition(28.2, 'input')
+  await setPosition(28.2, 'change')
+  await expect.poll(async () => (await desktopAudioState(page))?.src).toContain('startMs=25000')
+  await expect.poll(async () => (await desktopAudioState(page))?.time ?? -1).toBeCloseTo(3.2, 1)
+  await expect.poll(async () => (await desktopAudioState(page))?.paused).toBe(true)
+  await expect(slider).toHaveValue('28.2')
 })

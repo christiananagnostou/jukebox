@@ -27,7 +27,6 @@ interface AlbumMetadata {
   artist: string
   artwork?: string
   year?: string
-  trackCount?: number
   destination?: LibraryDestination
   credits: ArtistCredit[]
 }
@@ -43,7 +42,6 @@ function localAlbum(album: AlbumSummary): CatalogAlbum {
     artist: album.artist,
     artwork: album.visualsPath ? convertFileSrc(album.visualsPath) : undefined,
     year: album.date,
-    trackCount: album.trackCount,
     destination: albumSummaryDestination(album),
     credits: [
       { name: album.artist, destination: album.isCompilation ? undefined : artistDestination(album.artistValue) },

@@ -60,18 +60,18 @@ export const KEYBOARD_COMMAND_GROUPS: readonly KeyboardCommandGroup[] = [
     commands: [
       { key: 'j', command: 'Move selection down' },
       { key: 'k', command: 'Move selection up' },
-      { key: 'h', command: 'Move left or collapse a folder' },
-      { key: 'l', command: 'Move right or expand a folder' },
+      { key: 'h', command: 'Collapse a folder' },
+      { key: 'l', command: 'Expand a folder' },
       { key: '↑ ↓ ← →', command: 'Navigate the focused folder tree' },
-      { key: 'g', command: 'Move to the first song' },
-      { key: 'G', command: 'Move to the last loaded song' },
+      { key: 'g', command: 'Move to the first result' },
+      { key: 'G', command: 'Move to the last result' },
     ],
   },
   {
     type: 'header',
     title: 'Playback',
     commands: [
-      { key: 'Enter', command: 'Play the current selection' },
+      { key: 'Enter', command: 'Open or play the current selection' },
       { key: 'p', command: 'Play or pause' },
       { key: 'n', command: 'Next track' },
       { key: '⇧ N', command: 'Previous track' },

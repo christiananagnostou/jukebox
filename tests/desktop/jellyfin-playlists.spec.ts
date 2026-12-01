@@ -39,6 +39,7 @@ test('Jellyfin playlists load independently and play and copy the same authorize
     (args.request as { command: { type: string } }).command.type === 'replaceContext'
   )?.args.request).toMatchObject({ command: { trackIds: [first, second, first], startIndex: 2 } })
 
+  await expect(page.getByRole('region', { name: 'Now playing', exact: true }).getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
   const copy = detail.getByRole('button', { name: 'Copy to Jukebox', exact: true })
   await copy.click()
   const form = detail.getByRole('form', { name: 'Copy playlist to Jukebox' })

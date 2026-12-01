@@ -1,31 +1,52 @@
 import { $, component$, useComputed$, useContext, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik'
-import { invoke } from '@tauri-apps/api/core'
+
 import type { Song, Store } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { SongRow } from '~/components/library/SongRow'
-import { SourceBrowseFeedback } from '~/components/library/SourceBrowseFeedback'
-import { SourceBrowseHeading } from '~/components/library/SourceBrowseHeading'
-import { SongTable, SONG_ROW_HEIGHT, BROWSE_SONG_COLUMNS, SongColumnLabels } from '~/components/library/SongTable'
 import { ArrowDown } from '~/components/svg/ArrowDown'
 import { ArrowUp } from '~/components/svg/ArrowUp'
+import { useCatalogCursor } from '~/hooks/useCatalogCursor'
+import { combinedItemAt, useCombinedCatalog } from '~/hooks/useCombinedCatalog'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { localCatalogPlayback } from '~/services/catalog-continuation'
-import { librarySongAt } from '~/services/library-client'
+import { jellyfinCatalogQuery, queryJellyfinCatalog } from '~/services/catalog-browse'
+import {
+  captureCatalogContinuation,
+  captureMixedContinuation,
+  type CatalogPlaybackSource,
+} from '~/services/catalog-continuation'
+import { jellyfinError, jellyfinSong, parseJellyfinId } from '~/services/jellyfin'
+import { AGGREGATE_PAGE_SIZE, catalogQuery, queryTracks } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
+import { CatalogFeedback } from './CatalogFeedback'
+import { LibraryScopeNotice } from './LibraryScopeNotice'
+import { SongRow } from './SongRow'
+import { SongTable, SONG_ROW_HEIGHT } from './SongTable'
 import { bindColumnResize } from './column-resize'
 import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, columnPreferences } from './columns'
-import { LOCAL_SOURCE } from '~/services/music-sources'
 
-export const LocalSongs = component$<{ preview: boolean }>((view) => {
+export const CatalogSongs = component$(() => {
   const store = useContext(StoreContext)
-  const storeActions = useContext(StoreActionsContext)
+  const actions = useContext(StoreActionsContext)
   const preferences = useStore(columnPreferences())
   const root = useSignal<HTMLElement>()
   const preferenceError = useSignal('')
+  const actionError = useSignal('')
+  const direction = useComputed$(() => (store.sorting === 'title-desc' ? 'desc' : 'asc'))
+  const { layout, state, sources, query, pending, errors, loadRange, refresh } = useCombinedCatalog<Song>(
+    $(async (source, request) =>
+      source.kind === 'local'
+        ? await queryTracks({ ...catalogQuery(request.q, request.sort), offset: request.offset, limit: request.limit })
+        : await queryJellyfinCatalog(source, 'tracks', request, (item) => jellyfinSong(item))
+    ),
+    direction,
+    { noun: 'songs' }
+  )
+  const scope = useComputed$(() => JSON.stringify([query.value, sources.value.map(({ id }) => id)]))
+  const count = useComputed$(() => layout.value.total)
   const columns = useComputed$(() => {
     const headings = SONG_COLUMNS.filter((column) => preferences[column.id].visible)
-    return { headings, ids: headings.map((column) => column.id) }
+    return { headings, ids: [...headings.map(({ id }) => id), 'queue' as const] }
   })
+
   const save = $(() => {
     try {
       localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(preferences))
@@ -41,145 +62,191 @@ export const LocalSongs = component$<{ preview: boolean }>((view) => {
     } catch {
       preferenceError.value = 'Saved columns could not be loaded. Default columns are shown.'
     }
-    if (!root.value) return
-    cleanup(
-      bindColumnResize(root.value, (id, width) => {
-        preferences[id].width = width
-        void save()
-      })
-    )
-  })
-
-  const playTrack = $(async (song: Song, index: number) => {
-    void invoke('record_playback_client_event', { event: 'activation_requested' }).catch(() => undefined)
-    try {
-      store.libraryView.cursorIdx = index
-      const catalog = localCatalogPlayback(store.libraryCatalog, index)
-      const playback =
-        catalog?.songs[catalog.index]?.id === song.id
-          ? catalog
-          : { songs: [song], index: 0, source: { kind: 'library', label: 'Library' } as const }
-      await storeActions.playSelection($(() => playback))
-    } catch {
-      void invoke('record_playback_client_event', { event: 'activation_failed' }).catch(() => undefined)
-      // Playback state exposes the generic, path-free failure to the player UI.
+    if (root.value) {
+      cleanup(
+        bindColumnResize(root.value, (id, width) => {
+          preferences[id].width = width
+          void save()
+        })
+      )
     }
   })
 
-  const rateTrack = $(async (song: Song, rating: Song['favorRating']) => {
+  const play = $(async (index: number, expectedId?: string) => {
+    const row = combinedItemAt(layout.value, state, index)
+    const source = sources.value.find(({ id }) => id === row?.id)
+    if (!row || !source || (expectedId && row.item.id !== expectedId)) return
+    const orderFor = (origin: typeof source): CatalogPlaybackSource => ({
+      id: origin.id,
+      total: state[origin.id].total,
+      order:
+        origin.kind === 'local'
+          ? { kind: 'local', query: catalogQuery(query.value.q, query.value.sort), revision: state[origin.id].revision }
+          : { kind: 'jellyfin', query: jellyfinCatalogQuery(origin, 'tracks', query.value) },
+    })
+    const active = sources.value.filter(({ id }) => state[id]?.total)
+    const mixed = active.length > 1
+    let start: number
+    let songs: Song[]
+    if (mixed) {
+      const available = (at: number) => combinedItemAt(layout.value, state, at)?.item
+      start = index
+      // Include recent history and enough already-loaded tracks for immediate playback.
+      const before: Song[] = []
+      for (let at = index - 1; at >= Math.max(0, index - 20); at--) {
+        const song = available(at)
+        if (!song) break
+        before.push(song)
+        start = at
+      }
+      songs = [...before.reverse(), row.item]
+      for (let at = index + 1; songs.length < AGGREGATE_PAGE_SIZE; at++) {
+        const song = available(at)
+        if (!song) break
+        songs.push(song)
+      }
+    } else {
+      const catalog = state[source.id]
+      const pageIndex = Math.floor(row.offset / AGGREGATE_PAGE_SIZE)
+      start = pageIndex * AGGREGATE_PAGE_SIZE
+      songs = catalog.pages[String(pageIndex)]
+    }
+    const origin = orderFor(source)
+    const continuation = mixed
+      ? captureMixedContinuation(active.map(orderFor), start, songs)
+      : captureCatalogContinuation(origin.order, origin.total, start, songs)
+    actionError.value = ''
+    try {
+      await actions.playSelection(
+        $(() => ({
+          index: index - start,
+          songs,
+          source: { kind: 'library', label: mixed ? 'Library' : source.label },
+          continuation,
+        }))
+      )
+    } catch (error) {
+      actionError.value = source.kind === 'jellyfin' ? jellyfinError(error) : 'Could not play this track. Try again.'
+    }
+  })
+
+  const enqueue = $(async (index: number, expectedId?: string) => {
+    const row = combinedItemAt(layout.value, state, index)
+    if (!row || (expectedId && row.item.id !== expectedId)) return
+    actionError.value = ''
+    try {
+      await actions.enqueueSong(row.item)
+    } catch {
+      actionError.value = 'Could not add this track to the queue.'
+    }
+  })
+  const { cursor, select } = useCatalogCursor(count, scope, play, loadRange, enqueue)
+
+  const rate = $(async (song: Song, rating: Song['favorRating']) => {
     try {
       await updateFavoriteRating(song.id, rating)
-      song.favorRating = rating
       store.libraryCatalog.refreshKey += 1
-      store.bootstrap.libraryError = ''
+      song.favorRating = rating
+      actionError.value = ''
     } catch {
-      store.bootstrap.libraryError = 'Jukebox could not update that favorite rating.'
+      actionError.value = 'Could not update this favorite rating.'
     }
   })
 
-  const count = useComputed$(() =>
-    view.preview ? Math.min(6, store.libraryCatalog.total) : store.libraryCatalog.total
-  )
-
   return (
-    <section
-      class={['songs-library', view.preview && 'source-browse-preview']}
-      ref={root}
-      style={columnLayout(preferences)}
-      aria-label={LOCAL_SOURCE.label}
-    >
-      {view.preview ? (
-        <SourceBrowseHeading source={LOCAL_SOURCE} hasMore={store.libraryCatalog.total > count.value} />
-      ) : (
-        <PageToolbar title="Songs">
-          <details class="songs-column-menu">
-            <summary>Columns</summary>
-            <div class="songs-column-options">
-              {SONG_COLUMNS.map((column) => (
-                <label key={column.id}>
-                  <input
-                    type="checkbox"
-                    checked={preferences[column.id].visible}
-                    disabled={column.id === 'title'}
-                    onChange$={(_, element) => {
-                      preferences[column.id].visible = element.checked
-                      if (!element.checked && store.sorting.startsWith(`${column.id}-`)) store.sorting = 'default'
-                      void save()
-                    }}
-                  />
-                  {column.label}
-                </label>
-              ))}
-              <button
-                type="button"
-                onClick$={() => {
-                  Object.assign(preferences, columnPreferences())
-                  if (!SONG_COLUMNS.some((column) => column.visible && store.sorting.startsWith(`${column.id}-`)))
-                    store.sorting = 'default'
-                  void save()
-                }}
-              >
-                Reset columns
-              </button>
-            </div>
-          </details>
-        </PageToolbar>
-      )}
-      {preferenceError.value && (
+    <section class="songs-library" ref={root} style={columnLayout(preferences)}>
+      <PageToolbar title="Songs">
+        {sources.value.some((source) => source.kind === 'jellyfin') && (
+          <button type="button" onClick$={() => Promise.all(sources.value.map((source) => refresh(source)))}>
+            Refresh music
+          </button>
+        )}
+        <details class="songs-column-menu">
+          <summary>Columns</summary>
+          <div class="songs-column-options">
+            {SONG_COLUMNS.map((column) => (
+              <label key={column.id}>
+                <input
+                  type="checkbox"
+                  checked={preferences[column.id].visible}
+                  disabled={column.id === 'title'}
+                  onChange$={(_, element) => {
+                    preferences[column.id].visible = element.checked
+                    if (!element.checked && store.sorting.startsWith(`${column.id}-`)) store.sorting = 'default'
+                    void save()
+                  }}
+                />
+                {column.label}
+              </label>
+            ))}
+            <button
+              type="button"
+              onClick$={() => {
+                Object.assign(preferences, columnPreferences())
+                if (!SONG_COLUMNS.some((column) => column.visible && store.sorting.startsWith(`${column.id}-`)))
+                  store.sorting = 'default'
+                void save()
+              }}
+            >
+              Reset columns
+            </button>
+          </div>
+        </details>
+      </PageToolbar>
+      <LibraryScopeNotice />
+      <CatalogFeedback
+        errors={errors.value}
+        state={state}
+        onRetry$={refresh}
+        pending={pending.value}
+        count={count.value}
+        noun="songs"
+        search={query.value.q}
+      />
+      {(preferenceError.value || actionError.value) && (
         <p role="status" class="songs-preference-error">
-          {preferenceError.value}
+          {actionError.value || preferenceError.value}
         </p>
       )}
-      {view.preview && (
-        <SourceBrowseFeedback
-          noun="songs"
-          search={store.catalogSearch}
-          status={store.libraryCatalog.status}
-          total={store.libraryCatalog.total}
-          error={store.libraryCatalog.error}
-          onRetry$={storeActions.reloadLibrary}
-        />
-      )}
-      {(!view.preview || count.value > 0) && (
-        <SongTable
-          label={`Music library · ${LOCAL_SOURCE.label}`}
-          count={count.value}
-          preview={view.preview}
-          onRangeChange={storeActions.requestLibraryRange}
-          scrollToRow={store.libraryView.cursorIdx}
-          renderItem={component$(({ index, style }) => {
-            const song = librarySongAt(store.libraryCatalog, index)
-            if (!song) return <div class="songs-grid" style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
-            return (
-              <SongRow
-                key={song.id}
-                index={index}
-                song={song}
-                style={style}
-                columns={view.preview ? BROWSE_SONG_COLUMNS : columns.value.ids}
-                selected={!view.preview && store.libraryView.cursorIdx === index}
-                playing={store.playback.current?.id === song.id}
-                onPlay$={$(() => playTrack(song, index))}
-                onQueue$={$(() => storeActions.enqueueSong(song))}
-                onRate$={$((rating) => rateTrack(song, rating))}
-              />
-            )
-          })}
-          renderHeader={component$(() =>
-            view.preview ? (
-              <SongColumnLabels columns={BROWSE_SONG_COLUMNS} />
-            ) : (
-              columns.value.headings.map((column) => (
+      <SongTable
+        label="Music library"
+        count={count.value}
+        onRangeChange={loadRange}
+        scrollToRow={cursor.value}
+        renderItem={component$(({ index, style }) => {
+          const song = combinedItemAt(layout.value, state, index)?.item
+          if (!song) return <div style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
+          return (
+            <SongRow
+              key={song.id}
+              index={index}
+              song={song}
+              style={style}
+              columns={columns.value.ids}
+              selected={cursor.value === index}
+              playing={store.playback.current?.id === song.id}
+              onPlay$={$(async () => {
+                await select(index)
+                await play(index, song.id)
+              })}
+              onQueue$={$(() => enqueue(index, song.id))}
+              onRate$={parseJellyfinId(song.id) ? undefined : $((rating) => rate(song, rating))}
+            />
+          )
+        })}
+        renderHeader={component$(() => (
+          <>
+            {columns.value.headings.map((column) => {
+              const ascending = store.sorting === `${column.id}-asc`
+              const descending = store.sorting === `${column.id}-desc`
+              const sorted = ascending || descending
+              return (
                 <div
                   key={column.id}
                   class="songs-column-heading"
                   role="columnheader"
                   aria-sort={
-                    store.sorting === `${column.id}-asc`
-                      ? 'ascending'
-                      : store.sorting === `${column.id}-desc`
-                        ? 'descending'
-                        : 'none'
+                    sorted ? (sources.value.length > 1 ? 'other' : ascending ? 'ascending' : 'descending') : undefined
                   }
                 >
                   {column.id === 'duration' ? (
@@ -188,15 +255,20 @@ export const LocalSongs = component$<{ preview: boolean }>((view) => {
                     <button
                       type="button"
                       class="songs-column-label"
+                      title={
+                        sources.value.some((source) => source.kind === 'jellyfin')
+                          ? column.id === 'title'
+                            ? 'Sort by title within each source'
+                            : `Sort local songs by ${column.label}`
+                          : undefined
+                      }
                       onClick$={() => {
-                        const ascending = `${column.id}-asc` as Store['sorting']
-                        store.sorting =
-                          store.sorting === ascending ? (`${column.id}-desc` as Store['sorting']) : ascending
+                        store.sorting = `${column.id}-${ascending ? 'desc' : 'asc'}` as Store['sorting']
                       }}
                     >
                       <span>{column.label}</span>
-                      {store.sorting === `${column.id}-desc` && <ArrowDown />}
-                      {store.sorting === `${column.id}-asc` && <ArrowUp />}
+                      {descending && <ArrowDown />}
+                      {ascending && <ArrowUp />}
                     </button>
                   )}
                   <span
@@ -212,16 +284,12 @@ export const LocalSongs = component$<{ preview: boolean }>((view) => {
                     title="Drag to resize. Arrow keys adjust width. Double-click to reset."
                   />
                 </div>
-              ))
-            )
-          )}
-        />
-      )}
-      {!view.preview && store.libraryCatalog.total === 0 && store.libraryCatalog.status === 'ready' && (
-        <p class="songs-empty">
-          {store.catalogSearch ? 'No songs match your search.' : 'Import music to start your library.'}
-        </p>
-      )}
+              )
+            })}
+            <span role="columnheader" aria-label="Queue" />
+          </>
+        ))}
+      />
     </section>
   )
 })

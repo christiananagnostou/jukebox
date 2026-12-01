@@ -4,6 +4,7 @@ import type { PlaybackTrackView, Song } from '~/App'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { artistCredits } from '~/services/library-destination'
+import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
 import { playbackSourceCopy } from '~/utils/PlaybackSource'
 import { getUpcomingSongSelections } from '~/utils/Songs'
@@ -185,9 +186,12 @@ export default component$(() => {
                     title="Manually queued"
                   />
                   <div class="min-w-0 flex-1">
-                    <span class="block truncate text-xs font-medium leading-5 text-slate-200" title={title}>
-                      {title}
-                    </span>
+                    <div class="flex items-center gap-1.5">
+                      <TrackSourceIcon id={entry.track.id} />
+                      <span class="truncate text-xs font-medium leading-5 text-slate-200" title={title}>
+                        {title}
+                      </span>
+                    </div>
                     <TrackSubtitle track={entry.track} />
                   </div>
                   <span class="mt-1 shrink-0 font-mono text-[10px] tabular-nums text-slate-600">

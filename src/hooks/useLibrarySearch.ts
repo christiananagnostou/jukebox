@@ -29,10 +29,7 @@ export function useCommittedCatalogSearch(store: Store) {
   useTask$(({ track, cleanup }) => {
     const term = track(() => store.searchTerms[CATALOG_SEARCH_KEY]?.trim() ?? '')
     if (term === store.catalogSearch) return
-    const timer = setTimeout(() => {
-      store.libraryView.cursorIdx = 0
-      store.catalogSearch = term
-    }, LIBRARY_SEARCH_DELAY_MS)
+    const timer = setTimeout(() => (store.catalogSearch = term), LIBRARY_SEARCH_DELAY_MS)
     cleanup(() => clearTimeout(timer))
   })
 }

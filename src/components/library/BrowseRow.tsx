@@ -1,7 +1,9 @@
-import { component$, Slot, type QRL } from '@builder.io/qwik'
+import { component$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
+import type { MusicSource } from '~/services/music-sources'
+import { MusicSourceIcon } from './MusicSourceIcon'
 
 export const BROWSE_ROW_HEIGHT = 30
 
@@ -12,35 +14,29 @@ interface BrowseRowProps {
   style?: ListItemStyle
   selected?: boolean
   cursor?: boolean
+  source?: MusicSource['kind']
   href?: string
-  onClick$?: QRL<() => void>
-  onDblClick$?: QRL<() => void>
 }
 
 export const BrowseRow = component$<BrowseRowProps>((props) => {
-  const style = { ...props.style, height: `${BROWSE_ROW_HEIGHT}px` }
-  if (props.href) {
-    return (
-      <Link class="library-browse-row" href={props.href} aria-label={props.ariaLabel} style={style}>
-        <span class="truncate">{props.label}</span>
-        {props.count !== undefined && <span class="library-browse-count">{props.count}</span>}
-      </Link>
-    )
+  const row = {
+    class: 'library-browse-row',
+    style: { ...props.style, height: `${BROWSE_ROW_HEIGHT}px` },
+    'data-selected': props.selected ? 'true' : undefined,
+    'data-cursor': props.cursor ? 'true' : undefined,
   }
-  return (
-    <button
-      type="button"
-      class="library-browse-row"
-      aria-label={props.ariaLabel}
-      data-selected={props.selected ? 'true' : undefined}
-      data-cursor={props.cursor ? 'true' : undefined}
-      style={style}
-      onClick$={props.onClick$}
-      onDblClick$={props.onDblClick$}
-    >
-      <span class="truncate">{props.label}</span>
+  const label = (
+    <>
+      {props.source && <MusicSourceIcon kind={props.source} />}
+      <span class="min-w-0 flex-1 truncate">{props.label}</span>
       {props.count !== undefined && <span class="library-browse-count">{props.count}</span>}
-      <Slot />
-    </button>
+    </>
+  )
+  return props.href ? (
+    <Link {...row} href={props.href} aria-label={props.ariaLabel} data-catalog-item={props.href}>
+      {label}
+    </Link>
+  ) : (
+    <div {...row}>{label}</div>
   )
 })

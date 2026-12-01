@@ -927,7 +927,7 @@ export function createPlaybackController(
     refreshVisibleMetadata,
     invalidateRemoteMetadata: (expired) => {
       remoteGeneration += 1
-      if (continuation?.plan.order.kind === 'jellyfin') continuation.state = { kind: 'idle' }
+      if (continuation && continuation.plan.order.kind !== 'local') continuation.state = { kind: 'idle' }
       metadata.clearRemote(expired ? 'signIn' : undefined)
       refreshMetadataView()
       const trackId = transport.loadedSongId

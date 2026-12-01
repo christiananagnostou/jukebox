@@ -4,6 +4,7 @@ import type { ListItemStyle, Song } from '~/App'
 import { artistCredits, trackMetadataDestinations } from '~/services/library-destination'
 import { ArtistCredits } from './ArtistCredits'
 import MetadataLink from './MetadataLink'
+import { TrackSourceIcon } from './MusicSourceIcon'
 import { songDuration, type SongColumnId } from './columns'
 import { SONG_ROW_HEIGHT } from './SongTable'
 import { SoundBars } from '../Shared/SoundBars'
@@ -49,6 +50,9 @@ export const SongRow = component$<SongRowProps>(
       >
         <span role="cell">
           <SoundBars show={Boolean(playing)} />
+        </span>
+        <span role="cell" class="songs-source">
+          <TrackSourceIcon id={song.id} />
         </span>
         {columns.map((column) => (
           <span key={column} role="cell" class="songs-cell" data-column={column}>

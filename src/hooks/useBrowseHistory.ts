@@ -5,7 +5,7 @@ import { CATALOG_SEARCH_KEY } from '~/services/library-search'
 import { musicScope, type MusicScope } from '~/services/music-sources'
 
 const HISTORY_KEY = 'jukeboxCatalog'
-const VIEWPORTS = '.source-browse-sections, .scroll'
+const VIEWPORTS = '.scroll'
 const COLLECTION_PATH = /^\/(albums|artists)\/view\/?$/
 
 type BrowsePage = '/songs/' | '/albums/' | '/artists/'

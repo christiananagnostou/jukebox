@@ -11,6 +11,7 @@ type FixtureWindow = Window & {
   finishFavoriteRating?: () => void
   finishProviderPlaylists?: () => void
   expireJellyfinOnNextRead?: () => void
+  fixtureAudio?: HTMLAudioElement
 }
 type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
@@ -26,6 +27,7 @@ type DesktopFixtureOptions = {
   providerPlaylists?: boolean
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
+  transcodedJellyfin?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -42,23 +44,44 @@ audio.writeUInt16LE(16, 34)
 audio.write('data', 36)
 audio.writeUInt32LE(audio.length - 44, 40)
 
+function audioFrom(startMs: number) {
+  if (!startMs) return audio
+  const body = Buffer.concat([audio.subarray(0, 44), audio.subarray(44 + startMs * 16)])
+  body.writeUInt32LE(body.length - 8, 4)
+  body.writeUInt32LE(body.length - 44, 40)
+  return body
+}
+
 export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {}) {
-  await page.route('**/synthetic-playback.wav', (route) => {
+  await page.route('**/synthetic-playback.wav*', (route) => {
+    const startMs = Number(new URL(route.request().url()).searchParams.get('startMs') || 0)
+    const media = audioFrom(startMs)
     const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
     const start = range ? Number(range[1]) : 0
-    const end = Math.min(range?.[2] ? Number(range[2]) : audio.length - 1, audio.length - 1)
+    const end = Math.min(range?.[2] ? Number(range[2]) : media.length - 1, media.length - 1)
     return route.fulfill({
       status: range ? 206 : 200,
       contentType: 'audio/wav',
       headers: {
         'Accept-Ranges': 'bytes',
-        ...(range && { 'Content-Range': `bytes ${start}-${end}/${audio.length}` }),
+        ...(range && { 'Content-Range': `bytes ${start}-${end}/${media.length}` }),
       },
-      body: audio.subarray(start, end + 1),
+      body: media.subarray(start, end + 1),
     })
   })
   await page.addInitScript((options) => {
-    const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections, providerPlaylists } = options
+    const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections, providerPlaylists, transcodedJellyfin } =
+      options
+    const audioTimeline = transcodedJellyfin ? { audio: { durationMs: 30_000, transcodes: true } } : {}
+    if (transcodedJellyfin) {
+      window.Audio = new Proxy(window.Audio, {
+        construct(Audio, args: [string?]) {
+          const element = new Audio(...args)
+          ;(window as FixtureWindow).fixtureAudio = element
+          return element
+        },
+      })
+    }
     let {
       holdFirstRouteCheck,
       holdFirstCollection,
@@ -87,6 +110,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const now = '2026-08-31T00:00:00Z'
     const providerTrack = (id: string) => ({
       id,
+      ...audioTimeline,
       kind: 'tracks',
       name: id === firstTrackId ? 'Track 1' : 'Track 2',
       album: 'Album 1',
@@ -249,8 +273,17 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               }
             }
             if (command.type === 'commitTransition') playback.transitionPending = false
+            if (command.type === 'pause') playback.status = 'paused'
+            if (command.type === 'play') playback.status = 'playing'
             playback.revision += 1
             return { ...playback }
+          }
+          case 'observe_playback_position': {
+            const { positionMs, durationMs } = args.observation as { positionMs: number; durationMs: number }
+            playback.positionMs = positionMs
+            playback.durationMs = durationMs
+            playback.revision += 1
+            return { positionMs, durationMs, revision: playback.revision }
           }
           case 'query_tracks': {
             if (!exposeSources) return emptyPage
@@ -553,6 +586,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 return {
                   id,
                   kind,
+                  ...(kind === 'tracks' && audioTimeline),
                   name: `${search ? search + ' ' : ''}${label} ${offset + index + 1}`,
                   artist: 'Fixture artist',
                   artists: kind === 'artists' ? undefined : [{ id: firstArtistId, name: 'Fixture artist' }],
@@ -636,4 +670,11 @@ export async function finishProviderPlaylists(page: Page) {
 
 export async function expireJellyfinOnNextRead(page: Page) {
   await page.evaluate(() => (window as FixtureWindow).expireJellyfinOnNextRead?.())
+}
+
+export function desktopAudioState(page: Page) {
+  return page.evaluate(() => {
+    const audio = (window as FixtureWindow).fixtureAudio
+    return audio && { src: audio.src, time: audio.currentTime, paused: audio.paused }
+  })
 }

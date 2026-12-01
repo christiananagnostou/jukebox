@@ -20,6 +20,7 @@ import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { SoundBars } from '~/components/Shared/SoundBars'
 import { MusicNote } from '~/components/svg/MusicNote'
+import { captureCatalogContinuation } from '~/services/catalog-continuation'
 import {
   focusedCollectionQuery,
   libraryDestinationHref,
@@ -27,9 +28,19 @@ import {
   trackMetadataDestinations,
   type LocalLibraryDestination,
 } from '~/services/library-destination'
-import { LibraryPager, libraryPlaybackAt, librarySongAt } from '~/services/library-client'
+import {
+  LIBRARY_PAGE_SIZE,
+  LibraryPager,
+  libraryPlaybackAt,
+  librarySongAt,
+  queryTracks,
+} from '~/services/library-client'
 import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
+import { LOCAL_SOURCE } from '~/services/music-sources'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { ArtistViewToggle, CollectionPlay, type ArtistView } from './CollectionControls'
+import { MusicSourceIcon } from './MusicSourceIcon'
+import { CatalogAlbums } from './CatalogAlbums'
 
 const TRACK_ROW_HEIGHT = 40
 
@@ -62,6 +73,8 @@ export default component$<FocusedCollectionViewProps>((props) => {
   const pager = useSignal<NoSerialize<LibraryPager>>()
   const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
   const actionError = useSignal('')
+  const view = useSignal<ArtistView>('albums')
+  const viewAlbums = useComputed$(() => props.destination.kind === 'artist' && view.value === 'albums')
   const headerSong = useComputed$(() => librarySongAt(catalog, 0))
   const label = useComputed$(() => libraryDestinationLabel(props.destination))
   const artistHref = useComputed$(() =>
@@ -96,6 +109,11 @@ export default component$<FocusedCollectionViewProps>((props) => {
   })
 
   useTask$(({ track }) => {
+    track(() => props.destination.artist)
+    view.value = 'albums'
+  })
+
+  useTask$(({ track }) => {
     const refreshKey = track(() => store.libraryCatalog.refreshKey)
     if (refreshKey === observedRefreshKey.value) return
     observedRefreshKey.value = refreshKey
@@ -115,11 +133,49 @@ export default component$<FocusedCollectionViewProps>((props) => {
             actionError.value = 'That track is not available in this collection.'
             return
           }
-          return { songs: playback.playlist, index: playback.playlistIndex, source }
+          const { playlist, playlistIndex } = playback
+          const continuation =
+            catalog.query &&
+            captureCatalogContinuation(
+              { kind: 'local', query: catalog.query, revision: catalog.revision },
+              catalog.total,
+              index - playlistIndex,
+              playlist
+            )
+          return { songs: playlist, index: playlistIndex, source, continuation }
         })
       )
     } catch {
       actionError.value = `Jukebox could not play this ${props.destination.kind}.`
+    }
+  })
+
+  const playCollection = $(async () => {
+    const destination = props.destination
+    const query = focusedCollectionQuery(destination)
+    const source = { kind: destination.kind, label: libraryDestinationLabel(destination) }
+    actionError.value = ''
+    try {
+      await storeActions.playSelection(
+        $(async (signal: AbortSignal) => {
+          const page = await queryTracks({ ...query, offset: 0, limit: LIBRARY_PAGE_SIZE })
+          if (signal.aborted) return
+          if (page.items.length === 0) throw new Error('This collection has no tracks.')
+          return {
+            songs: page.items,
+            index: 0,
+            source,
+            continuation: captureCatalogContinuation(
+              { kind: 'local', query, revision: page.revision },
+              page.total,
+              0,
+              page.items
+            ),
+          }
+        })
+      )
+    } catch {
+      actionError.value = `Jukebox could not play this ${destination.kind}.`
     }
   })
 
@@ -130,12 +186,12 @@ export default component$<FocusedCollectionViewProps>((props) => {
           <Link href={props.destination.kind === 'album' ? '/albums/' : '/artists/'}>
             {props.destination.kind === 'album' ? 'All albums' : 'All artists'}
           </Link>
-          <button type="button" disabled={!catalog.total} onClick$={() => playAt(0)}>
-            Play
-          </button>
         </div>
       </PageToolbar>
-      <header class="focused-collection-header">
+      <header
+        class="focused-collection-header"
+        aria-label={props.destination.kind === 'album' ? 'Album details' : 'Artist details'}
+      >
         {props.destination.kind === 'album' && (
           <div class="focused-collection-art" aria-hidden="true">
             {artworkSource.value ? (
@@ -179,7 +235,18 @@ export default component$<FocusedCollectionViewProps>((props) => {
             {catalog.status === 'loading' && !catalog.total
               ? 'Loading tracks…'
               : `${catalog.total.toLocaleString()} ${catalog.total === 1 ? 'track' : 'tracks'}`}
+            <MusicSourceIcon kind="local" />
           </p>
+        </div>
+        <div class="collection-actions">
+          {props.destination.kind === 'artist' && (
+            <ArtistViewToggle view={view.value} onView$={$((kind) => (view.value = kind))} />
+          )}
+          <CollectionPlay
+            label={props.destination.kind === 'album' ? 'Play album' : 'Play all tracks'}
+            disabled={!catalog.total && !term.value}
+            onPlay$={playCollection}
+          />
         </div>
       </header>
 
@@ -190,78 +257,86 @@ export default component$<FocusedCollectionViewProps>((props) => {
         </div>
       )}
 
-      <div class="focused-collection-columns" aria-hidden="true">
-        <span>#</span>
-        <span>Title</span>
-        <span>Album</span>
-        <span>Duration</span>
-      </div>
+      {viewAlbums.value ? (
+        <CatalogAlbums source={LOCAL_SOURCE} artist={props.destination.artist} search={term.value.trim()} />
+      ) : (
+        <>
+          <div class="focused-collection-columns" aria-hidden="true">
+            <span>#</span>
+            <span>Title</span>
+            <span>Album</span>
+            <span>Duration</span>
+          </div>
 
-      <div class="focused-collection-tracks">
-        {catalog.status === 'ready' && catalog.total === 0 ? (
-          <div class="focused-collection-empty">
-            {term.value ? (
-              <>
-                <p>No songs match your search.</p>
-                <button type="button" onClick$={() => setTerm('')}>
-                  Clear search
-                </button>
-              </>
+          <div class="focused-collection-tracks">
+            {catalog.status === 'ready' && catalog.total === 0 ? (
+              <div class="focused-collection-empty">
+                {term.value ? (
+                  <>
+                    <p>No songs match your search.</p>
+                    <button type="button" onClick$={() => setTerm('')}>
+                      Clear search
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p>No available tracks remain in this {props.destination.kind}.</p>
+                    <Link href="/settings/library/">Review library folders</Link>
+                  </>
+                )}
+              </div>
             ) : (
-              <>
-                <p>No available tracks remain in this {props.destination.kind}.</p>
-                <Link href="/settings/library/">Review library folders</Link>
-              </>
+              <VirtualList
+                numItems={catalog.total}
+                itemHeight={TRACK_ROW_HEIGHT}
+                onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
+                renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+                  const song = librarySongAt(catalog, index)
+                  if (!song) {
+                    return (
+                      <div class="focused-track-row focused-track-row-loading" style={{ ...style, height: '40px' }} />
+                    )
+                  }
+                  const albumDestination = trackMetadataDestinations(song).album
+                  return (
+                    <div
+                      class={`focused-track-row ${store.playback.current?.id === song.id ? 'focused-track-row-playing' : ''}`}
+                      style={{ ...style, height: '40px' }}
+                      aria-current={store.playback.current?.id === song.id ? 'true' : undefined}
+                    >
+                      <span class="focused-track-number">{trackPosition(song)}</span>
+                      <button
+                        type="button"
+                        class="focused-track-play"
+                        onClick$={() => playAt(index)}
+                        aria-label={`Play ${song.title} by ${song.artist || 'Unknown artist'}`}
+                      >
+                        <SoundBars show={store.playback.current?.id === song.id} />
+                        <span class="truncate">{song.title || '-'}</span>
+                      </button>
+                      {albumDestination ? (
+                        <MetadataLink
+                          destination={albumDestination}
+                          class="focused-track-album"
+                          title={`Open ${song.album}`}
+                        >
+                          {song.album}
+                        </MetadataLink>
+                      ) : (
+                        <span class="focused-track-album" title={song.album}>
+                          {song.album || '-'}
+                        </span>
+                      )}
+                      <span class="focused-track-duration">{song.duration || '-'}</span>
+                    </div>
+                  )
+                })}
+              />
             )}
           </div>
-        ) : (
-          <VirtualList
-            numItems={catalog.total}
-            itemHeight={TRACK_ROW_HEIGHT}
-            onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
-            renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-              const song = librarySongAt(catalog, index)
-              if (!song) {
-                return <div class="focused-track-row focused-track-row-loading" style={{ ...style, height: '40px' }} />
-              }
-              const albumDestination = trackMetadataDestinations(song).album
-              return (
-                <div
-                  class={`focused-track-row ${store.playback.current?.id === song.id ? 'focused-track-row-playing' : ''}`}
-                  style={{ ...style, height: '40px' }}
-                  aria-current={store.playback.current?.id === song.id ? 'true' : undefined}
-                >
-                  <span class="focused-track-number">{trackPosition(song)}</span>
-                  <button
-                    type="button"
-                    class="focused-track-play"
-                    onClick$={() => playAt(index)}
-                    aria-label={`Play ${song.title} by ${song.artist || 'Unknown artist'}`}
-                  >
-                    <SoundBars show={store.playback.current?.id === song.id} />
-                    <span class="truncate">{song.title || '-'}</span>
-                  </button>
-                  {albumDestination ? (
-                    <MetadataLink
-                      destination={albumDestination}
-                      class="focused-track-album"
-                      title={`Open ${song.album}`}
-                    >
-                      {song.album}
-                    </MetadataLink>
-                  ) : (
-                    <span class="focused-track-album" title={song.album}>
-                      {song.album || '-'}
-                    </span>
-                  )}
-                  <span class="focused-track-duration">{song.duration || '-'}</span>
-                </div>
-              )
-            })}
-          />
-        )}
-      </div>
-      <p class="sr-only">Tracks load in bounded pages and activate with Enter or Space on their Play button.</p>
+          <p class="sr-only">Tracks load in bounded pages and activate with Enter or Space on their Play button.</p>
+        </>
+      )}
     </section>
   )
 })

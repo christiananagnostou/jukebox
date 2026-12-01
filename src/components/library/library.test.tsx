@@ -1,11 +1,15 @@
 import { $, component$, useContextProvider, useStore } from '@builder.io/qwik'
 import { createDOM } from '@builder.io/qwik/testing'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { invoke } from '@tauri-apps/api/core'
 import type { Song, Store, StoreActions } from '~/App'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { LocalSongs } from './index'
+import { CatalogSongs } from './index'
 
-vi.mock('@builder.io/qwik-city', () => ({ Link: (props: { children?: unknown }) => props.children ?? null }))
+vi.mock('@builder.io/qwik-city', () => ({
+  Link: (props: { children?: unknown }) => props.children ?? null,
+  useLocation: () => ({ url: new URL('http://localhost/songs/') }),
+}))
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path, invoke: vi.fn() }))
 
 beforeEach(() => {
@@ -30,45 +34,55 @@ async function createLibraryDOM() {
   return dom
 }
 
+const tracks = Array.from(
+  { length: 100 },
+  (_, index) =>
+    ({
+      id: String(index),
+      title: `Song ${index}`,
+      artist: 'Artist',
+      album: 'Album',
+      duration: '0:03:24.000',
+      favorRating: 0,
+      dateAdded: '2026-01-01',
+      trackNumber: index + 1,
+      sampleRate: '44100',
+      date: '2026',
+    }) as Song
+)
+
+beforeEach(() => {
+  vi.mocked(invoke).mockResolvedValue({ items: tracks, total: 100_000, revision: 1 })
+})
+
 const Harness = component$(() => {
-  const tracks = Array.from(
-    { length: 100 },
-    (_, index) =>
-      ({
-        id: String(index),
-        title: `Song ${index}`,
-        artist: 'Artist',
-        album: 'Album',
-        duration: '0:03:24.000',
-        favorRating: 0,
-        dateAdded: '2026-01-01',
-        trackNumber: index + 1,
-        sampleRate: '44100',
-        date: '2026',
-      }) as Song
-  )
   const store = useStore({
-    libraryCatalog: { pages: { '0': tracks }, total: 100_000, status: 'ready' },
-    libraryView: { cursorIdx: 0 },
+    libraryCatalog: { refreshKey: 0 },
+    musicSources: {
+      preference: { state: 'ready', scope: { kind: 'all' } },
+      jellyfin: { state: 'disconnected', generation: 0 },
+    },
     playback: { current: null },
     sorting: 'default',
+    catalogSearch: '',
   } as unknown as Store)
   useContextProvider(StoreContext, store)
-  useContextProvider(StoreActionsContext, { requestLibraryRange: $(() => {}) } as unknown as StoreActions)
-  return <LocalSongs preview={false} />
+  useContextProvider(StoreActionsContext, { playSelection: $(() => {}) } as unknown as StoreActions)
+  return <CatalogSongs />
 })
 
 describe('Songs list', () => {
   it('renders only a small virtual window for a 100,000-song library', async () => {
-    const { render, screen } = await createLibraryDOM()
+    const { render, screen, userEvent } = await createLibraryDOM()
     await render(<Harness />)
+    for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
     const rows = screen.querySelectorAll('.songs-row')
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.length).toBeLessThan(60)
     expect(screen.querySelector('[role="table"]')?.getAttribute('aria-rowcount')).toBe('100001')
     expect(screen.querySelector('[data-column="duration"]')?.textContent).toBe('03:24')
     expect(screen.querySelector('[data-column="hertz"]')).toBeFalsy()
-    expect(screen.querySelector('[data-selected="true"]')).toBeTruthy()
+    expect(screen.querySelector('[role="img"][aria-label="On this device"]')).toBeTruthy()
   })
 
   it('toggles matching header and row columns, then restores defaults', async () => {
@@ -82,11 +96,11 @@ describe('Songs list', () => {
     await userEvent(sampleRate, 'change')
     expect(localStorage.setItem).toHaveBeenCalled()
     expect(JSON.parse(vi.mocked(localStorage.setItem).mock.calls.at(-1)![1]).hertz.visible).toBe(true)
-    for (let frame = 0; frame < 3; frame++) await userEvent(screen, 'renderFlush')
+    for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
     expect(screen.querySelector('[data-column-resize="hertz"]')).toBeTruthy()
     expect(screen.querySelector('[data-column="hertz"]')?.textContent).toBe('44100')
     await userEvent(screen.querySelector('.songs-column-options button')!, 'click')
-    for (let frame = 0; frame < 3; frame++) await userEvent(screen, 'renderFlush')
+    for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
     expect(screen.querySelector('[data-column="hertz"]')).toBeFalsy()
     expect(screen.querySelector('[data-column-resize="hertz"]')).toBeFalsy()
     expect(screen.querySelector<HTMLInputElement>('.songs-column-options input')?.disabled).toBe(true)

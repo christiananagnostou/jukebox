@@ -4,6 +4,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import MetadataLink from '~/components/library/MetadataLink'
+import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { usePlaybackFavorite } from '~/hooks/usePlaybackFavorite'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { jellyfinBrowseCache } from '~/services/jellyfin'
@@ -167,10 +168,13 @@ export default component$(() => {
         <div class="min-w-0 pb-1 pt-4 text-center">
           {current.value ? (
             <h2
-              class="playback-track-title truncate text-base font-semibold leading-6 text-slate-100"
+              class="playback-track-title flex items-center justify-center gap-2 text-base font-semibold leading-6 text-slate-100"
               title={current.value.title}
             >
-              <PlaybackLink href={trackHref.value}>{current.value.title}</PlaybackLink>
+              <span class="min-w-0 truncate">
+                <PlaybackLink href={trackHref.value}>{current.value.title}</PlaybackLink>
+              </span>
+              <TrackSourceIcon id={current.value.id} />
             </h2>
           ) : (
             <h2 class="truncate text-base font-semibold leading-6 text-slate-100">

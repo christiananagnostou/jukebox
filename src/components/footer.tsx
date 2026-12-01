@@ -3,7 +3,7 @@ import { useLocation } from '@builder.io/qwik-city'
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import { StoreContext } from '~/routes/layout'
 import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
-import { resolveMusicScope, scopeIncludesLocal } from '~/services/music-sources'
+import { scopeIncludesLocal } from '~/services/music-sources'
 import { shouldFocusLibrarySearch } from '~/services/search-shortcut'
 
 export default component$(() => {
@@ -48,10 +48,8 @@ export default component$(() => {
       syncStatus ||
       store.bootstrap.libraryError ||
       store.bootstrap.settingsWarning ||
-      (/^\/songs\/?$/.test(location.url.pathname) &&
-      resolveMusicScope(store.musicSources).sources.length === 1 &&
-      scopeIncludesLocal(store.musicSources)
-        ? `${store.libraryCatalog.total} songs`
+      (store.searchSummary && store.searchSummary.key === location.url.pathname.replace(/\/$/, '')
+        ? store.searchSummary.text
         : '')
     )
   })
