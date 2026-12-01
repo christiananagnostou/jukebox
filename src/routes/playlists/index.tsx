@@ -10,9 +10,10 @@ import {
   useVisibleTask$,
   type NoSerialize,
 } from '@builder.io/qwik'
-import type { DocumentHead } from '@builder.io/qwik-city'
+import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
+import { usePlaylistTrackMetadata } from '~/hooks/usePlaylistTrackMetadata'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
 import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
 import M3uImportView from '~/components/playlists/M3uImportView'
@@ -24,15 +25,24 @@ import {
 } from '~/components/playlists/styles'
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { parseJellyfinId } from '~/jellyfin/model'
-import { playbackSong } from '~/services/playback-view'
+import { LIBRARY_SEARCH_DELAY_MS, LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
+import { LOCAL_SOURCE, musicScope } from '~/services/music-sources'
+import { playbackSong, playbackTrackStatus } from '~/services/playback-view'
 import { type BuiltInCollectionKind, resolvePlaybackTracks } from '~/services/library-client'
-import { pickM3uExport, pickM3uImport, type M3uImportPreview, type M3uImportResult } from '~/services/m3u-client'
+import {
+  pickM3uExport,
+  pickM3uImport,
+  previewM3uExport,
+  type M3uExportResult,
+  type M3uImportPreview,
+  type M3uImportResult,
+} from '~/services/m3u-client'
 import {
   addPlaylistEntries,
   createPlaylist,
   deletePlaylist,
   duplicatePlaylist,
+  getPlaylistPlayback,
   isManualPlaylistKind,
   playlistAt,
   type PlaylistCatalogState,
@@ -41,7 +51,6 @@ import {
   PlaylistEntryPager,
   PLAYLIST_ENTRY_PAGE_SIZE,
   playlistErrorMessage,
-  playlistPagePlaybackAt,
   PlaylistPager,
   type PlaylistSummary,
   removePlaylistEntries,
@@ -64,6 +73,12 @@ export default component$(() => {
   const entries = useStore(catalogState<PlaylistEntry>())
   const playlistPager = useSignal<NoSerialize<PlaylistPager>>()
   const entryPager = useSignal<NoSerialize<PlaylistEntryPager>>()
+  const entryRange = useSignal({ start: 0, end: 0 })
+  const remote = usePlaylistTrackMetadata(entries, entryRange)
+  const nameSearch = useSignal('')
+  const entrySearch = useSignal('')
+  const exportSummaryRef = useSignal<HTMLElement>()
+  const exportPreview = useSignal<{ playlistId: string; summary: M3uExportResult }>()
   const state = useStore({
     action: '',
     confirmDelete: false,
@@ -87,7 +102,6 @@ export default component$(() => {
     const entriesController = new PlaylistEntryPager(entries)
     playlistPager.value = noSerialize(playlistsController)
     entryPager.value = noSerialize(entriesController)
-    void playlistsController.reset()
 
     cleanup(() => {
       playlistsController.dispose()
@@ -97,7 +111,20 @@ export default component$(() => {
     })
   })
 
+  useTask$(({ track, cleanup }) => {
+    const controller = track(() => playlistPager.value)
+    const preference = track(() => store.musicSources.preference.state)
+    const scope = track(() => musicScope(store.musicSources))
+    const q = track(() => nameSearch.value.trim())
+    if (!controller || preference !== 'ready') return
+    const sourceIds = scope.kind === 'selected' ? [...scope.sourceIds] : undefined
+    const next = q ? setTimeout(() => void controller.reset({ q, sourceIds }), LIBRARY_SEARCH_DELAY_MS) : undefined
+    if (!q) void controller.reset({ sourceIds })
+    else cleanup(() => clearTimeout(next))
+  })
+
   useTask$(({ track }) => {
+    const controller = track(() => entryPager.value)
     const selectedId = track(() => state.selectedId)
     const selectedBuiltIn = track(() => state.selectedBuiltIn)
     const selectedKind = track(() => state.selectedKind)
@@ -106,13 +133,34 @@ export default component$(() => {
     state.confirmDelete = false
     state.duplicating = false
     state.editing = false
+    exportPreview.value = undefined
+    entrySearch.value = ''
+    entryRange.value = { start: 0, end: 0 }
     if (selectedBuiltIn || smartCreating || importToken || selectedKind === 'smart') {
-      entryPager.value?.clear()
-    } else if (selectedId && isManualPlaylistKind(selectedKind)) {
-      void entryPager.value?.reset(selectedId)
-    } else {
-      entryPager.value?.clear()
+      controller?.clear()
+    } else if (!selectedId || !isManualPlaylistKind(selectedKind)) {
+      controller?.clear()
     }
+  })
+
+  useTask$(({ track, cleanup }) => {
+    const controller = track(() => entryPager.value)
+    const id = track(() => state.selectedId)
+    const kind = track(() => state.selectedKind)
+    const q = track(() => entrySearch.value.trim())
+    const connection = track(() => store.musicSources.jellyfin)
+    if (!controller || !id || kind !== 'manual') return
+    if (!q) {
+      void controller.reset(id)
+      return
+    }
+    const jellyfinSources = connection.state === 'ready' ? connection.sources.map((source) => source.id) : []
+    const timer = setTimeout(() => void controller.reset(id, { q, jellyfinSources }), LIBRARY_SEARCH_DELAY_MS)
+    cleanup(() => clearTimeout(timer))
+  })
+
+  useVisibleTask$(({ track }) => {
+    track(() => exportSummaryRef.value)?.focus()
   })
 
   const selectPlaylist = $((playlist: PlaylistSummary) => {
@@ -315,18 +363,12 @@ export default component$(() => {
 
   const addCurrentTrack = $(async () => {
     const song = playbackSong(store.playback.current)
-    if (
-      !state.selectedId ||
-      !isManualPlaylistKind(state.selectedKind) ||
-      !song ||
-      parseJellyfinId(song.id) ||
-      state.action
-    )
-      return
+    if (!state.selectedId || !isManualPlaylistKind(state.selectedKind) || !song || state.action) return
     state.action = 'add'
     state.error = ''
     state.notice = ''
     try {
+      exportPreview.value = undefined
       await addPlaylistEntries(state.selectedId, [song.id])
       state.notice = `Added ${song.title}.`
       await Promise.all([entryPager.value?.reload(), playlistPager.value?.reload()])
@@ -343,8 +385,9 @@ export default component$(() => {
     state.error = ''
     state.notice = ''
     try {
+      exportPreview.value = undefined
       await removePlaylistEntries(state.selectedId, [entry.id])
-      state.notice = `Removed ${entry.title}.`
+      state.notice = entry.title ? `Removed ${entry.title}.` : 'Removed Jellyfin track.'
       await Promise.all([entryPager.value?.reload(), playlistPager.value?.reload()])
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not remove that playlist entry.')
@@ -359,10 +402,11 @@ export default component$(() => {
     state.error = ''
     state.notice = ''
     try {
+      exportPreview.value = undefined
       const mutation = await movePlaylistEntry(state.selectedId, entry.id, direction)
       state.notice = mutation.affected
-        ? `Moved ${entry.title} ${direction}.`
-        : `${entry.title} is already at the ${direction === 'up' ? 'top' : 'bottom'}.`
+        ? `Moved ${entry.title || 'Jellyfin track'} ${direction}.`
+        : `${entry.title || 'Jellyfin track'} is already at the ${direction === 'up' ? 'top' : 'bottom'}.`
       if (mutation.affected) await entryPager.value?.reload()
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not reorder that playlist entry.')
@@ -371,48 +415,67 @@ export default component$(() => {
     }
   })
 
-  const playEntry = $(async (index: number) => {
-    if (!isManualPlaylistKind(state.selectedKind)) return
-    const playback = playlistPagePlaybackAt(entries, index)
-    const entry = playlistEntryAt(entries, index)
-    if (!playback || !entry) return
+  const playEntry = $(async (entry: PlaylistEntry) => {
+    if (!isManualPlaylistKind(state.selectedKind) || state.selectedId !== entry.playlistId) return
+    const playlistId = state.selectedId
     const label = state.selectedName
+    const jellyfin = entry.sourceId !== LOCAL_SOURCE.id
+    const savedSong = jellyfin ? playbackSong(remote.tracks.value[entry.songId]) : undefined
     state.error = ''
     state.notice = ''
     try {
       await storeActions.playSelection(
         $(async (signal: AbortSignal) => {
-          const songs = await resolvePlaybackTracks(playback.trackIds)
+          const [plan, song] = await Promise.all([
+            getPlaylistPlayback(playlistId, entry.id),
+            jellyfin ? savedSong : resolvePlaybackTracks([entry.songId]).then((songs) => songs[0]),
+          ])
           if (signal.aborted) return
-          let playlistIndex = playback.playlistIndex
-          if (songs[playlistIndex]?.id !== entry.songId) {
-            const targetOccurrence = playback.trackIds
-              .slice(0, playback.playlistIndex + 1)
-              .filter((trackId) => trackId === entry.songId).length
-            let occurrence = 0
-            playlistIndex = songs.findIndex((song) => song.id === entry.songId && ++occurrence === targetOccurrence)
+          if (!song || plan.trackIds[plan.index] !== song.id)
+            throw new Error('That playlist entry is no longer available.')
+          return {
+            trackIds: plan.trackIds,
+            index: plan.index,
+            song,
+            source: { kind: 'playlist', label, continuationNotice: plan.limited ? { state: 'limit' } : undefined },
           }
-          if (!songs[playlistIndex]) throw new Error('That playlist entry is no longer available.')
-          return { songs, index: playlistIndex, source: { kind: 'playlist', label } }
         })
       )
     } catch (error) {
-      state.error = playlistErrorMessage(error, 'Jukebox could not prepare that playlist page for playback.')
+      state.error = playlistErrorMessage(error, 'Jukebox could not prepare that playlist for playback.')
+    }
+  })
+
+  const previewPlaylistExport = $(async () => {
+    const playlistId = state.selectedId
+    if (!playlistId || !isManualPlaylistKind(state.selectedKind) || state.action) return
+    exportPreview.value = undefined
+    state.action = 'export-preview'
+    state.error = ''
+    state.notice = ''
+    try {
+      const summary = await previewM3uExport(playlistId)
+      if (state.selectedId === playlistId) exportPreview.value = { playlistId, summary }
+    } catch (error) {
+      state.error = playlistErrorMessage(error, 'Jukebox could not prepare that export.')
+    } finally {
+      state.action = ''
     }
   })
 
   const exportPlaylistRecord = $(async () => {
-    if (!state.selectedId || !isManualPlaylistKind(state.selectedKind) || state.action) return
+    const preview = exportPreview.value
+    if (!preview || state.selectedId !== preview.playlistId || state.action) return
     state.action = 'export'
     state.error = ''
     state.notice = ''
     try {
-      const result = await pickM3uExport(state.selectedId)
+      const result = await pickM3uExport(preview.playlistId, preview.summary)
       if (!result) return
-      state.notice = `Exported ${result.exportedEntries} ${result.exportedEntries === 1 ? 'track' : 'tracks'}${
-        result.skippedUnavailableEntries ? ` and skipped ${result.skippedUnavailableEntries} unavailable` : ''
-      }.`
+      exportPreview.value = undefined
+      state.notice = `Exported ${result.exportedEntries} ${result.exportedEntries === 1 ? 'track' : 'tracks'}.`
     } catch (error) {
+      exportPreview.value = undefined
       state.error = playlistErrorMessage(error, 'Jukebox could not export that playlist.')
     } finally {
       state.action = ''
@@ -421,6 +484,16 @@ export default component$(() => {
 
   const busy = useComputed$(() => Boolean(state.action))
   const selectedStatus = useComputed$(() => entries.error || state.error)
+  const showDetails = useComputed$(() =>
+    Boolean(
+      exportPreview.value ||
+      state.editing ||
+      state.duplicating ||
+      state.confirmDelete ||
+      selectedStatus.value ||
+      state.notice
+    )
+  )
 
   return (
     <section class="desktop-page">
@@ -507,9 +580,24 @@ export default component$(() => {
                 ›
               </span>
             </summary>
+            <div class="px-2 py-1">
+              <input
+                type="search"
+                class={`${INPUT_CLASS} w-full`}
+                aria-label="Search playlist names"
+                placeholder="Search playlists"
+                value={nameSearch.value}
+                maxLength={LIBRARY_SEARCH_MAX_LENGTH}
+                onInput$={(_, input) => (nameSearch.value = input.value)}
+              />
+            </div>
             <div class="relative min-h-0 flex-1">
               {playlists.status === 'ready' && playlists.total === 0 && (
-                <p class="p-4 text-sm leading-relaxed text-slate-400">Create a playlist to collect tracks for later.</p>
+                <p class="p-4 text-sm leading-relaxed text-slate-400">
+                  {nameSearch.value || musicScope(store.musicSources).kind === 'selected'
+                    ? 'No playlists match.'
+                    : 'Create a playlist to collect tracks for later.'}
+                </p>
               )}
               {playlists.error && (
                 <p role="alert" class="m-3 border border-red-900 bg-red-950 p-3 text-sm text-red-200">
@@ -535,7 +623,7 @@ export default component$(() => {
                     >
                       <span class="truncate">{playlist.name}</span>
                       <span class="text-xs tabular-nums text-slate-500">
-                        {playlist.kind === 'smart' ? 'Smart' : playlist.entryCount}
+                        {playlist.kind === 'smart' ? 'On this device' : playlist.entryCount}
                       </span>
                     </button>
                   )
@@ -578,27 +666,41 @@ export default component$(() => {
           ) : (
             <>
               <PageToolbar title={state.selectedName} secondary>
-                <span class="tabular-nums">{entries.total} entries</span>
+                <input
+                  type="search"
+                  class={`${INPUT_CLASS} playlist-track-search`}
+                  aria-label="Search tracks in this playlist"
+                  placeholder="Find saved tracks"
+                  value={entrySearch.value}
+                  maxLength={LIBRARY_SEARCH_MAX_LENGTH}
+                  onInput$={(_, input) => (entrySearch.value = input.value)}
+                />
+                <span class="tabular-nums">
+                  {entries.total} {entrySearch.value ? 'matches' : 'entries'}
+                </span>
                 <details class="page-toolbar-menu">
                   <summary>Actions</summary>
                   <div class="page-toolbar-menu-options">
                     <button
                       class={BUTTON_CLASS}
                       onClick$={addCurrentTrack}
-                      disabled={
-                        store.playback.current?.state !== 'ready' ||
-                        Boolean(parseJellyfinId(store.playback.current.id)) ||
-                        busy.value
-                      }
+                      disabled={store.playback.current?.state !== 'ready' || busy.value}
                       title={
-                        store.playback.current?.state === 'ready' && !parseJellyfinId(store.playback.current.id)
+                        store.playback.current?.state === 'ready'
                           ? `Add ${store.playback.current.song.title}`
-                          : 'Play a track from your local library'
+                          : 'Play a track to add it'
                       }
                     >
                       Add current track
                     </button>
-                    <button class={BUTTON_CLASS} onClick$={exportPlaylistRecord} disabled={busy.value}>
+                    <button
+                      class={BUTTON_CLASS}
+                      onClick$={(_, button) => {
+                        button.closest('details')?.removeAttribute('open')
+                        void previewPlaylistExport()
+                      }}
+                      disabled={busy.value}
+                    >
                       {state.action === 'export' ? 'Exporting…' : 'Export M3U8'}
                     </button>
                     <button
@@ -639,85 +741,120 @@ export default component$(() => {
                   </div>
                 </details>
               </PageToolbar>
-              <div class="playlist-detail-status">
-                {state.editing && (
-                  <form preventdefault:submit onSubmit$={renamePlaylistRecord} class="mt-3 flex max-w-lg gap-2">
-                    <label class="sr-only" for="rename-playlist">
-                      Playlist name
-                    </label>
-                    <input
-                      id="rename-playlist"
-                      class={`${INPUT_CLASS} flex-1`}
-                      value={state.renameName}
-                      maxLength={200}
-                      onInput$={(_, input) => (state.renameName = input.value)}
-                    />
-                    <button class={BUTTON_CLASS} type="submit" disabled={!state.renameName.trim() || busy.value}>
-                      Save
-                    </button>
-                    <button
-                      class={BUTTON_CLASS}
-                      type="button"
-                      onClick$={() => (state.editing = false)}
-                      disabled={busy.value}
+              {showDetails.value && (
+                <div class="playlist-detail-status">
+                  {exportPreview.value && (
+                    <div
+                      ref={exportSummaryRef}
+                      tabIndex={-1}
+                      class="flex flex-wrap items-center gap-3 text-sm"
+                      role="group"
+                      aria-label="M3U8 export summary"
                     >
-                      Cancel
-                    </button>
-                  </form>
-                )}
+                      <p>
+                        {exportPreview.value.summary.exportedEntries} local{' '}
+                        {exportPreview.value.summary.exportedEntries === 1 ? 'track' : 'tracks'} will be exported.{' '}
+                        {exportPreview.value.summary.skippedUnavailableEntries}{' '}
+                        {exportPreview.value.summary.skippedUnavailableEntries === 1 ? 'entry' : 'entries'} will be
+                        omitted.
+                      </p>
+                      <button
+                        class={BUTTON_CLASS}
+                        disabled={busy.value || exportPreview.value.summary.exportedEntries === 0}
+                        onClick$={exportPlaylistRecord}
+                      >
+                        Choose export location
+                      </button>
+                      <button
+                        class={BUTTON_CLASS}
+                        disabled={busy.value}
+                        onClick$={() => (exportPreview.value = undefined)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  {state.editing && (
+                    <form preventdefault:submit onSubmit$={renamePlaylistRecord} class="mt-3 flex max-w-lg gap-2">
+                      <label class="sr-only" for="rename-playlist">
+                        Playlist name
+                      </label>
+                      <input
+                        id="rename-playlist"
+                        class={`${INPUT_CLASS} flex-1`}
+                        value={state.renameName}
+                        maxLength={200}
+                        onInput$={(_, input) => (state.renameName = input.value)}
+                      />
+                      <button class={BUTTON_CLASS} type="submit" disabled={!state.renameName.trim() || busy.value}>
+                        Save
+                      </button>
+                      <button
+                        class={BUTTON_CLASS}
+                        type="button"
+                        onClick$={() => (state.editing = false)}
+                        disabled={busy.value}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  )}
 
-                {state.duplicating && (
-                  <form preventdefault:submit onSubmit$={duplicatePlaylistRecord} class="mt-3 flex max-w-lg gap-2">
-                    <label class="sr-only" for="duplicate-playlist-name">
-                      Duplicate playlist name
-                    </label>
-                    <input
-                      id="duplicate-playlist-name"
-                      class={`${INPUT_CLASS} flex-1`}
-                      value={state.duplicateName}
-                      maxLength={200}
-                      onInput$={(_, input) => (state.duplicateName = input.value)}
-                    />
-                    <button class={BUTTON_CLASS} type="submit" disabled={!state.duplicateName.trim() || busy.value}>
-                      Create copy
-                    </button>
-                    <button
-                      class={BUTTON_CLASS}
-                      type="button"
-                      onClick$={() => (state.duplicating = false)}
-                      disabled={busy.value}
-                    >
-                      Cancel
-                    </button>
-                  </form>
-                )}
+                  {state.duplicating && (
+                    <form preventdefault:submit onSubmit$={duplicatePlaylistRecord} class="mt-3 flex max-w-lg gap-2">
+                      <label class="sr-only" for="duplicate-playlist-name">
+                        Duplicate playlist name
+                      </label>
+                      <input
+                        id="duplicate-playlist-name"
+                        class={`${INPUT_CLASS} flex-1`}
+                        value={state.duplicateName}
+                        maxLength={200}
+                        onInput$={(_, input) => (state.duplicateName = input.value)}
+                      />
+                      <button class={BUTTON_CLASS} type="submit" disabled={!state.duplicateName.trim() || busy.value}>
+                        Create copy
+                      </button>
+                      <button
+                        class={BUTTON_CLASS}
+                        type="button"
+                        onClick$={() => (state.duplicating = false)}
+                        disabled={busy.value}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  )}
 
-                {state.confirmDelete && (
-                  <div class="mt-3 flex flex-wrap items-center gap-3 border border-red-900 bg-red-950 px-3 py-2 text-sm">
-                    <span>Delete this playlist and its entries?</span>
-                    <button
-                      class={`${BUTTON_CLASS} border-red-600 text-red-200`}
-                      onClick$={deletePlaylistRecord}
-                      disabled={busy.value}
-                    >
-                      Confirm delete
-                    </button>
-                    <button class={BUTTON_CLASS} onClick$={() => (state.confirmDelete = false)} disabled={busy.value}>
-                      Cancel
-                    </button>
-                  </div>
-                )}
+                  {state.confirmDelete && (
+                    <div class="mt-3 flex flex-wrap items-center gap-3 border border-red-900 bg-red-950 px-3 py-2 text-sm">
+                      <span>Delete this playlist and its entries?</span>
+                      <button
+                        class={`${BUTTON_CLASS} border-red-600 text-red-200`}
+                        onClick$={deletePlaylistRecord}
+                        disabled={busy.value}
+                      >
+                        Confirm delete
+                      </button>
+                      <button class={BUTTON_CLASS} onClick$={() => (state.confirmDelete = false)} disabled={busy.value}>
+                        Cancel
+                      </button>
+                    </div>
+                  )}
 
-                <div class="mt-3 min-h-4 text-xs" aria-live="polite">
-                  {selectedStatus.value ? (
-                    <span role="alert" class="text-red-300">
-                      {selectedStatus.value}
-                    </span>
-                  ) : (
-                    <span class="text-slate-400">{state.notice}</span>
+                  {(selectedStatus.value || state.notice) && (
+                    <div class="py-1 text-xs" aria-live="polite">
+                      {selectedStatus.value ? (
+                        <span role="alert" class="text-red-300">
+                          {selectedStatus.value}
+                        </span>
+                      ) : (
+                        <span class="text-slate-400">{state.notice}</span>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
+              )}
 
               <div
                 class="grid grid-cols-[48px_minmax(0,1fr)_minmax(0,.8fr)_minmax(0,.8fr)_200px] border-b border-gray-700 text-xs text-slate-400"
@@ -734,19 +871,28 @@ export default component$(() => {
                 {entries.status === 'ready' && entries.total === 0 && (
                   <div class="grid h-full place-items-center p-8 text-center text-sm text-slate-400">
                     <div>
-                      <p class="text-slate-300">This playlist is empty.</p>
-                      <p class="mt-2">Play a library track, then choose Add current track.</p>
+                      <p class="text-slate-300">
+                        {entrySearch.value ? 'No saved tracks match.' : 'This playlist is empty.'}
+                      </p>
+                      {!entrySearch.value && <p class="mt-2">Play a library track, then choose Add current track.</p>}
                     </div>
                   </div>
                 )}
                 <VirtualList
                   numItems={entries.total}
                   itemHeight={ENTRY_ROW_HEIGHT}
-                  onRangeChange={$((startIndex, endIndex) => entryPager.value?.ensureRange(startIndex, endIndex))}
+                  onRangeChange={$((start, end) => {
+                    entryRange.value = { start, end }
+                    return entryPager.value?.ensureRange(start, end)
+                  })}
                   renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                     const entry = playlistEntryAt(entries, index)
                     if (!entry) return <div class="bg-gray-900" style={{ ...style, height: `${ENTRY_ROW_HEIGHT}px` }} />
-                    const available = entry.availability === 'available'
+                    const jellyfin = entry.sourceId !== LOCAL_SOURCE.id
+                    const track = jellyfin ? remote.tracks.value[entry.songId] : undefined
+                    const song = playbackSong(track)
+                    const available = jellyfin ? Boolean(song) : entry.availability === 'available'
+                    const title = jellyfin ? song?.title || 'Jellyfin track' : entry.title
                     return (
                       <div
                         key={entry.id}
@@ -756,35 +902,63 @@ export default component$(() => {
                         <span class="flex items-center px-2 tabular-nums text-slate-500">{index + 1}</span>
                         <button
                           class="flex min-w-0 items-center border-l border-gray-800 px-3 text-left hover:bg-gray-800 disabled:cursor-not-allowed disabled:text-slate-500"
-                          onClick$={() => playEntry(index)}
+                          onClick$={() => playEntry(entry)}
                           disabled={!available}
                           aria-label={
-                            available
-                              ? `Play ${entry.title} by ${entry.artist || 'Unknown artist'}`
-                              : `${entry.title} is ${entry.availability}`
+                            available ? `Play ${title} by ${song?.artist || entry.artist || 'Unknown artist'}` : title
                           }
                         >
-                          <span class="truncate">{entry.title || '-'}</span>
+                          <span class="truncate">{title || '-'}</span>
                         </button>
-                        <TrackMetadataCells artist={entry.artist} album={entry.album} />
+                        <TrackMetadataCells
+                          artist={song?.artist ?? entry.artist}
+                          album={song?.album ?? entry.album}
+                          song={song}
+                        />
                         <span class="flex items-center justify-between gap-2 border-l border-gray-800 px-2">
-                          <span class={available ? 'text-slate-500' : 'text-amber-300'}>
-                            {available ? 'Ready' : entry.availability === 'missing' ? 'Missing' : 'Offline'}
-                          </span>
+                          {jellyfin ? (
+                            <span
+                              class="flex min-w-0 flex-col text-xs"
+                              title={track ? playbackTrackStatus(track) : undefined}
+                            >
+                              <span class="truncate text-slate-400">Jellyfin</span>
+                              {track?.state === 'unavailable' &&
+                                (track.reason === 'signIn' ? (
+                                  <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
+                                    Reconnect
+                                  </Link>
+                                ) : track.reason === 'unreachable' && store.musicSources.jellyfin.state === 'ready' ? (
+                                  <button
+                                    class="text-left playback-accent-text"
+                                    onClick$={() => remote.retry(entry.songId)}
+                                  >
+                                    Retry
+                                  </button>
+                                ) : (
+                                  <span class="truncate text-slate-500">
+                                    {track.reason === 'missing' ? 'Missing' : 'Unavailable'}
+                                  </span>
+                                ))}
+                            </span>
+                          ) : (
+                            <span class={available ? 'text-slate-500' : 'text-amber-300'}>
+                              {available ? 'Ready' : entry.availability === 'missing' ? 'Missing' : 'Offline'}
+                            </span>
+                          )}
                           <span class="flex items-center gap-2">
                             <button
                               class="px-1 py-2 text-xs text-slate-400 hover:text-white disabled:opacity-30"
                               onClick$={() => moveEntry(entry, 'up')}
-                              disabled={busy.value || index === 0}
-                              aria-label={`Move ${entry.title} up`}
+                              disabled={busy.value || Boolean(entrySearch.value) || index === 0}
+                              aria-label={`Move ${title} up`}
                             >
                               Up
                             </button>
                             <button
                               class="px-1 py-2 text-xs text-slate-400 hover:text-white disabled:opacity-30"
                               onClick$={() => moveEntry(entry, 'down')}
-                              disabled={busy.value || index === entries.total - 1}
-                              aria-label={`Move ${entry.title} down`}
+                              disabled={busy.value || Boolean(entrySearch.value) || index === entries.total - 1}
+                              aria-label={`Move ${title} down`}
                             >
                               Down
                             </button>
@@ -792,7 +966,7 @@ export default component$(() => {
                               class="px-1 py-2 text-xs text-slate-400 hover:text-red-300 disabled:opacity-40"
                               onClick$={() => removeEntry(entry)}
                               disabled={busy.value}
-                              aria-label={`Remove ${entry.title} from ${state.selectedName}`}
+                              aria-label={`Remove ${title} from ${state.selectedName}`}
                               title="Remove entry"
                             >
                               Remove

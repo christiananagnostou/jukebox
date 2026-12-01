@@ -108,7 +108,7 @@ export interface PlaybackController {
   prevSong(): Promise<void>
   resumeSong(): Promise<void>
   removeQueuedSong(entryId: string): Promise<void>
-  refreshRemoteMetadata(): void
+  refreshVisibleMetadata(): void
   invalidateRemoteMetadata(expired?: boolean): void
   retryTrackMetadata(id: string): Promise<void>
   seekSong(positionSeconds: number): Promise<void>
@@ -267,7 +267,7 @@ export function createPlaybackController(
     if (!disposed && mirroredSnapshot) Object.assign(store.playback, projectMetadata(mirroredSnapshot))
   }
 
-  const refreshRemoteMetadata = () => {
+  const refreshVisibleMetadata = () => {
     const snapshot = mirroredSnapshot
     if (!snapshot || disposed) return
     const cursor = snapshot.context.cursor ?? -1
@@ -277,6 +277,8 @@ export function createPlaybackController(
       ...snapshot.context.order.slice(cursor + 1, cursor + 6).map((index) => snapshot.context.trackIds[index]),
     ])
     const remote = [...visible].filter((id) => parseJellyfinId(id)).slice(0, REMOTE_PLAYBACK_BATCH_SIZE)
+    const local = [...visible].filter((id) => !parseJellyfinId(id))
+    if (local.length) void metadata.resolve(local).then(refreshMetadataView)
     if (remote.length) void metadata.resolve(remote).then(refreshMetadataView)
   }
 
@@ -539,6 +541,13 @@ export function createPlaybackController(
         : undefined
     }
     warmContinuation()
+    if (
+      command.type === 'next' ||
+      command.type === 'ended' ||
+      (selection && selection.songs.length < selection.trackIds.length)
+    ) {
+      refreshVisibleMetadata()
+    }
   }
 
   const drainTransitions = async (initial: ScheduledTransition, running: RunningTransition): Promise<void> => {
@@ -591,7 +600,7 @@ export function createPlaybackController(
       undoTrackIds = new Set(previousQueue.map((entry) => entry.trackId))
     }
     mirrorSnapshot(snapshot)
-    refreshRemoteMetadata()
+    refreshVisibleMetadata()
   }
 
   const initialize = async () => {
@@ -601,7 +610,7 @@ export function createPlaybackController(
     }
     await metadata.resolve([...snapshotTrackIds(snapshot)].filter((id) => !parseJellyfinId(id)))
     mirrorSnapshot(snapshot)
-    refreshRemoteMetadata()
+    refreshVisibleMetadata()
   }
 
   const withIntent = async (operation: (signal: AbortSignal) => Promise<void>) => {
@@ -654,8 +663,13 @@ export function createPlaybackController(
   const playSelection = (prepare: PlaybackPreparation) =>
     startSelection(async (signal) => {
       const selection = await prepare(signal)
-      const song = selection?.songs[selection.index]
-      if (!selection || !song) return undefined
+      if (!selection) return
+      if ('trackIds' in selection) {
+        if (selection.trackIds[selection.index] !== selection.song.id) return
+        return { ...selection, songs: [selection.song] }
+      }
+      const song = selection.songs[selection.index]
+      if (!song) return
       const songs = [...selection.songs]
       return { ...selection, song, songs, trackIds: songs.map((track) => track.id) }
     })
@@ -819,7 +833,7 @@ export function createPlaybackController(
         : playByTransport({ type: 'previous' })
     },
     resumeSong: () => playByTransport({ type: 'play' }),
-    refreshRemoteMetadata,
+    refreshVisibleMetadata,
     invalidateRemoteMetadata: (expired) => {
       remoteGeneration += 1
       if (continuation?.plan.order.kind === 'jellyfin') continuation.state = { kind: 'idle' }
@@ -1002,7 +1016,7 @@ export function useAudioPlayer(store: Store) {
     let unbindEvents = () => {}
     let unbindMediaActions = () => {}
     const unbindJellyfin = subscribeJellyfinSession((event) => {
-      if (event === 'settled') playbackController.refreshRemoteMetadata()
+      if (event === 'settled') playbackController.refreshVisibleMetadata()
       else playbackController.invalidateRemoteMetadata(event === 'expired')
     })
 

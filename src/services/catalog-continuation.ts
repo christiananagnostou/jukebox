@@ -35,7 +35,10 @@ export function captureCatalogContinuation(
   return { order: captured, total, offset: next, anchor }
 }
 
-export function localCatalogPlayback(catalog: LibraryCatalogState, index: number): PlaybackRequest | undefined {
+export function localCatalogPlayback(
+  catalog: LibraryCatalogState,
+  index: number
+): Extract<PlaybackRequest, { songs: Song[] }> | undefined {
   const selection = libraryPlaybackAt(catalog, index)
   if (!selection) return
   return {

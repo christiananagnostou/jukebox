@@ -17,6 +17,8 @@ type DesktopFixtureOptions = {
   holdPlaybackLookup?: boolean
   exposeSources?: boolean
   holdFirstSourceQuery?: boolean
+  mixedPlaylists?: boolean
+  holdPlaylistTracks?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -49,9 +51,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     })
   })
   await page.addInitScript((options) => {
-    const { pausedJellyfin, exposeSources } = options
-    let { holdFirstRouteCheck, holdFirstCollection, holdPlaybackLookup, holdFirstSourceQuery } = options
-    let connected = true
+    const { pausedJellyfin, exposeSources, mixedPlaylists } = options
+    let { holdFirstRouteCheck, holdFirstCollection, holdPlaybackLookup, holdFirstSourceQuery, holdPlaylistTracks } =
+      options
+    let connected = !mixedPlaylists || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
     let expireJellyfinOnNextRead = false
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -60,6 +63,39 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const firstAlbumId = jellyfinId('ab00')
     const firstArtistId = jellyfinId('ac00')
     const firstTrackId = jellyfinId('0')
+    const fixturePlaylistId = 'playlist_0123456789abcdef0123456789abcdef'
+    const fixtureSourceId = 'jf_aa10aa10aa10aa10_a1'
+    const now = '2026-08-31T00:00:00Z'
+    const localTrack = (index: number, q = '') => ({
+      id: `local-${index}`,
+      title: `${q ? q + ' ' : ''}Local Song ${index + 1}`,
+      album: 'Local Album 1',
+      artist: 'Local Artist 1',
+      duration: '0:03:24.000',
+      trackNumber: index + 1,
+      favorRating: 0,
+      path: '/music/fixture/synthetic.wav',
+    })
+    const savedKey = 'jukebox.fixture-playlist-entries'
+    const saved = mixedPlaylists ? localStorage.getItem(savedKey) : null
+    function authoredEntry(songId: string, position: number) {
+      const isRemote = songId.startsWith('jf_')
+      return {
+        id: `entry_${position.toString(16).padStart(32, '0')}`,
+        playlistId: fixturePlaylistId,
+        position,
+        sourceId: isRemote ? fixtureSourceId : 'local',
+        addedAt: now,
+        title: isRemote ? '' : localTrack(0).title,
+        artist: isRemote ? '' : localTrack(0).artist,
+        album: isRemote ? '' : localTrack(0).album,
+        availability: isRemote ? 'unverified' : 'available',
+        songId,
+      }
+    }
+    const authored: ReturnType<typeof authoredEntry>[] = saved
+      ? JSON.parse(saved)
+      : [firstTrackId, 'local-0', firstTrackId].map(authoredEntry)
     const playback = {
       canUndoQueueEdit: false,
       context: {
@@ -99,12 +135,16 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'list_library_refreshes':
             return []
           case 'resolve_playback_tracks':
-            return []
+            return mixedPlaylists
+              ? (args.trackIds as string[]).map((id) => localTrack(Number(id.split('-').at(-1))))
+              : []
           case 'authorize_playback_asset':
             return new URL('/synthetic-playback.wav', window.location.href).href
           case 'jellyfin_resolve_tracks': {
-            if (holdPlaybackLookup) {
+            if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
+            if (holdPlaybackLookup || holdPlaylistTracks) {
               holdPlaybackLookup = false
+              holdPlaylistTracks = false
               await new Promise<void>((resolve) => {
                 ;(window as FixtureWindow).finishPlaybackLookup = resolve
               })
@@ -169,16 +209,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (!exposeSources) return emptyPage
             const { q, offset = 0, limit } = args.query as { q: string; offset?: number; limit: number }
             const total = q === 'no result' ? 0 : q ? 4 : 600
-            const items = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => ({
-              id: `local-${offset + index}`,
-              title: `${q ? q + ' ' : ''}Local Song ${offset + index + 1}`,
-              album: 'Local Album 1',
-              artist: 'Local Artist 1',
-              duration: '0:03:24.000',
-              trackNumber: offset + index + 1,
-              favorRating: 0,
-              path: '/music/fixture/synthetic.wav',
-            }))
+            const items = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) =>
+              localTrack(offset + index, q)
+            )
             return { items, total, revision: 1 }
           }
           case 'query_artists': {
@@ -194,7 +227,76 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               revision: 1,
             }
           }
-          case 'list_playlists':
+          case 'list_playlists': {
+            if (!mixedPlaylists) return emptyPage
+            const { sourceIds, q } = args.query as { sourceIds?: string[]; q?: string }
+            const lists = [
+              {
+                id: fixturePlaylistId,
+                name: 'Late shift',
+                entryCount: authored.length,
+                sourceIds: ['local', fixtureSourceId],
+              },
+              {
+                id: 'playlist_cccccccccccccccccccccccccccccccc',
+                name: 'Local only',
+                entryCount: 1,
+                sourceIds: ['local'],
+              },
+              { id: 'playlist_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', name: 'Empty playlist', entryCount: 0, sourceIds: [] },
+            ].filter(
+              (list) =>
+                (!q || list.name.toLowerCase().includes(q.toLowerCase())) &&
+                (!sourceIds || !list.entryCount || sourceIds.some((id) => list.sourceIds.includes(id)))
+            )
+            return {
+              items: lists.map(({ id, name, entryCount }) => ({
+                id,
+                name,
+                entryCount,
+                kind: 'manual',
+                createdAt: now,
+                updatedAt: now,
+              })),
+              total: lists.length,
+            }
+          }
+          case 'list_playlist_entries': {
+            if (!mixedPlaylists) return emptyPage
+            const { q, jellyfinSources, limit, offset } = args.query as {
+              q?: string
+              jellyfinSources?: string[]
+              limit: number
+              offset: number
+            }
+            const entries = authored.filter(
+              (entry) =>
+                !q ||
+                (entry.sourceId === 'local'
+                  ? entry.title.toLowerCase().includes(q.toLowerCase())
+                  : connected &&
+                    jellyfinSources?.includes(fixtureSourceId) &&
+                    'track 1 fixture artist'.includes(q.toLowerCase()))
+            )
+            return { items: entries.slice(offset, offset + limit), total: entries.length }
+          }
+          case 'add_playlist_entries': {
+            const ids = args.songIds as string[]
+            authored.push(...ids.map((id, index) => authoredEntry(id, authored.length + index)))
+            localStorage.setItem(savedKey, JSON.stringify(authored))
+            return { affected: ids.length }
+          }
+          case 'get_playlist_playback':
+            return {
+              trackIds: authored.map((entry) => entry.songId),
+              index: authored.findIndex((entry) => entry.id === args.entryId),
+              limited: false,
+            }
+          case 'preview_m3u_export':
+            return {
+              exportedEntries: authored.filter((entry) => entry.sourceId === 'local').length,
+              skippedUnavailableEntries: authored.filter((entry) => entry.sourceId !== 'local').length,
+            }
           case 'query_built_in_collection':
             return emptyPage
           case 'query_albums': {
@@ -255,6 +357,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               }),
             }
           }
+          case 'jellyfin_connect':
+            connected = true
+            localStorage.removeItem('jukebox.fixture-jellyfin-disconnected')
+            return { connected, mobileEnabled: false }
+          case 'jellyfin_disconnect':
+            connected = false
+            localStorage.setItem('jukebox.fixture-jellyfin-disconnected', '1')
+            return
           case 'jellyfin_status':
             return { connected, mobileEnabled: false }
           case 'jellyfin_libraries':

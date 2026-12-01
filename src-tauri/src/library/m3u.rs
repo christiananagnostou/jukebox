@@ -81,7 +81,7 @@ pub struct M3uImportResult {
     pub skipped_entries: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct M3uExportResult {
     pub exported_entries: u32,
@@ -617,7 +617,7 @@ async fn load_export_document(
     let rows = sqlx::query(
         "SELECT songs.path, songs.availability
          FROM playlist_entries AS entries
-         LEFT JOIN songs ON songs.id = entries.song_id
+         LEFT JOIN songs ON entries.source_id = 'local' AND songs.id = entries.song_id
          WHERE entries.playlist_id = ?
          ORDER BY entries.position, entries.id",
     )
@@ -638,9 +638,10 @@ async fn load_export_document(
         let path: Option<String> = row.try_get("path").map_err(|_| LibraryError::database())?;
         if availability.as_deref() == Some("available") {
             if let Some(path) = path {
-                if !path
-                    .chars()
-                    .any(|character| matches!(character, '\0' | '\r' | '\n'))
+                if Path::new(&path).is_absolute()
+                    && !path
+                        .chars()
+                        .any(|character| matches!(character, '\0' | '\r' | '\n'))
                 {
                     paths.push(path);
                     continue;
@@ -726,12 +727,35 @@ fn write_export(path: &Path, contents: &[u8]) -> Result<(), LibraryError> {
     Ok(())
 }
 
+impl ExportDocument {
+    fn summary(&self) -> M3uExportResult {
+        M3uExportResult {
+            exported_entries: self.paths.len() as u32,
+            skipped_unavailable_entries: self.skipped,
+        }
+    }
+}
+
+pub(crate) async fn preview_m3u_export(
+    pool: &SqlitePool,
+    playlist_id: String,
+) -> Result<M3uExportResult, LibraryError> {
+    Ok(load_export_document(pool, playlist_id).await?.summary())
+}
+
 pub(crate) async fn pick_m3u_export(
     app: tauri::AppHandle,
     pool: SqlitePool,
     playlist_id: String,
+    expected: Option<M3uExportResult>,
 ) -> Result<Option<M3uExportResult>, LibraryError> {
     let document = load_export_document(&pool, playlist_id).await?;
+    let summary = document.summary();
+    if expected.is_some_and(|expected| expected != summary) {
+        return Err(LibraryError::invalid_query(
+            "The export changed. Review the updated track counts.",
+        ));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let selected = app
             .dialog()
@@ -758,10 +782,7 @@ pub(crate) async fn pick_m3u_export(
         })?;
         let contents = render_m3u8(&document.paths, parent);
         write_export(&path, contents.as_bytes())?;
-        Ok(Some(M3uExportResult {
-            exported_entries: document.paths.len() as u32,
-            skipped_unavailable_entries: document.skipped,
-        }))
+        Ok(Some(summary))
     })
     .await
     .map_err(|_| LibraryError::database())?
@@ -1233,12 +1254,24 @@ mod tests {
                 .await
                 .expect("make export entry unavailable");
 
+            // A server occurrence must be omitted even if its song ID collides with a local row.
+            sqlx::query("INSERT INTO playlist_entries (
+                    id, playlist_id, song_id, position, title_snapshot, artist_snapshot, album_snapshot, source_id
+                ) VALUES ('synthetic-remote-entry', ?, 'inside', 4, '', '', '', 'jf_0123456789abcdef_a1')")
+                .bind(&playlist.id).execute(&pool).await.unwrap();
+            let preview = preview_m3u_export(&pool, playlist.id.clone())
+                .await
+                .unwrap();
+            assert_eq!(preview.exported_entries, 3);
+            assert_eq!(preview.skipped_unavailable_entries, 2);
+
             let document = load_export_document(&pool, playlist.id)
                 .await
                 .expect("load export document");
             assert_eq!(document.name, "Export / Mix");
             assert_eq!(document.paths.len(), 3);
-            assert_eq!(document.skipped, 1);
+            assert_eq!(document.skipped, 2);
+            assert_eq!(document.summary(), preview);
             let rendered = render_m3u8(&document.paths, &base);
             let portable_outside = outside.to_string_lossy().replace('\\', "/");
             assert_eq!(

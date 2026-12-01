@@ -13,11 +13,12 @@ export interface PlaylistEntry {
   addedAt: string
   album: string
   artist: string
-  availability: 'available' | 'unavailable' | 'missing'
+  availability: 'available' | 'unavailable' | 'missing' | 'unverified'
   id: string
   playlistId: string
   position: number
   songId: string
+  sourceId: string
   title: string
 }
 
@@ -41,6 +42,22 @@ export interface PlaylistPageQuery {
   offset: number
 }
 
+export interface PlaylistListFilter {
+  q?: string
+  sourceIds?: string[]
+}
+
+export interface PlaylistEntryFilter {
+  q?: string
+  jellyfinSources?: string[]
+}
+
+export interface PlaylistPlayback {
+  trackIds: string[]
+  index: number
+  limited: boolean
+}
+
 export interface PlaylistCatalogState<Item> {
   error: string
   pages: Record<string, Item[]>
@@ -52,17 +69,19 @@ export const PLAYLIST_PAGE_SIZE = 50
 export const PLAYLIST_ENTRY_PAGE_SIZE = 100
 export const MAX_RETAINED_PLAYLIST_PAGES = 5
 
-export type PlaylistPageFetcher = (query: PlaylistPageQuery) => Promise<PlaylistPage<PlaylistSummary>>
+export type PlaylistPageFetcher = (
+  query: PlaylistPageQuery & PlaylistListFilter
+) => Promise<PlaylistPage<PlaylistSummary>>
 export type PlaylistEntryPageFetcher = (
   playlistId: string,
-  query: PlaylistPageQuery
+  query: PlaylistPageQuery & PlaylistEntryFilter
 ) => Promise<PlaylistPage<PlaylistEntry>>
 
 export function createPlaylist(name: string): Promise<PlaylistSummary> {
   return invoke('create_playlist', { name })
 }
 
-export function listPlaylists(query: PlaylistPageQuery): Promise<PlaylistPage<PlaylistSummary>> {
+export function listPlaylists(query: PlaylistPageQuery & PlaylistListFilter): Promise<PlaylistPage<PlaylistSummary>> {
   return invoke('list_playlists', { query })
 }
 
@@ -84,9 +103,13 @@ export function addPlaylistEntries(playlistId: string, songIds: string[]): Promi
 
 export function listPlaylistEntries(
   playlistId: string,
-  query: PlaylistPageQuery
+  query: PlaylistPageQuery & PlaylistEntryFilter
 ): Promise<PlaylistPage<PlaylistEntry>> {
   return invoke('list_playlist_entries', { playlistId, query })
+}
+
+export function getPlaylistPlayback(playlistId: string, entryId: string): Promise<PlaylistPlayback> {
+  return invoke('get_playlist_playback', { playlistId, entryId })
 }
 
 export function removePlaylistEntries(playlistId: string, entryIds: string[]): Promise<PlaylistMutation> {
@@ -184,6 +207,7 @@ class BoundedPlaylistPager<Item, Scope> {
 
   private beginQuery(): number {
     this.generation += 1
+    this.queue = Promise.resolve()
     this.state.error = ''
     this.state.pages = {}
     this.state.status = 'loading'
@@ -204,23 +228,29 @@ class BoundedPlaylistPager<Item, Scope> {
   }
 }
 
-export class PlaylistPager extends BoundedPlaylistPager<PlaylistSummary, string> {
+export class PlaylistPager extends BoundedPlaylistPager<PlaylistSummary, PlaylistListFilter> {
   constructor(state: PlaylistCatalogState<PlaylistSummary>, fetchPage: PlaylistPageFetcher = listPlaylists) {
-    super(state, PLAYLIST_PAGE_SIZE, (_scope, query) => fetchPage(query))
+    super(state, PLAYLIST_PAGE_SIZE, (filter, query) => fetchPage({ ...query, ...filter }))
   }
 
-  reset(): Promise<void> {
-    return this.resetScope('playlists', 'playlists')
+  reset(filter: PlaylistListFilter = {}): Promise<void> {
+    return this.resetScope(filter, JSON.stringify(filter))
   }
 }
 
-export class PlaylistEntryPager extends BoundedPlaylistPager<PlaylistEntry, string> {
+export class PlaylistEntryPager extends BoundedPlaylistPager<
+  PlaylistEntry,
+  { playlistId: string; filter: PlaylistEntryFilter }
+> {
   constructor(state: PlaylistCatalogState<PlaylistEntry>, fetchPage: PlaylistEntryPageFetcher = listPlaylistEntries) {
-    super(state, PLAYLIST_ENTRY_PAGE_SIZE, fetchPage)
+    super(state, PLAYLIST_ENTRY_PAGE_SIZE, ({ playlistId, filter }, query) =>
+      fetchPage(playlistId, { ...query, ...filter })
+    )
   }
 
-  reset(playlistId: string): Promise<void> {
-    return this.resetScope(playlistId, playlistId)
+  reset(playlistId: string, filter: PlaylistEntryFilter = {}): Promise<void> {
+    const scope = { playlistId, filter }
+    return this.resetScope(scope, JSON.stringify(scope))
   }
 }
 
@@ -235,22 +265,6 @@ export function playlistAt(state: PlaylistCatalogState<PlaylistSummary>, index: 
 
 export function playlistEntryAt(state: PlaylistCatalogState<PlaylistEntry>, index: number): PlaylistEntry | undefined {
   return itemAt(state, index, PLAYLIST_ENTRY_PAGE_SIZE)
-}
-
-export function playlistPagePlaybackAt(
-  state: PlaylistCatalogState<PlaylistEntry>,
-  index: number
-): { playlistIndex: number; trackIds: string[] } | undefined {
-  const pageIndex = Math.floor(index / PLAYLIST_ENTRY_PAGE_SIZE)
-  const page = state.pages[String(pageIndex)]
-  const itemIndex = index % PLAYLIST_ENTRY_PAGE_SIZE
-  if (!page?.[itemIndex] || page[itemIndex].availability !== 'available') return undefined
-
-  const availableEntries = page.filter((entry) => entry.availability === 'available')
-  return {
-    playlistIndex: page.slice(0, itemIndex).filter((entry) => entry.availability === 'available').length,
-    trackIds: availableEntries.map((entry) => entry.songId),
-  }
 }
 
 export function playlistErrorMessage(

@@ -817,7 +817,7 @@ describe('native-backed playback controller', () => {
 
     await controller.initialize()
     controller.invalidateRemoteMetadata()
-    controller.refreshRemoteMetadata()
+    controller.refreshVisibleMetadata()
     await flushPromises()
     request.resolve()
     await flushPromises()
