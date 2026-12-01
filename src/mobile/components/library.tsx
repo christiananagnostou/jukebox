@@ -192,6 +192,7 @@ export const Library = component$(() => {
             value={state.search}
             onInput$={(_, input) => {
               state.search = input.value
+              if (!input.value && state.query) return runtime.value?.search('')
             }}
           />
           <button class="icon-button" type="submit" aria-label="Search">

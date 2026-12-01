@@ -78,6 +78,7 @@ async fn endpoint(
             let items: Vec<_> = id.split(',').filter(|id| *id != "bb").map(|id| serde_json::json!({
                 "Id": id,
                 "Type": if f.mixed.load(Ordering::SeqCst) { "Movie" } else { kind },
+                "ParentId": match id { "cc" => Some("cf"), "cd" => None, _ => Some("a1") },
                 "Name": "Synthetic track",
                 "Album": "Synthetic album",
                 "AlbumId": if kind == "Audio" { Some("ab") } else { None },
@@ -95,6 +96,8 @@ async fn endpoint(
                 Json(serde_json::json!({"TotalRecordCount":items.len(),"Items":items})).into_response()
             }
         }
+        "/Items/cf/Ancestors" => StatusCode::NOT_FOUND.into_response(),
+        "/Items/cd/Ancestors" => Json(serde_json::json!([{"Id":"a1"}])).into_response(),
         "/Audio/aa/stream.mp3" => {
             if headers.get("range").is_some() { (StatusCode::PARTIAL_CONTENT, [("content-type","audio/mpeg"),("content-range","bytes 0-3/10")], "0123").into_response() }
             else { ([("content-type","audio/mpeg")], "0123456789").into_response() }
@@ -183,6 +186,65 @@ fn mobile_track_metadata_requires_mobile_sharing_and_exact_music_membership() {
             .unwrap_err();
         assert_eq!(denied.code, "access_denied");
         assert!(shared.status().await.connected);
+        task.abort();
+    });
+}
+
+#[test]
+fn id_lookup_cannot_graft_an_item_onto_an_authorized_library() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(true).await;
+        let session = state.session(true).await.unwrap();
+        let outside = session.identity("a1", "cc");
+        assert_eq!(
+            state.mobile_track(outside.clone()).await.unwrap_err().code,
+            "item_missing"
+        );
+        for artwork in [false, true] {
+            let rejected = state
+                .media(&outside, artwork, &HeaderMap::new(), true)
+                .await
+                .unwrap_err();
+            assert_eq!(rejected.code, "item_missing");
+        }
+        let rejected_album = state
+            .collection(&outside, "album", |_, _| String::new())
+            .await
+            .unwrap_err();
+        assert_eq!(rejected_album.code, "item_missing");
+        assert!(state.status().await.connected);
+        assert_eq!(
+            fixture
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|path| *path == "/Items/cf/Ancestors")
+                .count(),
+            4
+        );
+        assert!(!fixture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.starts_with("/Audio/") || path.contains("/Images/")));
+
+        let older_server_track = session.identity("a1", "cd");
+        assert_eq!(
+            state
+                .mobile_track(older_server_track.clone())
+                .await
+                .unwrap()
+                .id,
+            older_server_track
+        );
+        assert!(fixture
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path == "/Items/cd/Ancestors"));
         task.abort();
     });
 }

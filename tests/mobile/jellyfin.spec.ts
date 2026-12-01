@@ -33,6 +33,9 @@ test('cross-source search shares the current page while each source loads indepe
     await page.locator('[data-view="albums"]').click()
     await expect(page.locator('#search')).toHaveValue('song 2')
     await expect(page.getByText('No matching albums.')).toHaveCount(2)
+    await page.locator('#search').fill('')
+    await expect(page.locator('.album-item')).toHaveCount(2)
+    await expect(page.locator('#view-title')).toHaveText('Albums')
   } finally {
     release()
   }

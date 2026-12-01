@@ -8,7 +8,7 @@ const paths = {
   next: 'M5 5l11 7-11 7zM19 5v14',
   previous: 'M19 5L8 12l11 7zM5 5v14',
   down: 'm6 9 6 6 6-6',
-  back: 'm14 6-6 6 6-6',
+  back: 'M14 6l-6 6 6 6',
   arrow: 'M5 12h14m-6-6 6 6-6 6',
   search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
   music: 'M9 18V5l11-2v13M9 18a3 3 0 1 1-3-3h3M20 16a3 3 0 1 1-3-3h3',
