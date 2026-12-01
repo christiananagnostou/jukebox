@@ -200,3 +200,28 @@ test('seeks a converted Jellyfin track while playing and within its buffered tai
   await expect.poll(async () => (await desktopAudioState(page))?.paused).toBe(true)
   await expect(slider).toHaveValue('28.2')
 })
+
+
+test('recovers a truncated Jellyfin stream at its checkpoint and preserves it if recovery is interrupted', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, transcodedJellyfin: true, truncatedJellyfinLoads: 2 })
+  await page.goto('/songs/')
+  await page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true }).click()
+  const player = page.getByRole('region', { name: 'Now playing', exact: true })
+  const play = player.getByRole('button', { name: 'Play', exact: true })
+  const slider = player.getByRole('slider', { name: 'Playback position' })
+  await expect(player.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+  await expect(slider).toHaveAttribute('max', '30')
+  await expect.poll(async () => (await desktopAudioState(page))?.src).toContain('startMs=2000')
+  await expect(player.getByText('Jellyfin playback was interrupted. Press Play to resume.')).toBeVisible()
+  await expect(play).toBeVisible()
+  await expect(slider).toHaveValue('4')
+  await expect(slider).toHaveAttribute('max', '30')
+  await expect(player.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
+
+  await play.click()
+  await expect.poll(async () => (await desktopAudioState(page))?.src).toContain('startMs=4000')
+  await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(4.4)
+  const calls = await recordedCalls(page)
+  expect(calls.filter(({ command, args }) => command === 'dispatch_playback_command' &&
+    (args.request as { command: { type: string } }).command.type === 'ended')).toHaveLength(0)
+})
