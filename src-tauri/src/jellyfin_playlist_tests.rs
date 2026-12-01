@@ -14,6 +14,7 @@ use std::sync::{
 #[derive(Clone, Default)]
 struct PlaylistFixture {
     reordered: Arc<AtomicBool>,
+    hide_playlist_view: Arc<AtomicBool>,
     requests: Arc<StdMutex<Vec<String>>>,
 }
 
@@ -46,25 +47,40 @@ async fn endpoint(
     let result = match path {
         "/Items" if query.get("IncludeItemTypes").map(String::as_str) == Some("Playlist") => {
             assert_eq!(query.get("MediaTypes").map(String::as_str), Some("Audio"));
+            // Jellyfin's global query can count private playlists and drop their rows after paging.
+            if query.get("ParentId").map(String::as_str) != Some("f1") {
+                return Json(json!({"Items":[], "TotalRecordCount":3})).into_response();
+            }
             let list = [
                 json!({"Id":"e1","Name":"Evening mix","Type":"Playlist"}),
                 json!({"Id":"e3","Name":"Large mix","Type":"Playlist"}),
             ];
-            let search = query.get("SearchTerm").map_or("", String::as_str);
-            let items = list
-                .into_iter()
-                .filter(|item| {
-                    item["Name"]
-                        .as_str()
-                        .unwrap()
-                        .to_lowercase()
-                        .contains(search)
-                })
-                .collect::<Vec<_>>();
-            let total = items.len();
-            let offset = query["StartIndex"].parse().unwrap();
-            let limit = query["Limit"].parse().unwrap();
-            json!({"Items":items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "TotalRecordCount":total})
+            if let Some(search) = query.get("SearchTerm") {
+                assert_eq!(query["EnableTotalRecordCount"], "false");
+                assert!(!query.contains_key("StartIndex") && !query.contains_key("Limit"));
+                let matches = list
+                    .into_iter()
+                    .filter(|item| {
+                        item["Name"]
+                            .as_str()
+                            .unwrap()
+                            .to_lowercase()
+                            .contains(search)
+                    })
+                    .collect::<Vec<_>>();
+                // The search backend may count a private match even when it omits it.
+                json!({"TotalRecordCount":matches.len() + 1, "Items":matches})
+            } else {
+                let offset = query["StartIndex"].parse().unwrap();
+                let limit = query["Limit"].parse().unwrap();
+                let total = list.len();
+                let items = list
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .collect::<Vec<_>>();
+                json!({"Items":items, "TotalRecordCount":total})
+            }
         }
         "/Playlists/e1/Items" => {
             assert_eq!(query.get("EnableImages").map(String::as_str), Some("false"));
@@ -96,35 +112,47 @@ async fn endpoint(
         "/Playlists/e4/Items" => json!({"Items":[], "TotalRecordCount":10001}),
         "/Playlists/e5/Items" => json!({"Items":[], "TotalRecordCount":5}),
         "/Playlists/e6/Items" => json!({"Items":[], "TotalRecordCount":0}),
-        "/UserViews" => json!({"Items":[
-            {"Id":"a1","CollectionType":"music"},
-            {"Id":"a2","CollectionType":"music"},
-            {"Id":"b1","CollectionType":"books"}
-        ]}),
+        "/UserViews" => {
+            let mut views = vec![
+                json!({"Id":"a1","CollectionType":"music"}),
+                json!({"Id":"a2","CollectionType":"music"}),
+                json!({"Id":"b1","CollectionType":"books"}),
+            ];
+            if !fixture.hide_playlist_view.load(Ordering::SeqCst) {
+                views.push(json!({"Id":"f1","CollectionType":"playlists"}));
+            }
+            json!({"Items": views})
+        }
         "/Items" => {
             assert_eq!(
                 query.get("IncludeItemTypes").map(String::as_str),
                 Some("Audio")
             );
-            let root = query["ParentId"].as_str();
-            assert!(matches!(root, "a1" | "a2"));
+            assert_eq!(query.get("Fields").map(String::as_str), Some("ParentId"));
             let ids = query["Ids"].split(',').collect::<Vec<_>>();
             assert!(ids.len() <= MAX_TRACK_LOOKUP);
             let items = ids
                 .into_iter()
-                .filter(|id| {
-                    (root == "a1" && (*id == "aa" || (id.len() == 4 && id.starts_with('0'))))
-                        || (root == "a2" && *id == "ca")
-                })
-                .map(|id| {
-                    json!({
+                .filter_map(|id| {
+                    // The upstream Ids query can return an excluded track from the playlist.
+                    let parent = match id {
+                        "aa" => "f2",
+                        "bb" => "f3",
+                        "ca" => "a2",
+                        _ if id.len() == 4 && id.starts_with('0') => "f2",
+                        _ => return None,
+                    };
+                    Some(json!({
                         "Id":id, "Type":"Audio", "Name":"Authorized track",
+                        "ParentId":parent,
                         "Album":"Test album", "AlbumId":"ab", "Artists":["Test artist"],
-                    })
+                    }))
                 })
                 .collect::<Vec<_>>();
             json!({"Items":items})
         }
+        "/Items/f2/Ancestors" => json!([{"Id":"a1"}]),
+        "/Items/f3/Ancestors" => return StatusCode::NOT_FOUND.into_response(),
         _ => panic!("Unexpected playlist fixture route {path}"),
     };
     Json(result).into_response()
@@ -193,15 +221,23 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         );
         assert_eq!(details["tracks"].as_object().unwrap().len(), 2);
         assert!(!details.to_string().contains("Private"));
+        let calls = fixture.requests.lock().unwrap().clone();
         assert_eq!(
-            *fixture.requests.lock().unwrap(),
+            calls[..5],
             [
+                "/UserViews",
                 "/Items",
                 "/Playlists/e1/Items",
                 "/UserViews",
-                "/Items",
                 "/Items"
             ]
+        );
+        assert_eq!(
+            calls[5..]
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>(),
+            HashSet::from(["/Items/f2/Ancestors", "/Items/f3/Ancestors"])
         );
         let changed_id = "jfp_00000000000000000000000000000000_e1";
         assert_eq!(
@@ -220,6 +256,49 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
             .unwrap();
         assert_eq!(denied.code, "access_denied");
         assert!(jellyfin.status().await.connected);
+        let wrong_root = session.identity("a2", "aa");
+        assert!(jellyfin
+            .playlist_tracks(&[wrong_root])
+            .await
+            .unwrap()
+            .is_empty());
+        task.abort();
+    });
+}
+
+#[test]
+fn playlist_index_pages_only_the_visible_account_view() {
+    tauri::async_runtime::block_on(async {
+        let (jellyfin, session, fixture, task) = fixture().await;
+        let expected = [
+            json!({"id": id(&session, "e1"), "name": "Evening mix"}),
+            json!({"id": id(&session, "e3"), "name": "Large mix"}),
+        ];
+        for (search, visible) in [
+            ("", &expected[..]),
+            ("mix", &expected[..]),
+            ("no match", &[]),
+        ] {
+            for limit in 1..=3 {
+                for offset in 0..=3 {
+                    let query =
+                        serde_json::from_value(json!({"q":search,"offset":offset,"limit":limit}))
+                            .unwrap();
+                    let page =
+                        serde_json::to_value(jellyfin.visible_playlists(query).await.unwrap())
+                            .unwrap();
+                    let items: Vec<_> = visible.iter().skip(offset).take(limit).collect();
+                    assert_eq!(page, json!({"items":items,"total":visible.len()}));
+                }
+            }
+        }
+
+        fixture.hide_playlist_view.store(true, Ordering::SeqCst);
+        fixture.requests.lock().unwrap().clear();
+        let query = serde_json::from_value(json!({"offset":0,"limit":50})).unwrap();
+        let page = serde_json::to_value(jellyfin.visible_playlists(query).await.unwrap()).unwrap();
+        assert_eq!(page, json!({"items":[],"total":0}));
+        assert_eq!(*fixture.requests.lock().unwrap(), ["/UserViews"]);
         task.abort();
     });
 }
@@ -360,7 +439,8 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
                 "/UserViews",
                 "/Items",
                 "/Items",
-                "/Items"
+                "/Items",
+                "/Items/f2/Ancestors"
             ]
         );
         eprintln!("jellyfin_playlist_occurrences=1024 unique_tracks=96 upstream_reads={} payload_bytes={} elapsed={elapsed:?}", calls.len(), payload.len());

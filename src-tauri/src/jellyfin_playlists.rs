@@ -1,10 +1,10 @@
 use super::{
-    bounded_json, json, valid_id, Items, JellyfinError, JellyfinState, MusicItem, Session,
+    bounded_json, json, music_item, valid_id, Items, JellyfinError, JellyfinState, MediaItems,
+    MusicItem, Session,
 };
 use crate::library::{LibraryError, LibraryState, PlaylistSummary};
 use crate::playback::MAX_CONTEXT_TRACKS;
 use crate::playback_assets::PlaybackAssetServer;
-use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +13,6 @@ const ID_PREFIX: &str = "jfp_";
 const MAX_LIST_PAGE: u32 = 100;
 const MAX_LIST_OFFSET: u32 = 100_000;
 const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
-const MAX_CONCURRENT_LOOKUPS: usize = 4;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,9 +100,23 @@ impl JellyfinState {
             ));
         }
         let session = self.session(false).await?;
+        let views = self
+            .finish(&session, Self::user_views(&session).await)
+            .await?;
+        let Some(root) = views.into_iter().find(|view| {
+            view.collection_type.as_deref() == Some("playlists") && valid_id(&view.id)
+        }) else {
+            return Ok(JellyfinPlaylistPage {
+                items: Vec::new(),
+                total: 0,
+            });
+        };
+        // Global listing can apply playlist sharing after counting and paging. Browse the
+        // authenticated Playlists view and use its own order.
         let limit = query.limit.min(MAX_LIST_PAGE);
-        let mut request = session.request("Items")?.query(&[
+        let request = session.request("Items")?.query(&[
             ("UserId", session.user.as_str()),
+            ("ParentId", root.id.as_str()),
             ("Recursive", "true"),
             ("IncludeItemTypes", "Playlist"),
             ("MediaTypes", "Audio"),
@@ -111,17 +124,43 @@ impl JellyfinState {
             ("SortOrder", "Ascending"),
             ("EnableImages", "false"),
             ("EnableUserData", "false"),
-            ("EnableTotalRecordCount", "true"),
-            ("Limit", &limit.to_string()),
-            ("StartIndex", &query.offset.to_string()),
         ]);
-        if !q.is_empty() {
-            request = request.query(&[("SearchTerm", q)]);
-        }
-        let page: Items = self.finish(&session, json(request).await).await?;
-        if page.items.len() > limit as usize
-            || u64::from(query.offset) + page.items.len() as u64 > page.total_record_count
-                && !page.items.is_empty()
+        let read = async {
+            if q.is_empty() {
+                return json(request.query(&[
+                    ("EnableTotalRecordCount", "true"),
+                    ("Limit", &limit.to_string()),
+                    ("StartIndex", &query.offset.to_string()),
+                ]))
+                .await;
+            }
+            // Jellyfin 12 search can count and page private matches even in this view.
+            // Slice the complete, byte-bounded set of visible matches instead.
+            let matches: MediaItems = bounded_json(
+                request.query(&[("SearchTerm", q), ("EnableTotalRecordCount", "false")]),
+                MAX_SNAPSHOT_BYTES,
+            )
+            .await?;
+            Ok(Items {
+                total_record_count: matches.items.len() as u64,
+                items: matches
+                    .items
+                    .into_iter()
+                    .skip(query.offset as usize)
+                    .take(limit as usize)
+                    .collect(),
+            })
+        };
+        let result = tokio::select! {
+            _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
+            result = read => result,
+        };
+        let page = self.finish(&session, result).await?;
+        if page.items.len() as u64
+            != page
+                .total_record_count
+                .saturating_sub(u64::from(query.offset))
+                .min(u64::from(limit))
         {
             return Err(JellyfinError::invalid());
         }
@@ -153,49 +192,26 @@ impl JellyfinState {
     async fn authorized_playlist_tracks(
         &self,
         session: &Session,
-        mut item_ids: Vec<String>,
+        item_ids: Vec<String>,
     ) -> Result<HashMap<String, MusicItem>, JellyfinError> {
-        let mut tracks = HashMap::new();
         if item_ids.is_empty() {
-            return Ok(tracks);
+            return Ok(HashMap::new());
         }
-        item_ids.sort_unstable();
-        item_ids.dedup();
         let roots = self
             .finish(session, Self::music_roots(session).await)
             .await?;
-        for root in roots {
-            if item_ids.is_empty() {
-                break;
-            }
-            let batches = item_ids
-                .chunks(super::MAX_TRACK_LOOKUP)
-                .map(|chunk| {
-                    chunk
-                        .iter()
-                        .map(|id| session.identity(&root, id))
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>();
-            let root = root.as_str();
-            let request =
-                stream::iter(batches)
-                    .map(move |batch| async move {
-                        self.tracks_in_music_root(session, root, &batch).await
-                    })
-                    .buffer_unordered(MAX_CONCURRENT_LOOKUPS)
-                    .try_collect::<Vec<_>>();
-            let found = tokio::select! {
-                _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
-                result = request => result?,
-            };
-            for track in found.into_iter().flatten() {
-                let (_, item) = session.parse_identity(&track.id)?;
-                tracks.insert(item.to_owned(), track);
-            }
-            item_ids.retain(|item| !tracks.contains_key(item));
-        }
-        Ok(tracks)
+        let roots: Vec<_> = roots.iter().map(String::as_str).collect();
+        let ids = item_ids.iter().map(String::as_str).collect();
+        let items = self
+            .finish(
+                session,
+                Self::library_items_by_id(session, &roots, ids, "Audio", false).await,
+            )
+            .await?;
+        Ok(items
+            .into_iter()
+            .map(|(root, item)| (item.id.clone(), music_item(session, &root, "tracks", item)))
+            .collect())
     }
 
     pub(super) async fn playlist_detail(

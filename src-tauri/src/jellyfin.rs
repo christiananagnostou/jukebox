@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-use futures_util::StreamExt;
+use futures_util::{stream, StreamExt, TryStreamExt};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 const AUTH: &str = "MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceId=\"jukebox-music\", Version=\"0.1.0\"";
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const MAX_TRACK_LOOKUP: usize = 32;
+const MAX_CONCURRENT_LOOKUPS: usize = 4;
 
 #[path = "jellyfin_artwork.rs"]
 mod artwork;
@@ -340,8 +341,22 @@ struct Item {
     index_number: Option<u32>,
     container: Option<String>,
     album_id: Option<String>,
+    parent_id: Option<String>,
     production_year: Option<u32>,
     image_tags: Option<ImageTags>,
+}
+impl Item {
+    fn parent_or_self_id(&self) -> &str {
+        self.parent_id
+            .as_deref()
+            .filter(|id| valid_id(id))
+            .unwrap_or(&self.id)
+    }
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ItemId {
+    id: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -846,14 +861,18 @@ impl JellyfinState {
         }
         Ok(())
     }
-    async fn music_roots(s: &Session) -> Result<Vec<String>, JellyfinError> {
+    async fn user_views(s: &Session) -> Result<Vec<View>, JellyfinError> {
         let views: Views = json(
             s.request("UserViews")?
                 .query(&[("UserId", s.user.as_str()), ("IncludeHidden", "false")]),
         )
         .await?;
-        Ok(views
-            .items
+        Ok(views.items)
+    }
+
+    async fn music_roots(s: &Session) -> Result<Vec<String>, JellyfinError> {
+        Ok(Self::user_views(s)
+            .await?
             .into_iter()
             .filter(|v| v.collection_type.as_deref() == Some("music") && valid_id(&v.id))
             .map(|v| v.id)
@@ -927,29 +946,122 @@ impl JellyfinState {
         item_types: &str,
         images: bool,
     ) -> Result<Item, JellyfinError> {
-        let mut result: MediaItems = json(
-            primary_images(
-                Self::library_request(s, library, "Items", item_types)?,
-                images,
-            )
-            .query(&[
-                ("Ids", id),
-                ("Limit", "1"),
-                ("EnableTotalRecordCount", "false"),
-            ]),
-        )
-        .await?;
-        if result.items.is_empty() {
-            return Err(JellyfinError::missing());
+        Self::library_items_by_id(s, &[library], vec![id], item_types, images)
+            .await?
+            .pop()
+            .map(|(_, item)| item)
+            .ok_or_else(JellyfinError::missing)
+    }
+
+    async fn exact_item_batch(
+        s: &Session,
+        roots: &[&str],
+        ids: Vec<String>,
+        item_types: &str,
+        images: bool,
+    ) -> Result<Vec<Item>, JellyfinError> {
+        let (ids_query, limit) = (ids.join(","), ids.len().to_string());
+        let mut request = primary_images(s.request("Items")?, images).query(&[
+            ("UserId", s.user.as_str()),
+            ("Recursive", "true"),
+            ("IncludeItemTypes", item_types),
+            ("EnableUserData", "false"),
+            ("EnableTotalRecordCount", "false"),
+            ("Fields", "ParentId"),
+            ("Ids", ids_query.as_str()),
+            ("Limit", limit.as_str()),
+        ]);
+        if let [root] = roots {
+            request = request.query(&[("ParentId", root)]);
         }
-        if result.items.len() != 1 {
+        let result: MediaItems = json(request).await?;
+        let mut seen = HashSet::with_capacity(result.items.len());
+        if result.items.len() > ids.len()
+            || result.items.iter().any(|item| {
+                !ids.contains(&item.id)
+                    || !item_types.split(',').any(|kind| kind == item.kind)
+                    || !seen.insert(item.id.as_str())
+            })
+        {
             return Err(JellyfinError::invalid());
         }
-        let item = result.items.remove(0);
-        if item.id != id || !item_types.split(',').any(|kind| kind == item.kind) {
-            return Err(JellyfinError::invalid());
+        Ok(result.items)
+    }
+
+    async fn library_for_parent(
+        s: &Session,
+        roots: &[&str],
+        parent: &str,
+    ) -> Result<Option<String>, JellyfinError> {
+        if let Some(root) = roots.iter().copied().find(|root| *root == parent) {
+            return Ok(Some(root.to_owned()));
         }
-        Ok(item)
+        let request = s
+            .request(&format!("Items/{parent}/Ancestors"))?
+            .query(&[("UserId", s.user.as_str())]);
+        let ancestors: Vec<ItemId> = match json(request).await {
+            Ok(items) => items,
+            Err(error) if matches!(error.code, "item_missing" | "access_denied") => {
+                return Ok(None)
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(roots
+            .iter()
+            .copied()
+            .find(|root| ancestors.iter().any(|item| item.id == *root))
+            .map(str::to_owned))
+    }
+
+    async fn library_items_by_id(
+        s: &Session,
+        roots: &[&str],
+        mut ids: Vec<&str>,
+        item_types: &str,
+        images: bool,
+    ) -> Result<Vec<(String, Item)>, JellyfinError> {
+        if roots.is_empty() || ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let batches: Vec<Vec<String>> = ids
+            .chunks(MAX_TRACK_LOOKUP)
+            .map(|batch| batch.iter().map(|id| (*id).to_owned()).collect())
+            .collect();
+        let resolve = async {
+            let batches: Vec<Vec<Item>> = stream::iter(batches)
+                .map(|ids| Self::exact_item_batch(s, roots, ids, item_types, images))
+                .buffer_unordered(MAX_CONCURRENT_LOOKUPS)
+                .try_collect()
+                .await?;
+            let items: Vec<_> = batches.into_iter().flatten().collect();
+            // Jellyfin's Ids query can bypass ParentId. Check the returned parent chain once
+            // per distinct folder before exposing any catalog, artwork, or stream metadata.
+            let parents: HashSet<_> = items
+                .iter()
+                .map(|item| item.parent_or_self_id().to_owned())
+                .collect();
+            let memberships: HashMap<_, _> = stream::iter(parents)
+                .map(|parent| async move {
+                    let root = Self::library_for_parent(s, roots, &parent).await?;
+                    Ok::<_, JellyfinError>((parent, root))
+                })
+                .buffer_unordered(MAX_CONCURRENT_LOOKUPS)
+                .try_collect()
+                .await?;
+            Ok(items
+                .into_iter()
+                .filter_map(|item| {
+                    let root = memberships.get(item.parent_or_self_id())?.as_ref()?;
+                    Some((root.clone(), item))
+                })
+                .collect())
+        };
+        tokio::select! {
+            _ = s.cancel.cancelled() => Err(JellyfinError::disconnected()),
+            result = resolve => result,
+        }
     }
 
     async fn query_session(
@@ -1184,10 +1296,8 @@ impl JellyfinState {
                 return Err(JellyfinError::access_denied());
             }
             let source_id = session.source_id(root);
-            for chunk in ids.chunks(MAX_TRACK_LOOKUP) {
-                for track in self.tracks_in_music_root(&session, root, chunk).await? {
-                    tracks.insert(track.id.clone(), (source_id.clone(), track));
-                }
+            for track in self.tracks_in_music_root(&session, root, &ids).await? {
+                tracks.insert(track.id.clone(), (source_id.clone(), track));
             }
         }
         self.finish(&session, Ok(tracks)).await
@@ -1210,37 +1320,18 @@ impl JellyfinState {
                 ));
             }
             requested.push((track_id, item));
-            if !ids.contains(&item) {
-                ids.push(item);
-            }
+            ids.push(item);
         }
-        let items: MediaItems = self
+        let items = self
             .finish(
                 session,
-                json(
-                    Self::library_request(session, library, "Items", "Audio")?.query(&[
-                        ("Ids", ids.join(",")),
-                        ("Limit", ids.len().to_string()),
-                        ("EnableTotalRecordCount", "false".to_owned()),
-                        ("EnableImages", "false".to_owned()),
-                    ]),
-                )
-                .await,
+                Self::library_items_by_id(session, &[library], ids, "Audio", false).await,
             )
             .await?;
-        let mut found = HashMap::with_capacity(items.items.len());
-        for item in items.items {
-            if item.kind != "Audio" || !ids.contains(&item.id.as_str()) {
-                return Err(JellyfinError::invalid());
-            }
-            let key = item.id.clone();
-            if found
-                .insert(key, music_item(session, library, "tracks", item))
-                .is_some()
-            {
-                return Err(JellyfinError::invalid());
-            }
-        }
+        let found: HashMap<_, _> = items
+            .into_iter()
+            .map(|(root, item)| (item.id.clone(), music_item(session, &root, "tracks", item)))
+            .collect();
         Ok(requested
             .into_iter()
             .filter_map(|(track_id, item)| {
