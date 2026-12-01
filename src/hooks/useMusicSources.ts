@@ -1,7 +1,14 @@
 import { $, useVisibleTask$ } from '@builder.io/qwik'
 
 import type { Store } from '~/App'
-import { jellyfinError, jellyfinLibraries, jellyfinStatus, subscribeJellyfinSession } from '~/services/jellyfin'
+import {
+  jellyfinBrowseCache,
+  jellyfinError,
+  jellyfinLibraries,
+  jellyfinStatus,
+  subscribeJellyfinCatalog,
+  subscribeJellyfinSession,
+} from '~/services/jellyfin'
 import { MUSIC_SCOPE_STORAGE_KEY, parseMusicScope, reduceMusicSources, type MusicScope } from '~/services/music-sources'
 
 export function useMusicSources(store: Store) {
@@ -62,7 +69,25 @@ export function useMusicSources(store: Store) {
           })
         }
       })
+      let disposed = false
+      let stopCatalog: (() => void) | undefined
+      void subscribeJellyfinCatalog((event) => {
+        if (disposed || event === 'status') return
+        jellyfinBrowseCache.clear()
+        if (event === 'accessChanged') {
+          void refreshMusicSources()
+        } else {
+          store.jellyfinCatalogRefreshKey += 1
+        }
+      })
+        .then((stop) => {
+          if (disposed) stop()
+          else stopCatalog = stop
+        })
+        .catch(() => undefined)
       cleanup(() => {
+        disposed = true
+        stopCatalog?.()
         unsubscribe()
         store.musicSources = reduceMusicSources(store.musicSources, {
           type: 'checkJellyfin',

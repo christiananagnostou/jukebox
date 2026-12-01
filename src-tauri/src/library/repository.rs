@@ -144,7 +144,13 @@ impl LibraryRepository {
             Some(cursor) => Some(decode_cursor(cursor, &query, revision)?),
             None => None,
         };
-        let search = fts_expression(&query.q);
+        let search = fts_expression(&query.q).map(|expression| {
+            if query.album.as_ref().is_some_and(|album| !album.is_empty()) {
+                format!("{{title artist file}} : ({expression})")
+            } else {
+                expression
+            }
+        });
 
         let mut count_query = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM songs");
         push_track_filters(&mut count_query, &query, search.as_deref(), None);

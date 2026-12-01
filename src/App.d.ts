@@ -5,6 +5,7 @@ import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
 
 export interface Store {
   musicSources: MusicSourcesState
+  jellyfinCatalogRefreshKey: number
   libraryCatalog: { refreshKey: number }
   playback: PlaybackViewState
   jellyfinRatingsRevision: number

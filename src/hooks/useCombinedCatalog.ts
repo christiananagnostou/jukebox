@@ -107,7 +107,8 @@ export function useCombinedCatalog<Item>(
       const active = track(() => sources.value)
       const current = track(() => query.value)
       const queryKey = JSON.stringify(current)
-      const refreshKey = track(() => store.libraryCatalog.refreshKey)
+      const localRefreshKey = track(() => store.libraryCatalog.refreshKey)
+      const remoteRefreshKey = track(() => store.jellyfinCatalogRefreshKey)
       const remoteGeneration = track(() => store.musicSources.jellyfin.generation)
       if (!mounted) return
       const selected = new Set(active.map(({ id }) => id))
@@ -119,13 +120,14 @@ export function useCombinedCatalog<Item>(
         }
       }
       for (const source of active) {
+        const refreshKey = source.kind === 'local' ? localRefreshKey : remoteRefreshKey
         const existing = mounted.get(source.id)
         if (existing) {
           if (existing.queryKey !== queryKey) {
             existing.queryKey = queryKey
             existing.refreshKey = refreshKey
             void existing.pager.reset(current)
-          } else if (source.kind === 'local' && existing.refreshKey !== refreshKey) {
+          } else if (existing.refreshKey !== refreshKey) {
             existing.refreshKey = refreshKey
             const range = catalogRanges(layout.value, visible.value.start, visible.value.end).get(source.id)
             void existing.pager.refresh(range?.start ?? 0, range?.end ?? 0)

@@ -31,6 +31,7 @@ export default component$(() => {
     {
       libraryCatalog: { refreshKey: 0 },
       musicSources: createMusicSources(),
+      jellyfinCatalogRefreshKey: 0,
       playback: createPlaybackViewState(),
       jellyfinRatingsRevision: 0,
       listeningHistoryRevision: 0,

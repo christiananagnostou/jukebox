@@ -439,9 +439,10 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
         if (generation !== this.generation) return
         const pageKey = String(pageIndex)
         if ('kind' in page) {
+          if (this.state.revision) return this.enqueueRange(0, 0, this.beginQuery())
           this.validateLivePage(pageKey, page)
         } else {
-          if (this.state.revision && page.revision !== this.state.revision) {
+          if (this.liveIdsByPage.size || (this.state.revision && page.revision !== this.state.revision)) {
             return this.enqueueRange(0, 0, this.beginQuery())
           }
           this.state.revision = page.revision

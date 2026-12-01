@@ -50,6 +50,7 @@ pub struct JellyfinState {
     credentials: Arc<dyn CredentialStore>,
     aliases: JellyfinAliases,
     catalog: Option<catalog::Catalog>,
+    catalog_updates: Option<tauri::AppHandle>,
 }
 #[cfg(test)]
 impl Default for JellyfinState {
@@ -643,15 +644,20 @@ impl JellyfinState {
             credentials,
             aliases,
             catalog: None,
+            catalog_updates: None,
         }
     }
 
-    pub fn persistent(app_identifier: &str, pool: sqlx::SqlitePool) -> Self {
+    pub fn persistent(app: &tauri::AppHandle, pool: sqlx::SqlitePool) -> Self {
         let mut state = Self::with_credentials(
-            Arc::new(OsCredentials(format!("{app_identifier}.jellyfin"))),
+            Arc::new(OsCredentials(format!(
+                "{}.jellyfin",
+                app.config().identifier
+            ))),
             JellyfinAliases::persistent(pool.clone()),
         );
         state.catalog = Some(catalog::Catalog::new(pool));
+        state.catalog_updates = Some(app.clone());
         state
     }
 
@@ -1493,15 +1499,9 @@ impl JellyfinState {
     ) -> Result<MusicItem, JellyfinError> {
         let s = self.session(false).await?;
         let (library, item_id) = s.parse_identity(id)?;
-        self.finish(&s, Self::require_music_root(&s, library).await)
-            .await?;
-        let result = match kind {
-            "album" => Self::media_item(&s, library, item_id, "MusicAlbum", true)
-                .await
-                .map(|item| music_item(&s, library, "albums", item)),
-            "artist" => Self::artist_collection(&s, library, item_id)
-                .await
-                .map(|item| music_item(&s, library, "artists", item)),
+        let catalog_kind = match kind {
+            "album" => "albums",
+            "artist" => "artists",
             _ => {
                 return Err(JellyfinError::new(
                     "invalid_query",
@@ -1509,6 +1509,25 @@ impl JellyfinState {
                 ))
             }
         };
+        if let Some(catalog) = &self.catalog {
+            self.authorize_catalog(&s, library).await?;
+            let source = s.source_id(library);
+            let canonical = s.identity(library, item_id);
+            let result = catalog.item(&source, &canonical, catalog_kind).await;
+            if let Some(mut item) = self.finish(&s, result).await? {
+                Self::require_catalog_lease(&s, library).await?;
+                Self::set_artwork(&s, std::slice::from_mut(&mut item), artwork_url).await;
+                return Ok(item);
+            }
+        }
+        self.finish(&s, Self::require_music_root(&s, library).await)
+            .await?;
+        let result = if kind == "album" {
+            Self::media_item(&s, library, item_id, "MusicAlbum", true).await
+        } else {
+            Self::artist_collection(&s, library, item_id).await
+        }
+        .map(|item| music_item(&s, library, catalog_kind, item));
         let mut item = self.finish(&s, result).await?;
         Self::set_artwork(&s, std::slice::from_mut(&mut item), artwork_url).await;
         Ok(item)
@@ -1571,9 +1590,12 @@ impl JellyfinState {
         version: Option<&str>,
     ) -> Result<Response, JellyfinError> {
         let s = self.session(false).await?;
-        let (_, item_id) = s.parse_identity(id)?;
+        let (library, item_id) = s.parse_identity(id)?;
         if version.is_some_and(|tag| !valid_id(tag)) {
             return Err(JellyfinError::invalid());
+        }
+        if self.catalog.is_some() {
+            self.authorize_catalog(&s, library).await?;
         }
         let key = CoverKey {
             item: id.to_owned(),

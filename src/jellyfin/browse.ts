@@ -1,6 +1,7 @@
 import {
   AGGREGATE_PAGE_SIZE,
   type AggregateCatalogSnapshot,
+  type AggregatePage,
   type LiveOffsetPage,
   type AggregateQuery,
 } from '~/services/library-client'
@@ -39,12 +40,22 @@ export function applyBrowseSearch(
 export function jellyfinPageFetcher(
   scope: BrowseScope,
   queryItems: FetchPage
-): (query: AggregateQuery) => Promise<LiveOffsetPage<JellyfinItem>> {
+): (query: AggregateQuery) => Promise<AggregatePage<JellyfinItem> | LiveOffsetPage<JellyfinItem>> {
   const context = queryScope(scope)
   return async ({ offset, limit }) => {
     const page = await queryItems({ ...context, offset, limit })
-    return { ...page, kind: 'live', itemIds: page.items.map((item) => item.id) }
+    return jellyfinOffsetPage(page, (item) => item)
   }
+}
+
+export function jellyfinOffsetPage<Item>(
+  page: JellyfinPage,
+  mapItem: (item: JellyfinItem) => Item
+): AggregatePage<Item> | LiveOffsetPage<Item> {
+  const items = page.items.map(mapItem)
+  return page.revision === undefined
+    ? { kind: 'live', total: page.total, items, itemIds: page.items.map(({ id }) => id) }
+    : { revision: page.revision, total: page.total, items }
 }
 
 type CachedPage = {
@@ -186,7 +197,12 @@ export class JellyfinBrowseCache {
     const seen = new Set<string>()
     for (const [cacheKey, entry] of retained.sort((a, b) => a[1].offset - b[1].offset)) {
       const ids = entry.page.items.map((item) => item.id)
-      if (entry.page.total !== first.page.total || new Set(ids).size !== ids.length || ids.some((id) => seen.has(id))) {
+      if (
+        entry.page.revision !== first.page.revision ||
+        entry.page.total !== first.page.total ||
+        new Set(ids).size !== ids.length ||
+        ids.some((id) => seen.has(id))
+      ) {
         // An overlap invalidates this result set, even when the total is unchanged.
         this.pages.clearMatching((candidate) => JSON.parse(candidate)[1] === key)
         return undefined
@@ -194,10 +210,12 @@ export class JellyfinBrowseCache {
       const index = String(entry.offset / AGGREGATE_PAGE_SIZE)
       for (const id of ids) seen.add(id)
       pages[index] = entry.page.items
-      liveIdsByPage[index] = ids
+      if (first.page.revision === undefined) liveIdsByPage[index] = ids
       this.pages.get(cacheKey)
     }
-    return pages['0'] ? { pages, liveIdsByPage, revision: 0, total: first.page.total } : undefined
+    return pages['0']
+      ? { pages, liveIdsByPage, revision: first.page.revision ?? 0, total: first.page.total }
+      : undefined
   }
 
   clearSource(source: { libraryId: string }): void {

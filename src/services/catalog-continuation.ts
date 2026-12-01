@@ -4,7 +4,7 @@ import { jellyfinBrowseCache, jellyfinSong, type JellyfinPage, type JellyfinQuer
 import { queryTracks, type TrackPageFetcher, type TrackQueryScope } from '~/services/library-client'
 
 type LocalOrder = { kind: 'local'; query: TrackQueryScope; revision: number }
-type JellyfinOrder = { kind: 'jellyfin'; query: Omit<JellyfinQuery, 'offset' | 'limit'> }
+type JellyfinOrder = { kind: 'jellyfin'; query: Omit<JellyfinQuery, 'offset' | 'limit'>; revision?: number }
 export type SourcePlaybackOrder = LocalOrder | JellyfinOrder
 export type CatalogPlaybackSource = CatalogSourceCount & {
   order: SourcePlaybackOrder
@@ -103,11 +103,10 @@ export async function readCatalogContinuation(
         : await readJellyfin({ ...source.query, ...window }).then((result) => ({
             ...result,
             items: result.items.map((item) => jellyfinSong(item)),
-            revision: undefined,
           }))
     if (
       page.total !== sourceTotal ||
-      (source.kind === 'local' && page.revision !== source.revision) ||
+      page.revision !== source.revision ||
       (previous && page.items[0]?.id !== previous) ||
       page.items.length !== window.limit
     ) {

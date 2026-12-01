@@ -48,6 +48,7 @@ import {
   jellyfinLibraries,
   jellyfinSong,
   jellyfinStatus,
+  subscribeJellyfinCatalog,
   subscribeJellyfinSession,
   type JellyfinItem,
   type JellyfinQuery,
@@ -215,6 +216,27 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           Object.assign(catalog, emptyCatalog())
         })
       )
+      let disposed = false
+      let stopCatalog: (() => void) | undefined
+      void subscribeJellyfinCatalog((event) => {
+        if (disposed || event === 'status') return
+        if (event === 'accessChanged') {
+          state.collection = undefined
+          Object.assign(catalog, emptyCatalog())
+          void load(true)
+        } else if (state.initialized && state.library) {
+          void load(false, true)
+        }
+      })
+        .then((stop) => {
+          if (disposed) stop()
+          else stopCatalog = stop
+        })
+        .catch(() => undefined)
+      cleanup(() => {
+        disposed = true
+        stopCatalog?.()
+      })
     },
     { strategy: 'document-ready' }
   )
@@ -319,7 +341,12 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
         )
         if (songs[slot]?.id !== item.id) return
         const query = { library, kind: 'tracks' as const, album: '', artist: state.artist, search: state.search }
-        const continuation = captureCatalogContinuation({ kind: 'jellyfin', query }, catalog.total, index - slot, songs)
+        const continuation = captureCatalogContinuation(
+          { kind: 'jellyfin', query, revision: catalog.revision || undefined },
+          catalog.total,
+          index - slot,
+          songs
+        )
         const source = collection
           ? { kind: 'artist' as const, label: collection.name, jellyfinCollectionId: collection.id }
           : undefined
@@ -346,7 +373,12 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
             songs,
             index: 0,
             source: { kind: 'artist', label: artist.name, jellyfinCollectionId: artist.id },
-            continuation: captureCatalogContinuation({ kind: 'jellyfin', query }, page.total, 0, songs),
+            continuation: captureCatalogContinuation(
+              { kind: 'jellyfin', query, revision: page.revision },
+              page.total,
+              0,
+              songs
+            ),
           }
         })
       )

@@ -181,6 +181,26 @@ impl Catalog {
         Ok(())
     }
 
+    pub async fn item(
+        &self,
+        source: &str,
+        item_id: &str,
+        kind: &str,
+    ) -> Result<Option<MusicItem>, JellyfinError> {
+        let metadata: Option<String> = sqlx::query_scalar(
+            "SELECT item.metadata FROM jellyfin_catalog_snapshots AS snapshot
+             JOIN jellyfin_catalog_items AS item ON item.snapshot_id = snapshot.id
+             WHERE snapshot.source_id = ? AND snapshot.active = 1 AND item.item_id = ? AND item.kind = ?",
+        )
+        .bind(source)
+        .bind(item_id)
+        .bind(kind)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        metadata.map(|value| decode_item(&value)).transpose()
+    }
+
     pub async fn page(
         &self,
         scope: Scope<'_>,
@@ -273,14 +293,7 @@ impl Catalog {
         let items = rows
             .into_iter()
             .filter_map(|(_, metadata)| metadata)
-            .map(|metadata| {
-                serde_json::from_str(&metadata).map_err(|_| {
-                    JellyfinError::new(
-                        "catalog_storage",
-                        "Jukebox could not read the Jellyfin music index.",
-                    )
-                })
-            })
+            .map(|metadata| decode_item(&metadata))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Some(MusicPage {
             items,
@@ -288,6 +301,15 @@ impl Catalog {
             revision: Some(snapshot),
         }))
     }
+}
+
+fn decode_item(metadata: &str) -> Result<MusicItem, JellyfinError> {
+    serde_json::from_str(metadata).map_err(|_| {
+        JellyfinError::new(
+            "catalog_storage",
+            "Jukebox could not read the Jellyfin music index.",
+        )
+    })
 }
 
 fn search_candidates(

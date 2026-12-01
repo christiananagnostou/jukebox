@@ -472,6 +472,58 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
                 assert_eq!(remote_matches, local_matches, "{kind}, {q:?}");
             }
         }
+        let session = state.session(true).await.unwrap();
+        for (kind, id, title) in [
+            ("album", "ab", "Café de Rosas"),
+            ("artist", "ac", "Alina Verdán"),
+        ] {
+            let item = state
+                .collection(&session.identity("a1", id), kind, |_, _| String::new())
+                .await
+                .unwrap();
+            assert_eq!(item.name, title);
+        }
+        for (q, expected) in [
+            ("cafe de ros", vec!["Café de Rosas"]),
+            ("first lig", vec!["First Light"]),
+        ] {
+            let local_page = local
+                .query_tracks(TrackQuery {
+                    album: Some("Café de Rosas".into()),
+                    artist: Some("Alina Verdán".into()),
+                    q: q.into(),
+                    ..TrackQuery::default()
+                })
+                .await
+                .unwrap();
+            let remote = state
+                .query(
+                    MusicQuery {
+                        album: "ab".into(),
+                        search: q.into(),
+                        ..self::tracks("a1")
+                    },
+                    true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                local_page
+                    .items
+                    .iter()
+                    .map(|item| item.title.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                remote
+                    .items
+                    .iter()
+                    .map(|item| item.name.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
         assert!(fixture.calls.lock().unwrap().is_empty());
 
         // The complete SQLite snapshot is reused after credentials are restored.
