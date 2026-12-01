@@ -78,8 +78,14 @@ pub struct PlaybackSelection {
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackContext {
     cursor: Option<usize>,
+    #[serde(default, skip_serializing_if = "epoch_is_unset")]
+    epoch: u64,
     order: Vec<usize>,
     track_ids: Vec<String>,
+}
+
+fn epoch_is_unset(epoch: &u64) -> bool {
+    *epoch == 0
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -185,6 +191,11 @@ pub enum PlaybackCommand {
         start_index: usize,
         track_ids: Vec<String>,
     },
+    ExtendContext {
+        context_epoch: u64,
+        expected_length: usize,
+        track_ids: Vec<String>,
+    },
     Enqueue {
         entries: Vec<QueueEntry>,
     },
@@ -250,6 +261,14 @@ impl PlaybackCommandError {
             code: "stale_revision",
             current_revision,
             message: "Playback state changed; reload the latest snapshot and retry.",
+        }
+    }
+
+    fn stale_context(current_revision: u64) -> Self {
+        Self {
+            code: "stale_context",
+            current_revision,
+            message: "The selected playback context changed.",
         }
     }
 
@@ -757,6 +776,8 @@ impl PlaybackSnapshot {
     pub(super) fn committed_for_persistence(&self) -> Result<Self, &'static str> {
         let mut snapshot = self.clone();
         snapshot.can_undo_queue_edit = false;
+        // The renderer can continue a live read only within its current session.
+        snapshot.context.epoch = 0;
         snapshot.error = None;
         snapshot.persistence_warning = false;
         snapshot.validate_persisted()?;
@@ -893,7 +914,8 @@ impl PlaybackSnapshot {
         if self.can_undo_queue_edit {
             return Err("A session-local queue undo cannot be persisted.");
         }
-        if self.context.track_ids.len() > MAX_CONTEXT_TRACKS
+        if self.context.epoch > self.revision
+            || self.context.track_ids.len() > MAX_CONTEXT_TRACKS
             || self.context.order.len() != self.context.track_ids.len()
         {
             return Err("The persisted playback context is invalid.");
@@ -998,6 +1020,11 @@ impl PlaybackSnapshot {
                 start_index,
                 track_ids,
             } => self.replace_context(track_ids, start_index, autoplay),
+            PlaybackCommand::ExtendContext {
+                context_epoch,
+                expected_length,
+                track_ids,
+            } => self.extend_context(context_epoch, expected_length, track_ids),
             PlaybackCommand::Enqueue { entries } => self.enqueue(entries),
             PlaybackCommand::RemoveQueueEntry { entry_id } => self.remove_queue_entry(&entry_id),
             PlaybackCommand::MoveQueueEntry {
@@ -1138,6 +1165,7 @@ impl PlaybackSnapshot {
         });
         self.context = PlaybackContext {
             cursor,
+            epoch: self.revision.saturating_add(1),
             order,
             track_ids,
         };
@@ -1153,6 +1181,45 @@ impl PlaybackSnapshot {
         } else {
             PlaybackStatus::Paused
         };
+        Ok(true)
+    }
+
+    fn extend_context(
+        &mut self,
+        epoch: u64,
+        expected_length: usize,
+        track_ids: Vec<String>,
+    ) -> Result<bool, PlaybackCommandError> {
+        let start = self.context.track_ids.len();
+        if epoch == 0 || epoch != self.context.epoch || expected_length != start || start == 0 {
+            return Err(PlaybackCommandError::stale_context(self.revision));
+        }
+        validate_ids(
+            &track_ids,
+            MAX_CONTEXT_TRACKS.saturating_sub(start),
+            self.revision,
+        )?;
+        if track_ids.is_empty() {
+            return Ok(false);
+        }
+        let mut seen: std::collections::HashSet<&str> =
+            self.context.track_ids.iter().map(String::as_str).collect();
+        if track_ids.iter().any(|id| !seen.insert(id)) {
+            return Err(PlaybackCommandError::invalid(
+                self.revision,
+                "The next page overlaps the current playback context.",
+            ));
+        }
+        self.context.order.extend(
+            playback_order(
+                track_ids.len(),
+                self.shuffle.enabled,
+                self.shuffle.seed ^ start as u64,
+            )
+            .into_iter()
+            .map(|index| start + index),
+        );
+        self.context.track_ids.extend(track_ids);
         Ok(true)
     }
 
@@ -1372,6 +1439,7 @@ impl PlaybackCommand {
         matches!(
             self,
             Self::ReplaceContext { .. }
+                | Self::ExtendContext { .. }
                 | Self::Enqueue { .. }
                 | Self::RemoveQueueEntry { .. }
                 | Self::MoveQueueEntry { .. }
@@ -1540,6 +1608,78 @@ mod tests {
                 track_ids
             } if track_ids == ["track-one", "track-two"]
         ));
+    }
+
+    #[test]
+    fn extending_a_context_preserves_the_playing_order_and_rejects_obsolete_pages() {
+        for shuffle in [false, true] {
+            for start_index in 0..4 {
+                for queued in [false, true] {
+                    let state = PlaybackState::default();
+                    dispatch_committed(
+                        &state,
+                        PlaybackCommand::SetShuffle {
+                            enabled: shuffle,
+                            seed: 13,
+                        },
+                    );
+                    let seed =
+                        dispatch_committed(&state, replace(&["a", "b", "c", "d"], start_index));
+                    let before = if queued {
+                        dispatch_committed(
+                            &state,
+                            PlaybackCommand::Enqueue {
+                                entries: vec![queue("queue-entry", "q")],
+                            },
+                        )
+                    } else {
+                        seed.clone()
+                    };
+                    let command = |length, ids: &[&str]| PlaybackCommand::ExtendContext {
+                        context_epoch: seed.context.epoch,
+                        expected_length: length,
+                        track_ids: ids.iter().map(ToString::to_string).collect(),
+                    };
+                    let duplicate = state
+                        .dispatch(request(before.revision, command(4, &["e", "b"])))
+                        .expect_err("reject an overlapping page");
+                    assert_eq!(duplicate.code, "invalid_command");
+                    assert_eq!(state.snapshot().unwrap(), before);
+
+                    let extended = dispatch_committed(&state, command(4, &["e", "f"]));
+                    assert_eq!(extended.current, before.current);
+                    assert_eq!(extended.history, before.history);
+                    assert_eq!(extended.queue, before.queue);
+                    assert_eq!(extended.position_ms, before.position_ms);
+                    assert_eq!(extended.can_undo_queue_edit, before.can_undo_queue_edit);
+                    assert_eq!(extended.context.cursor, before.context.cursor);
+                    assert_eq!(&extended.context.order[..4], &before.context.order);
+                    assert_eq!(extended.context.track_ids, ["a", "b", "c", "d", "e", "f"]);
+                    let checkpoint = extended.committed_for_persistence().expect("checkpoint");
+                    assert_eq!(checkpoint.context.track_ids, extended.context.track_ids);
+                    let persisted =
+                        serde_json::to_value(&checkpoint).expect("serialize checkpoint");
+                    assert!(persisted["context"].get("epoch").is_none());
+                    assert_eq!(
+                        serde_json::from_value::<PlaybackSnapshot>(persisted)
+                            .expect("read checkpoint"),
+                        checkpoint
+                    );
+                    let duplicate_page = state
+                        .dispatch(request(extended.revision, command(4, &["e", "f"])))
+                        .expect_err("reject duplicate delivery");
+                    assert_eq!(duplicate_page.code, "stale_context");
+
+                    let replaced =
+                        dispatch_committed(&state, replace(&["a", "b", "c", "d"], start_index));
+                    let stale = state
+                        .dispatch(request(replaced.revision, command(4, &["g"])))
+                        .expect_err("reject a previous activation of the same results");
+                    assert_eq!(stale.code, "stale_context");
+                    assert_eq!(state.snapshot().unwrap(), replaced);
+                }
+            }
+        }
     }
 
     #[test]

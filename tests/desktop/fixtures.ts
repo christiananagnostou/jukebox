@@ -62,7 +62,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const firstTrackId = jellyfinId('0')
     const playback = {
       canUndoQueueEdit: false,
-      context: { order: pausedJellyfin ? [0] : [], trackIds: pausedJellyfin ? [firstTrackId] : [] },
+      context: {
+        epoch: 0,
+        cursor: pausedJellyfin ? 0 : (null as number | null),
+        order: pausedJellyfin ? [0] : [],
+        trackIds: pausedJellyfin ? [firstTrackId] : [],
+      },
       current: pausedJellyfin ? { contextIndex: 0, trackId: firstTrackId } : null,
       durationMs: pausedJellyfin ? 120_000 : 0,
       history: [],
@@ -129,11 +134,32 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (command.type === 'replaceContext' && command.trackIds && command.startIndex !== undefined) {
               const trackIds = command.trackIds
               const trackId = trackIds[command.startIndex]
-              playback.context = { trackIds, order: trackIds.map((_, index) => index) }
+              playback.context = {
+                epoch: playback.revision + 1,
+                cursor: command.startIndex,
+                trackIds,
+                order: trackIds.map((_, index) => index),
+              }
               playback.current = { contextIndex: command.startIndex, trackId }
               playback.status = 'playing'
               playback.transitionPending = true
               playback.positionMs = 0
+            }
+            if (command.type === 'extendContext' && command.trackIds) {
+              const length = playback.context.trackIds.length
+              playback.context.order.push(...command.trackIds.map((_, index) => length + index))
+              playback.context.trackIds.push(...command.trackIds)
+            }
+            if (command.type === 'next') {
+              const cursor = (playback.context.cursor ?? -1) + 1
+              const contextIndex = playback.context.order[cursor]
+              if (contextIndex !== undefined) {
+                playback.context.cursor = cursor
+                playback.current = { contextIndex, trackId: playback.context.trackIds[contextIndex] }
+                playback.status = 'playing'
+                playback.transitionPending = true
+                playback.positionMs = 0
+              }
             }
             if (command.type === 'commitTransition') playback.transitionPending = false
             playback.revision += 1

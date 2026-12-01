@@ -139,3 +139,34 @@ test('pages remote songs without a hidden local cursor and keeps folders local',
   await expect(page.getByText('Folders shows music on this device.')).toBeVisible()
   expect((await recordedCalls(page)).filter(({ command }) => command === 'query_storage')).toHaveLength(0)
 })
+
+for (const kind of ['local', 'Jellyfin'] as const) {
+  test(`continues the chosen ${kind} order past the seed page after leaving Songs`, async ({ page }) => {
+    await mockDesktop(page, { exposeSources: true })
+    await page.goto('/songs/')
+    const remote = kind === 'Jellyfin'
+    const source = remote ? 'Fixture music' : 'On this device'
+    const title = remote ? 'Track' : 'Local Song'
+    const artist = remote ? 'Fixture artist' : 'Local Artist 1'
+    await page.getByRole('button', { name: `Browse all from ${source}`, exact: true }).click()
+    const table = page.getByRole('table', { name: `Music library · ${source}`, exact: true })
+    await expect(table).toHaveAttribute('aria-rowcount', remote ? '8001' : '601')
+    await table.locator('.scroll').evaluate((element) => { element.scrollTop = 99 * 30 })
+    await table.getByRole('button', { name: `Play ${title} 100 by ${artist}`, exact: true }).click()
+    const player = page.getByRole('region', { name: 'Now playing' })
+    await expect(player.getByRole('link', { name: `${title} 100`, exact: true })).toBeVisible()
+    await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Albums' }).click()
+    await page.getByRole('searchbox').fill('different browse term')
+    await player.getByRole('button', { name: 'Next track', exact: true }).click()
+    await expect(player.getByRole('link', { name: `${title} 101`, exact: true })).toBeVisible()
+
+    const calls = await recordedCalls(page)
+    const nextPage = calls.filter(({ command, args }) => command === (remote ? 'jellyfin_query' : 'query_tracks') &&
+      (args.query as { offset: number }).offset === 99)
+    expect(nextPage).toHaveLength(1)
+    expect(nextPage[0].args.query).toMatchObject(remote ? { search: '', kind: 'tracks' } : { q: '', sort: 'default' })
+    const extendsOrder = calls.filter(({ command, args }) => command === 'dispatch_playback_command' &&
+      (args.request as { command: { type: string } }).command.type === 'extendContext')
+    expect(extendsOrder).toHaveLength(1)
+  })
+}

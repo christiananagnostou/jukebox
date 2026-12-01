@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 
 import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
 import { jellyfinSong, parseJellyfinId } from '~/jellyfin/model'
+import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
 import { jellyfinResolveTracks, subscribeJellyfinSession } from '~/services/jellyfin'
 import { resolvePlaybackTracks } from '~/services/library-client'
@@ -31,6 +32,7 @@ export {
 } from '~/services/playback-view'
 
 const POSITION_OBSERVATION_INTERVAL_MS = 250
+const CONTEXT_LOOKAHEAD_TRACKS = 8
 let queueSequence = 0
 
 type PlaybackClientEvent =
@@ -46,6 +48,7 @@ type PlaybackStore = Pick<Store, 'playback'>
 type QueueIdFactory = () => string
 type SourceResolver = (song: Song) => Promise<string>
 interface PlaybackInput {
+  continuation?: CatalogContinuation
   index: number
   song: Song
   songs: Song[]
@@ -73,6 +76,17 @@ interface RunningTransition {
 }
 
 type TransitionState = { state: 'idle' } | RunningTransition
+
+type ContinuationRead =
+  | { kind: 'ready'; page: Awaited<ReturnType<typeof readCatalogContinuation>> }
+  | { kind: 'failed'; state: 'retry' | 'changed'; message: string }
+
+type PlaybackContinuation = {
+  epoch: number
+  authorizedGeneration: number
+  plan: CatalogContinuation
+  state: { kind: 'idle' } | { kind: 'reading'; result: Promise<ContinuationRead> }
+}
 
 export interface PlaybackController {
   clearUpcoming(): Promise<void>
@@ -160,7 +174,8 @@ export function createPlaybackController(
   createQueueId: QueueIdFactory = defaultQueueId,
   resolveTracks: ResolvePlaybackTracks = resolvePlaybackTracks,
   resolveRemoteTracks: ResolvePlaybackTracks = async (trackIds) =>
-    (await jellyfinResolveTracks(trackIds)).map((item) => jellyfinSong(item))
+    (await jellyfinResolveTracks(trackIds)).map((item) => jellyfinSong(item)),
+  readContinuation = readCatalogContinuation
 ): PlaybackController {
   const metadata = new PlaybackMetadata(resolveTracks, resolveRemoteTracks)
   const initialContext = store.playback.context
@@ -168,6 +183,7 @@ export function createPlaybackController(
   let projectedContext = initialContext
   let projectedQueue: PlaybackStore['playback']['queue'] = []
   let remoteGeneration = 0
+  let continuation: PlaybackContinuation | undefined
   const pendingQueueTracks = new Map<string, string>()
   let undoTrackIds = new Set<string>()
   let mirroredSnapshot: PlaybackSnapshot | undefined
@@ -389,12 +405,114 @@ export function createPlaybackController(
     await rollback()
   }
 
+  const prepareContinuation = (active: PlaybackContinuation, length: number) => {
+    if (active.state.kind === 'reading') return active.state.result
+    const result: Promise<ContinuationRead> = readContinuation(active.plan, length)
+      .then((page): ContinuationRead => ({ kind: 'ready', page }))
+      .catch((error: unknown): ContinuationRead => ({
+        kind: 'failed',
+        state: error instanceof CatalogOrderChanged ? 'changed' : 'retry',
+        message: error instanceof CatalogOrderChanged ? error.message : 'Could not load the next songs.',
+      }))
+    active.state = { kind: 'reading', result }
+    return result
+  }
+
+  const continuationAuthorized = (active: PlaybackContinuation) =>
+    active.plan.order.kind === 'local' || active.authorizedGeneration === remoteGeneration
+
+  const warmContinuation = () => {
+    const active = continuation
+    const context = mirroredSnapshot?.context
+    if (!active || !context || active.epoch !== context.epoch || !continuationAuthorized(active)) return
+    if (context.cursor != null && context.order.length - context.cursor <= CONTEXT_LOOKAHEAD_TRACKS) {
+      void prepareContinuation(active, context.trackIds.length)
+    }
+  }
+
+  const extendBeforeAdvance = async (command: 'next' | 'ended', signal: AbortSignal): Promise<boolean> => {
+    const active = continuation
+    const snapshot = mirroredSnapshot
+    if (
+      !active ||
+      !snapshot ||
+      active.epoch !== snapshot.context.epoch ||
+      !snapshot.current ||
+      snapshot.queue.length ||
+      snapshot.context.cursor !== snapshot.context.order.length - 1 ||
+      (command === 'ended' && snapshot.repeatMode === 'one')
+    )
+      return true
+
+    const length = snapshot.context.trackIds.length
+    let result = continuationAuthorized(active)
+      ? await waitForIntent(prepareContinuation(active, length), signal)
+      : undefined
+    if (signal.aborted || continuation !== active) return false
+    if (!continuationAuthorized(active)) {
+      result = {
+        kind: 'failed',
+        state: 'changed',
+        message: 'This playback order belongs to a previous Jellyfin session. Select a song to start again.',
+      }
+    }
+    if (!result) return false
+
+    const announce = (continuationNotice: NonNullable<PlaybackSource['continuationNotice']> | undefined) => {
+      if (store.playback.source) store.playback.source = { ...store.playback.source, continuationNotice }
+    }
+    const fail = async (state: 'retry' | 'changed', message: string) => {
+      active.state = { kind: 'idle' }
+      if (command === 'ended') {
+        transport.pause()
+        mirrorSnapshot(await bridge.dispatch({ type: 'pause' }))
+      }
+      announce({ state, message })
+      return false
+    }
+    if (result.kind === 'failed') return fail(result.state, result.message)
+    if (result.page.state === 'finished') {
+      continuation = undefined
+      if (result.page.reason === 'limit') announce({ state: 'limit' })
+      return true
+    }
+
+    const { songs, next } = result.page
+    try {
+      const extended = await bridge.dispatch({
+        type: 'extendContext',
+        contextEpoch: active.epoch,
+        expectedLength: length,
+        trackIds: songs.map((song) => song.id),
+      })
+      if (continuationAuthorized(active)) metadata.remember(songs)
+      mirrorSnapshot(extended)
+      continuation =
+        next && !disposed && continuation === active ? { ...active, plan: next, state: { kind: 'idle' } } : undefined
+      if (store.playback.source?.continuationNotice) announce(undefined)
+      return !signal.aborted
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
+      if (code === 'stale_context') return false
+      return code === 'invalid_command'
+        ? fail('changed', new CatalogOrderChanged().message)
+        : fail('retry', 'Could not load the next songs.')
+    }
+  }
+
   const executeTransition = async ({ command, selection, signal }: ScheduledTransition): Promise<void> => {
     if (signal.aborted) return
     if (command.type === 'play') {
       await resumeCurrent(signal)
       return
     }
+    if (
+      continuation &&
+      (command.type === 'next' || command.type === 'ended') &&
+      !(await extendBeforeAdvance(command.type, signal))
+    )
+      return
+    if (signal.aborted) return
     const snapshot = await bridge.dispatch(command)
     if (
       snapshot.transitionPending ||
@@ -406,6 +524,21 @@ export function createPlaybackController(
       if (!snapshot.current) transport.pause()
       else if (command.type === 'previous') transport.currentTime = snapshot.positionMs / 1000
     }
+    if (
+      command.type === 'replaceContext' &&
+      snapshot.context.epoch &&
+      mirroredSnapshot?.context.epoch === snapshot.context.epoch
+    ) {
+      continuation = selection?.continuation
+        ? {
+            epoch: snapshot.context.epoch,
+            authorizedGeneration: selection.remoteGeneration,
+            plan: selection.continuation,
+            state: { kind: 'idle' },
+          }
+        : undefined
+    }
+    warmContinuation()
   }
 
   const drainTransitions = async (initial: ScheduledTransition, running: RunningTransition): Promise<void> => {
@@ -534,7 +667,15 @@ export function createPlaybackController(
     startSelection(() => {
       const context = store.playback.context
       if (context[index]?.id !== song.id) return { song, songs: [song], index: 0, trackIds: [song.id], source }
-      return { song, songs: [song], index, trackIds: context.map((track) => track.id), source }
+      const existingPlan = continuation && continuationAuthorized(continuation) ? continuation.plan : undefined
+      return {
+        song,
+        songs: [song],
+        index,
+        trackIds: context.map((track) => track.id),
+        source,
+        continuation: existingPlan,
+      }
     })
 
   const playContextTrack = (index: number) =>
@@ -548,7 +689,10 @@ export function createPlaybackController(
         refreshMetadataView()
         throw new Error(PLAYBACK_ERROR_MESSAGE)
       }
-      return song ? { song, songs: [song], index, trackIds: context.map((item) => item.id), source } : undefined
+      const existingPlan = continuation && continuationAuthorized(continuation) ? continuation.plan : undefined
+      return song
+        ? { song, songs: [song], index, trackIds: context.map((item) => item.id), source, continuation: existingPlan }
+        : undefined
     })
 
   const resumeCurrent = async (signal: AbortSignal) => {
@@ -600,6 +744,7 @@ export function createPlaybackController(
     },
     clearPlayback: async () => {
       intent?.abort()
+      continuation = undefined
       await waitForTransition()
       clearMedia()
       await bridge.dispatch({ type: 'replaceContext', autoplay: false, startIndex: 0, trackIds: [] })
@@ -611,6 +756,7 @@ export function createPlaybackController(
     },
     dispose: () => {
       disposed = true
+      continuation = undefined
       intent?.abort()
     },
     enqueueSong: async (song) => {
@@ -676,6 +822,7 @@ export function createPlaybackController(
     refreshRemoteMetadata,
     invalidateRemoteMetadata: (expired) => {
       remoteGeneration += 1
+      if (continuation?.plan.order.kind === 'jellyfin') continuation.state = { kind: 'idle' }
       metadata.clearRemote(expired ? 'signIn' : undefined)
       refreshMetadataView()
       const trackId = transport.loadedSongId

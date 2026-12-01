@@ -1,3 +1,5 @@
+import type { CatalogContinuation } from '~/services/catalog-continuation'
+import type { TrackQueryScope } from '~/services/library-client'
 import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
 
 export interface Store {
@@ -123,6 +125,7 @@ export interface LibraryCatalogState {
   error: string
   loadedSongCount: number
   pages: Record<string, Song[]>
+  query?: TrackQueryScope
   refreshKey: number
   revision: number
   status: 'loading' | 'ready' | 'error'
@@ -202,9 +205,11 @@ export interface PlaybackSource {
   kind: 'album' | 'artist' | 'collection' | 'folder' | 'library' | 'playlist'
   label: string
   jellyfinCollectionId?: string
+  continuationNotice?: { state: 'retry' | 'changed'; message: string } | { state: 'limit' }
 }
 
 export interface PlaybackRequest {
+  continuation?: CatalogContinuation
   index: number
   songs: Song[]
   source?: PlaybackSource

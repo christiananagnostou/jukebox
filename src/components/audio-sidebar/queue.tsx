@@ -48,6 +48,7 @@ export default component$(() => {
       store.playback.context.flatMap((track) => playbackSong(track) ?? [])
     )
   )
+  const continuationNotice = useComputed$(() => store.playback.source?.continuationNotice)
   const hasExplicitQueue = useComputed$(() => store.playback.queue.length > 0)
   const visibleQueue = useComputed$(() => store.playback.queue.slice(0, VISIBLE_QUEUE_LIMIT))
   const busy = useComputed$(() => Boolean(state.action))
@@ -151,6 +152,23 @@ export default component$(() => {
         <p role="alert" class="my-2 border-l-2 border-red-500 bg-red-950/60 px-2 py-1.5 text-xs text-red-100">
           {state.error}
         </p>
+      )}
+
+      {continuationNotice.value && (
+        <div class="px-3 py-2 text-xs text-slate-400" role="status">
+          {continuationNotice.value.state === 'limit' ? (
+            <p>Playback is limited to 10,000 songs from this selection.</p>
+          ) : (
+            <>
+              <p>{continuationNotice.value.message}</p>
+              {continuationNotice.value.state === 'retry' && (
+                <button class={`${ACTION_CLASS} playback-accent-text`} onClick$={storeActions.nextSong}>
+                  Retry next track
+                </button>
+              )}
+            </>
+          )}
+        </div>
       )}
 
       {hasExplicitQueue.value ? (
