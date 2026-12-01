@@ -310,6 +310,7 @@ class FakeAudioTransport implements AudioTransport {
   loadedSongId?: string
   muted = false
   volume = 1
+  seekable = true
   loadedSources: Array<{ songId: string; source: string }> = []
   pauseCalls = 0
   playCalls = 0
@@ -320,9 +321,15 @@ class FakeAudioTransport implements AudioTransport {
     this.loadedSongId = undefined
   }
 
-  load(source: string, songId: string): void {
+  load(source: string, songId: string, timeline?: Parameters<AudioTransport['load']>[2]): void {
     this.loadedSongId = songId
+    this.currentTime = timeline?.origin ?? 0
+    if (timeline?.duration) this.duration = timeline.duration
     this.loadedSources.push({ songId, source })
+  }
+
+  canSeekTo(): boolean {
+    return this.seekable
   }
 
   pause(): void {
@@ -1173,6 +1180,53 @@ describe('native-backed playback controller', () => {
     expect(store.playback.currentTime).toBe(0)
     expect(transport.loadedSources).toHaveLength(loadCount)
   })
+
+  it.each([true, false])('seeks on the original timeline with byte-range support %s', async (seekable) => {
+    const remote = {
+      ...song('jf_abcdabcdabcdabcd_a1_f1'),
+      jellyfinAudio: { durationMs: 90_000, transcodes: !seekable },
+    }
+    const { controller, store, transport, bridge } = setup(playbackStore([remote]))
+    transport.seekable = seekable
+    await controller.initialize()
+    await controller.playSong(remote, 0)
+    await controller.seekSong(54.2)
+    expect(store.playback.currentTime).toBe(54.2)
+    expect(store.playback.duration).toBe(90)
+    expect((await bridge.getSnapshot()).positionMs).toBe(54_200)
+    expect(transport.loadedSources).toHaveLength(seekable ? 1 : 2)
+    if (!seekable) {
+      expect(new URL(transport.loadedSources.at(-1)!.source).searchParams.get('startMs')).toBe('54200')
+    }
+    await controller.prevSong()
+    expect(store.playback.currentTime).toBe(0)
+    expect(transport.currentTime).toBe(0)
+  })
+
+  it.each([
+    [3, 2.4, '0'],
+    [90, 88.2, '85000'],
+  ])(
+    'seeks within the addressable tail of a %s-second Jellyfin track while paused',
+    async (duration, target, startMs) => {
+      const remote = song('jf_abcdabcdabcdabcd_a1_f1', {
+        jellyfinAudio: { durationMs: duration * 1000, transcodes: true },
+      })
+      const { controller, store, transport, bridge } = setup(playbackStore([remote]))
+      transport.seekable = false
+      await controller.initialize()
+      await controller.playSong(remote, 0)
+      await controller.pauseSong()
+      const playCount = transport.playCalls
+      await controller.seekSong(target)
+      expect(new URL(transport.loadedSources.at(-1)!.source).searchParams.get('startMs')).toBe(startMs)
+      expect(transport.currentTime).toBe(target)
+      expect(store.playback.currentTime).toBe(target)
+      expect((await bridge.getSnapshot()).positionMs).toBe(Math.round(target * 1000))
+      expect(transport.playCalls).toBe(playCount)
+      expect(store.playback.isPaused).toBe(true)
+    }
+  )
 })
 
 describe('playback event bindings', () => {

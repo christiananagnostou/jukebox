@@ -13,6 +13,10 @@ export interface JellyfinStatus {
   mobileEnabled: boolean
   warning?: string | null
 }
+export interface JellyfinAudioTimeline {
+  durationMs: number
+  transcodes: boolean
+}
 export interface JellyfinItem {
   id: string
   name: string
@@ -25,6 +29,7 @@ export interface JellyfinItem {
   trackNumber: number
   year?: number
   codec?: string
+  audio?: JellyfinAudioTimeline
   artwork?: string
 }
 export interface JellyfinQuery {
@@ -71,6 +76,7 @@ export function jellyfinSong(item: JellyfinItem, artwork = item.artwork || ''): 
     artist: item.artist,
     jellyfinAlbumId: item.albumId,
     jellyfinArtists: item.artists,
+    jellyfinAudio: item.audio,
     duration: item.duration,
     trackNumber: item.trackNumber,
     path: '',

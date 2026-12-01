@@ -172,6 +172,7 @@ async fn jellyfin_artwork(
 async fn stream_playback_asset(
     State(state): State<PlaybackHttpState>,
     AxumPath((token, track_id)): AxumPath<(String, String)>,
+    Query(position): Query<PlaybackPosition>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     if token != state.token {
@@ -180,7 +181,7 @@ async fn stream_playback_asset(
     if JellyfinItemRef::parse(&track_id).is_some() {
         return state
             .jellyfin
-            .media(&track_id, false, &headers, false)
+            .desktop_audio(&track_id, position.start_ms, &headers)
             .await
             .map_err(|_| ApiError::not_found());
     }
@@ -188,6 +189,12 @@ async fn stream_playback_asset(
         .await
         .map_err(|_| ApiError::not_found())?;
     stream_file(&path, headers.get(RANGE)).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackPosition {
+    start_ms: Option<u64>,
 }
 
 fn valid_track_id(track_id: &str) -> bool {

@@ -1,5 +1,10 @@
 export type AudioTransportEvent = 'durationchange' | 'ended' | 'error' | 'pause' | 'play' | 'timeupdate'
 
+interface AudioTimeline {
+  origin?: number
+  duration?: number
+}
+
 export interface AudioTransport {
   currentTime: number
   readonly duration: number
@@ -7,25 +12,33 @@ export interface AudioTransport {
   muted: boolean
   volume: number
   clear(): void
-  load(source: string, songId: string): void
+  load(source: string, songId: string, timeline?: AudioTimeline): void
+  canSeekTo?(seconds: number): boolean
+  waitForMetadata?(signal: AbortSignal): Promise<void>
   pause(): void
   play(): Promise<void>
   subscribe(event: AudioTransportEvent, listener: () => void): () => void
 }
 
 export class BrowserAudioTransport implements AudioTransport {
+  private timeline: AudioTimeline = {}
+
   constructor(private readonly element: HTMLAudioElement) {}
 
   get currentTime(): number {
-    return this.element.currentTime
+    return (this.timeline.origin ?? 0) + this.element.currentTime
   }
 
   set currentTime(value: number) {
-    this.element.currentTime = value
+    this.element.currentTime = Math.max(0, value - (this.timeline.origin ?? 0))
   }
 
   get duration(): number {
-    return this.element.duration
+    const mediaDuration = this.element.duration
+    if (this.timeline.origin === undefined && Number.isFinite(mediaDuration) && mediaDuration > 0) {
+      return mediaDuration
+    }
+    return this.timeline.duration || mediaDuration
   }
 
   get loadedSongId(): string | undefined {
@@ -48,10 +61,49 @@ export class BrowserAudioTransport implements AudioTransport {
     this.element.volume = value
   }
 
-  load(source: string, songId: string): void {
+  load(source: string, songId: string, timeline: AudioTimeline = {}): void {
+    this.timeline = timeline
     this.element.src = source
     this.element.dataset.loadedSongId = songId
     this.element.load()
+  }
+
+  canSeekTo(seconds: number): boolean {
+    const relative = seconds - (this.timeline.origin ?? 0)
+    const seekable = this.element.seekable
+    for (let i = 0; i < seekable.length; i++) {
+      if (relative >= seekable.start(i) && relative <= seekable.end(i)) return true
+    }
+    return false
+  }
+
+  waitForMetadata(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(signal.reason)
+    if (this.element.readyState >= HTMLMediaElement.HAVE_METADATA) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const clean = () => {
+        clearTimeout(timeout)
+        this.element.removeEventListener('loadedmetadata', loaded)
+        this.element.removeEventListener('error', failed)
+        signal.removeEventListener('abort', aborted)
+      }
+      const loaded = () => {
+        clean()
+        resolve()
+      }
+      const failed = () => {
+        clean()
+        reject(new Error('Audio metadata did not load.'))
+      }
+      const aborted = () => {
+        clean()
+        reject(signal.reason)
+      }
+      const timeout = setTimeout(failed, 10_000)
+      this.element.addEventListener('loadedmetadata', loaded)
+      this.element.addEventListener('error', failed)
+      signal.addEventListener('abort', aborted, { once: true })
+    })
   }
 
   play(): Promise<void> {
@@ -69,6 +121,7 @@ export class BrowserAudioTransport implements AudioTransport {
 
   clear(): void {
     this.pause()
+    this.timeline = {}
     this.element.removeAttribute('src')
     delete this.element.dataset.loadedSongId
     this.element.load()

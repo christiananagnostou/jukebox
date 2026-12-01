@@ -99,6 +99,13 @@ async fn endpoint(
         "/Items/cf/Ancestors" => StatusCode::NOT_FOUND.into_response(),
         "/Items/cd/Ancestors" => Json(serde_json::json!([{"Id":"a1"}])).into_response(),
         "/Audio/aa/stream.mp3" => {
+            if let Some(ticks) = q.get("StartTimeTicks") {
+                assert_eq!(q.get("PlaySessionId"), Some(&format!("jukebox-seek-{ticks}")));
+                assert_eq!(q.get("Static").map(String::as_str), Some("false"));
+                assert_eq!(q.get("EnableAutoStreamCopy").map(String::as_str), Some("false"));
+                assert!(headers.get("range").is_none());
+                return ([("content-type", "audio/mpeg")], ticks.clone()).into_response();
+            }
             if headers.get("range").is_some() { (StatusCode::PARTIAL_CONTENT, [("content-type","audio/mpeg"),("content-range","bytes 0-3/10")], "0123").into_response() }
             else { ([("content-type","audio/mpeg")], "0123456789").into_response() }
         }
@@ -768,6 +775,74 @@ fn music_only_browse_search_range_stream_and_disconnect() {
             .unwrap()
             .iter()
             .any(|path| path.contains("b1") || path.contains("c1") || path.contains("d1")));
+        task.abort();
+    });
+}
+
+#[test]
+fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() {
+    tauri::async_runtime::block_on(async {
+        let (state, _, task) = fixture(false).await;
+        let session = state.session(false).await.unwrap();
+        let id = session.identity("a1", "aa");
+        let track = state.query(tracks("a1"), false).await.unwrap();
+        let timeline = track.items[0].audio.as_ref().unwrap();
+        assert!(timeline.transcodes);
+        assert_eq!(timeline.duration_ms, 120_000);
+        let mut headers = HeaderMap::new();
+        headers.insert("range", "bytes=0-1".parse().unwrap());
+        for position in [0, 1, 10_123, 114_999] {
+            let response = state
+                .desktop_audio(&id, Some(position), &headers)
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 64)
+                    .await
+                    .unwrap(),
+                (position * 10_000).to_string()
+            );
+        }
+        let tail = state
+            .desktop_audio(&id, Some(119_999), &headers)
+            .await
+            .unwrap();
+        assert_eq!(tail.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(tail.headers()["content-range"], "bytes 0-1/10");
+        assert_eq!(
+            axum::body::to_bytes(tail.into_body(), 64).await.unwrap(),
+            "11"
+        );
+        let full_tail = state
+            .desktop_audio(&id, Some(115_000), &HeaderMap::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            axum::body::to_bytes(full_tail.into_body(), 64)
+                .await
+                .unwrap(),
+            "1150000000"
+        );
+        for position in [120_000, u64::MAX] {
+            assert_eq!(
+                state
+                    .desktop_audio(&id, Some(position), &headers)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "invalid_query"
+            );
+        }
+        let outside = session.identity("a1", "cc");
+        assert_eq!(
+            state
+                .desktop_audio(&outside, Some(1000), &headers)
+                .await
+                .unwrap_err()
+                .code,
+            "item_missing"
+        );
         task.abort();
     });
 }

@@ -1,4 +1,4 @@
-import { component$, useComputed$, useContext, useVisibleTask$ } from '@builder.io/qwik'
+import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
@@ -79,6 +79,10 @@ export default component$(() => {
   const storeActions = useContext(StoreActionsContext)
   const selection = useComputed$(() => store.playback.current)
   const current = useComputed$(() => playbackSong(selection.value))
+  const scrub = useSignal<{ id: string; seconds: number }>()
+  const position = useComputed$(() =>
+    scrub.value && scrub.value.id === current.value?.id ? scrub.value.seconds : store.playback.currentTime
+  )
   const { favorite, saving, next, cycle, error: favoriteError } = usePlaybackFavorite(current)
   const favoriteLabel = useComputed$(() => {
     const value = favorite.value
@@ -202,18 +206,31 @@ export default component$(() => {
           min={0}
           max={Math.max(store.playback.duration, 0)}
           step={0.1}
-          value={Math.min(store.playback.currentTime, store.playback.duration || 0)}
-          disabled={!current.value}
+          value={Math.min(position.value, store.playback.duration || 0)}
+          disabled={!current.value || store.playback.duration <= 0}
           aria-label="Playback position"
           class="playback-range mt-2 w-full"
-          style={`--range-progress: ${store.playback.duration > 0 ? Math.min(100, (store.playback.currentTime / store.playback.duration) * 100) : 0}%`}
+          style={`--range-progress: ${store.playback.duration > 0 ? Math.min(100, (position.value / store.playback.duration) * 100) : 0}%`}
           onInput$={(_, element) => {
-            void storeActions.seekSong(Number(element.value))
+            if (current.value) scrub.value = { id: current.value.id, seconds: Number(element.value) }
+          }}
+          onPointerCancel$={() => (scrub.value = undefined)}
+          onChange$={async (_, element) => {
+            const request = scrub.value
+            if (!current.value || (request && request.id !== current.value.id)) {
+              scrub.value = undefined
+              return
+            }
+            try {
+              await storeActions.seekSong(Number(element.value))
+            } finally {
+              if (scrub.value === request) scrub.value = undefined
+            }
           }}
         />
 
         <div class="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-slate-500">
-          <span>{formatSeconds(store.playback.currentTime)}</span>
+          <span>{formatSeconds(position.value)}</span>
           <span>{formatSeconds(store.playback.duration)}</span>
         </div>
 
