@@ -1,15 +1,13 @@
-import type { Song } from '~/App'
-
-export interface UpcomingSongSelection {
+export interface UpcomingSongSelection<Item> {
   contextIndex: number
-  song: Song
+  song: Item
 }
 
-export function getUpcomingSongSelections(
-  songs: Song[],
+export function getUpcomingSongSelections<Item>(
+  songs: readonly Item[],
   currentIndex: number | null,
   limit = 5
-): UpcomingSongSelection[] {
+): UpcomingSongSelection<Item>[] {
   if (!songs.length || limit <= 0) return []
 
   const normalizedIndex = currentIndex === null ? null : ((currentIndex % songs.length) + songs.length) % songs.length

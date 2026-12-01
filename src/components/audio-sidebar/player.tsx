@@ -18,7 +18,10 @@ import {
 import {
   DEFAULT_VOLUME_PERCENT,
   PLAYBACK_ACCESS_ERROR_MESSAGE,
+  playbackSong,
   playbackTrackOccurrences,
+  playbackTrackStatus,
+  playbackTrackTitle,
 } from '~/services/playback-view'
 import PlaybackLink from './playback-link'
 import { MusicNote } from '../svg/MusicNote'
@@ -78,7 +81,8 @@ export default component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const favoriteState = useStore({ busy: false, error: '' })
-  const current = useComputed$(() => store.playback.current)
+  const selection = useComputed$(() => store.playback.current)
+  const current = useComputed$(() => playbackSong(selection.value))
   const destinations = useComputed$(() => (current.value ? trackMetadataDestinations(current.value) : {}))
   useVisibleTask$(({ track, cleanup }) => {
     const album = jellyfinDestination(
@@ -115,7 +119,7 @@ export default component$(() => {
   })
 
   const setFavorite = $(async (rating: Song['favorRating']) => {
-    const song = store.playback.current
+    const song = playbackSong(store.playback.current)
     if (!song || favoriteState.busy) return
 
     favoriteState.busy = true
@@ -190,14 +194,22 @@ export default component$(() => {
               <PlaybackLink href={trackHref.value}>{current.value.title}</PlaybackLink>
             </h2>
           ) : (
-            <h2 class="truncate text-base font-semibold leading-6 text-slate-100">Nothing playing</h2>
+            <h2 class="truncate text-base font-semibold leading-6 text-slate-100">
+              {selection.value ? playbackTrackTitle(selection.value) : 'Nothing playing'}
+            </h2>
           )}
           {current.value?.artist ? (
             <p class="playback-track-artist truncate text-xs leading-5 text-slate-400" title={current.value.artist}>
               <ArtistCredits credits={artistCredits(current.value)} />
             </p>
+          ) : selection.value?.state === 'unavailable' && selection.value.reason === 'signIn' ? (
+            <Link href="/settings/library/#jellyfin-heading" class="playback-accent-text text-xs">
+              Reconnect Jellyfin
+            </Link>
           ) : (
-            <p class="truncate text-xs leading-5 text-slate-400">Choose a track from your library</p>
+            <p class="text-xs leading-5 text-slate-400">
+              {selection.value ? playbackTrackStatus(selection.value) : 'Choose a track from your library'}
+            </p>
           )}
           {current.value?.album && (
             <p class="playback-track-album truncate text-[11px] leading-4 text-slate-500" title={current.value.album}>
@@ -250,7 +262,7 @@ export default component$(() => {
           >
             <PrevTrack />
           </button>
-          {!current.value ? (
+          {!selection.value ? (
             <button
               class={PRIMARY_BUTTON_CLASS}
               onClick$={storeActions.nextSong}

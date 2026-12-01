@@ -1,9 +1,10 @@
 import { $, component$, useComputed$, useContext, useStore } from '@builder.io/qwik'
 
-import type { Song } from '~/App'
+import type { PlaybackTrackView, Song } from '~/App'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { artistCredits } from '~/services/library-destination'
+import { playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
 import { playbackSourceCopy } from '~/utils/PlaybackSource'
 import { getUpcomingSongSelections } from '~/utils/Songs'
 import PlaybackLink from './playback-link'
@@ -15,8 +16,8 @@ const PLAYBACK_ERROR_MESSAGE = 'Jukebox could not play that track.'
 
 function formatDuration(song: Song): string {
   const parts = song.duration.split(':').map(Number)
-  if (parts.length !== 3 || parts.some((part) => !Number.isFinite(part))) return ''
-  const totalSeconds = Math.max(0, Math.round(parts[0] * 3600 + parts[1] * 60 + parts[2]))
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !Number.isFinite(part))) return ''
+  const totalSeconds = Math.max(0, Math.round(parts.reduce((seconds, part) => seconds * 60 + part, 0)))
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
@@ -25,9 +26,14 @@ function formatDuration(song: Song): string {
     : `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
-const QueueArtist = component$<{ song: Song }>(({ song }) => (
-  <ArtistCredits credits={artistCredits(song)} class="block truncate text-[11px] leading-4 text-slate-500" />
-))
+const TrackSubtitle = component$<{ track: PlaybackTrackView }>(({ track }) => {
+  const song = playbackSong(track)
+  return song ? (
+    <ArtistCredits credits={artistCredits(song)} class="block truncate text-[11px] leading-4 text-slate-500" />
+  ) : (
+    <span class="block text-[11px] leading-4 text-slate-500">{playbackTrackStatus(track)}</span>
+  )
+})
 
 export default component$(() => {
   const store = useContext(StoreContext)
@@ -36,7 +42,12 @@ export default component$(() => {
   const upcomingSelections = useComputed$(() =>
     getUpcomingSongSelections(store.playback.context, store.playback.currentContextIndex)
   )
-  const sourceCopy = useComputed$(() => playbackSourceCopy(store.playback.source, store.playback.context))
+  const sourceCopy = useComputed$(() =>
+    playbackSourceCopy(
+      store.playback.source,
+      store.playback.context.flatMap((track) => playbackSong(track) ?? [])
+    )
+  )
   const hasExplicitQueue = useComputed$(() => store.playback.queue.length > 0)
   const visibleQueue = useComputed$(() => store.playback.queue.slice(0, VISIBLE_QUEUE_LIMIT))
   const busy = useComputed$(() => Boolean(state.action))
@@ -93,10 +104,10 @@ export default component$(() => {
     }
   })
 
-  const playUpcoming = $(async (song: Song, contextIndex: number) => {
+  const playUpcoming = $(async (contextIndex: number) => {
     state.error = ''
     try {
-      await storeActions.playSong(song, contextIndex, store.playback.source)
+      await storeActions.playContextTrack(contextIndex)
     } catch {
       state.error = PLAYBACK_ERROR_MESSAGE
     }
@@ -144,93 +155,105 @@ export default component$(() => {
 
       {hasExplicitQueue.value ? (
         <ol class="divide-y divide-slate-800/80">
-          {visibleQueue.value.map((entry, index) => (
-            <li class="group py-2.5" key={entry.entryId}>
-              <div class="flex min-w-0 items-start gap-2">
-                <span
-                  aria-hidden="true"
-                  class="playback-queue-marker mt-1.5 h-7 w-0.5 shrink-0 rounded-full"
-                  title="Manually queued"
-                />
-                <div class="min-w-0 flex-1">
-                  <span class="block truncate text-xs font-medium leading-5 text-slate-200" title={entry.song.title}>
-                    {entry.song.title}
-                  </span>
-                  <QueueArtist song={entry.song} />
-                </div>
-                <span class="mt-1 shrink-0 font-mono text-[10px] tabular-nums text-slate-600">
-                  {formatDuration(entry.song)}
-                </span>
-                <details class="relative shrink-0">
-                  <summary
-                    class="playback-interactive grid h-7 w-7 cursor-pointer list-none place-items-center rounded text-xs tracking-widest"
-                    aria-label={`Actions for ${entry.song.title}`}
-                    title="Queue actions"
-                  >
-                    ...
-                  </summary>
-                  <div class="mt-1 flex justify-end gap-1" aria-label={`Queue actions for ${entry.song.title}`}>
-                    <button
-                      class={ACTION_CLASS}
-                      disabled={busy.value || index === 0}
-                      onClick$={() => moveEntry(entry.entryId, store.playback.queue[index - 1]?.entryId)}
-                      aria-label={`Move ${entry.song.title} up`}
-                    >
-                      Up
-                    </button>
-                    <button
-                      class={ACTION_CLASS}
-                      disabled={busy.value || index === store.playback.queue.length - 1}
-                      onClick$={() => moveEntry(entry.entryId, store.playback.queue[index + 2]?.entryId || null)}
-                      aria-label={`Move ${entry.song.title} down`}
-                    >
-                      Down
-                    </button>
-                    <button
-                      class={`${ACTION_CLASS} hover:text-red-300`}
-                      disabled={busy.value}
-                      onClick$={() => removeEntry(entry.entryId)}
-                      aria-label={`Remove ${entry.song.title} from the queue`}
-                    >
-                      Remove
-                    </button>
+          {visibleQueue.value.map((entry, index) => {
+            const title = playbackTrackTitle(entry.track)
+            const song = playbackSong(entry.track)
+            return (
+              <li class="group py-2.5" key={entry.entryId}>
+                <div class="flex min-w-0 items-start gap-2">
+                  <span
+                    aria-hidden="true"
+                    class="playback-queue-marker mt-1.5 h-7 w-0.5 shrink-0 rounded-full"
+                    title="Manually queued"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <span class="block truncate text-xs font-medium leading-5 text-slate-200" title={title}>
+                      {title}
+                    </span>
+                    <TrackSubtitle track={entry.track} />
                   </div>
-                </details>
-              </div>
-            </li>
-          ))}
+                  <span class="mt-1 shrink-0 font-mono text-[10px] tabular-nums text-slate-600">
+                    {song && formatDuration(song)}
+                  </span>
+                  <details class="relative shrink-0">
+                    <summary
+                      class="playback-interactive grid h-7 w-7 cursor-pointer list-none place-items-center rounded text-xs tracking-widest"
+                      aria-label={`Actions for ${title}`}
+                      title="Queue actions"
+                    >
+                      ...
+                    </summary>
+                    <div class="mt-1 flex justify-end gap-1" aria-label={`Queue actions for ${title}`}>
+                      {entry.track.state !== 'ready' && (
+                        <button class={ACTION_CLASS} onClick$={() => storeActions.retryTrackMetadata(entry.track.id)}>
+                          Retry
+                        </button>
+                      )}
+                      <button
+                        class={ACTION_CLASS}
+                        disabled={busy.value || index === 0}
+                        onClick$={() => moveEntry(entry.entryId, store.playback.queue[index - 1]?.entryId)}
+                        aria-label={`Move ${title} up`}
+                      >
+                        Up
+                      </button>
+                      <button
+                        class={ACTION_CLASS}
+                        disabled={busy.value || index === store.playback.queue.length - 1}
+                        onClick$={() => moveEntry(entry.entryId, store.playback.queue[index + 2]?.entryId || null)}
+                        aria-label={`Move ${title} down`}
+                      >
+                        Down
+                      </button>
+                      <button
+                        class={`${ACTION_CLASS} hover:text-red-300`}
+                        disabled={busy.value}
+                        onClick$={() => removeEntry(entry.entryId)}
+                        aria-label={`Remove ${title} from the queue`}
+                      >
+                        {entry.track.state === 'unavailable' ? 'Skip' : 'Remove'}
+                      </button>
+                    </div>
+                  </details>
+                </div>
+              </li>
+            )
+          })}
         </ol>
       ) : upcomingSelections.value.length ? (
         <ol class="divide-y divide-slate-800/70">
-          {upcomingSelections.value.map(({ contextIndex, song }, index) => (
-            <li
-              class="playback-upcoming-row flex min-w-0 items-center gap-2 px-1 py-2.5"
-              key={`upcoming-song-${song.id}-${contextIndex}`}
-              tabIndex={0}
-              title={`Double-click to play ${song.title}`}
-              onDblClick$={() => playUpcoming(song, contextIndex)}
-              onKeyDown$={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault()
-                  void playUpcoming(song, contextIndex)
-                }
-              }}
-            >
-              <span class="w-4 shrink-0 text-center font-mono text-[10px] tabular-nums text-slate-600">
-                {index + 1}
-              </span>
-              <div class="min-w-0 flex-1">
-                <span
-                  class="playback-upcoming-title block truncate text-xs leading-5 text-slate-300"
-                  title={song.title}
-                >
-                  {song.title}
+          {upcomingSelections.value.map(({ contextIndex, song: track }, index) => {
+            const title = playbackTrackTitle(track)
+            const song = playbackSong(track)
+            return (
+              <li
+                class="playback-upcoming-row flex min-w-0 items-center gap-2 px-1 py-2.5"
+                key={`upcoming-song-${track.id}-${contextIndex}`}
+                tabIndex={0}
+                title={`Double-click to play ${title}`}
+                onDblClick$={() => playUpcoming(contextIndex)}
+                onKeyDown$={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    void playUpcoming(contextIndex)
+                  }
+                }}
+              >
+                <span class="w-4 shrink-0 text-center font-mono text-[10px] tabular-nums text-slate-600">
+                  {index + 1}
                 </span>
-                <QueueArtist song={song} />
-              </div>
-              <span class="shrink-0 font-mono text-[10px] tabular-nums text-slate-600">{formatDuration(song)}</span>
-            </li>
-          ))}
+                <div class="min-w-0 flex-1">
+                  <span class="playback-upcoming-title block truncate text-xs leading-5 text-slate-300" title={title}>
+                    {title}
+                  </span>
+                  <TrackSubtitle track={track} />
+                </div>
+                <span class="shrink-0 font-mono text-[10px] tabular-nums text-slate-600">
+                  {song && formatDuration(song)}
+                </span>
+              </li>
+            )
+          })}
         </ol>
       ) : (
         <p class="py-5 text-center text-xs leading-5 text-slate-500">Choose a track to build an upcoming list.</p>

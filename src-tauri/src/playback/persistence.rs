@@ -2,6 +2,7 @@ use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use std::collections::HashSet;
 
 use super::state::{PlaybackSnapshot, SNAPSHOT_VERSION};
+use crate::music_source::JellyfinItemRef;
 
 const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
@@ -61,8 +62,12 @@ impl PlaybackRepository {
         {
             return Err(PlaybackPersistenceError::invalid());
         }
-        let referenced = snapshot.referenced_track_ids();
-        let available = self.available_track_ids(&referenced).await?;
+        let local_tracks: Vec<_> = snapshot
+            .referenced_track_ids()
+            .into_iter()
+            .filter(|id| JellyfinItemRef::parse(id).is_none())
+            .collect();
+        let available = self.available_local_track_ids(&local_tracks).await?;
         let restored = snapshot
             .restored_from_persistence(&available)
             .map_err(|_| PlaybackPersistenceError::invalid())?;
@@ -116,7 +121,7 @@ impl PlaybackRepository {
         Ok(())
     }
 
-    async fn available_track_ids(
+    async fn available_local_track_ids(
         &self,
         track_ids: &[String],
     ) -> Result<HashSet<String>, PlaybackPersistenceError> {
@@ -316,6 +321,62 @@ mod tests {
             assert!(second_row.is_err());
             assert!(wrong_version.is_err());
             assert!(empty_json.is_err());
+        });
+    }
+
+    #[test]
+    fn mixed_restore_preserves_remote_occurrences_without_a_server() {
+        tauri::async_runtime::block_on(async {
+            let (_, repository) = repository().await;
+            for case in 0..32 {
+                let scope = if case % 2 == 0 {
+                    "1234567890abcdef"
+                } else {
+                    "0123456789abcdef0123456789abcdef"
+                };
+                let remote = format!("jf_{scope}_b1_{case:02x}");
+                let mut snapshot = serde_json::to_value(populated_snapshot(3 * case + 7, false))
+                    .expect("serialize mixed snapshot");
+                snapshot["context"]["trackIds"][0] = json!(remote);
+                snapshot["current"]["trackId"] = json!(remote);
+                let queue = if case % 4 < 2 {
+                    ["two", remote.as_str(), remote.as_str()]
+                } else {
+                    [remote.as_str(), "two", remote.as_str()]
+                };
+                snapshot["queue"] = queue
+                    .iter()
+                    .enumerate()
+                    .map(
+                        |(index, id)| json!({ "entryId": format!("queue-{index}"), "trackId": id }),
+                    )
+                    .collect::<Vec<_>>()
+                    .into();
+                let original = snapshot.clone();
+                repository
+                    .save(&serde_json::from_value(snapshot).expect("decode mixed snapshot"))
+                    .await
+                    .expect("save mixed queue");
+
+                for _ in 0..2 {
+                    let restored = repository
+                        .load()
+                        .await
+                        .expect("load mixed queue")
+                        .expect("saved snapshot");
+                    let value =
+                        serde_json::to_value(&restored).expect("serialize restored snapshot");
+                    for field in ["current", "context", "queue", "positionMs"] {
+                        assert_eq!(value[field], original[field], "case {case}, field {field}");
+                    }
+                    assert_eq!(value["status"], "paused");
+                    assert_eq!(value["persistenceWarning"], false);
+                    repository
+                        .save(&restored)
+                        .await
+                        .expect("resave paused queue");
+                }
+            }
         });
     }
 

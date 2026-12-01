@@ -4,6 +4,7 @@ use super::history::{
 };
 use super::persistence::PlaybackRepository;
 use crate::library::LibraryState;
+use crate::music_source::JellyfinItemRef;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -773,7 +774,11 @@ impl PlaybackSnapshot {
                 .ok_or("The playback revision is too large to restore.")?,
         )
         .map_err(|_| "The playback revision is too large to restore.")?;
-        let pruned = self.prune_tracks(|id| available.contains(id), false);
+        // Local catalog membership cannot establish whether a remote item still exists.
+        let pruned = self.prune_tracks(
+            |id| available.contains(id) || JellyfinItemRef::parse(id).is_some(),
+            false,
+        );
         self.status = if self.current.is_some() {
             PlaybackStatus::Paused
         } else {
@@ -1439,11 +1444,12 @@ fn validate_id(id: &str, revision: u64) -> Result<(), PlaybackCommandError> {
 }
 
 fn is_valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_IDENTIFIER_LENGTH
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    JellyfinItemRef::parse(id).is_some()
+        || (!id.is_empty()
+            && id.len() <= MAX_IDENTIFIER_LENGTH
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
 }
 
 fn playback_order(length: usize, shuffle: bool, seed: u64) -> Vec<usize> {

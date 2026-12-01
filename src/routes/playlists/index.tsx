@@ -24,6 +24,8 @@ import {
 } from '~/components/playlists/styles'
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { parseJellyfinId } from '~/jellyfin/model'
+import { playbackSong } from '~/services/playback-view'
 import { type BuiltInCollectionKind, resolvePlaybackTracks } from '~/services/library-client'
 import { pickM3uExport, pickM3uImport, type M3uImportPreview, type M3uImportResult } from '~/services/m3u-client'
 import {
@@ -312,8 +314,15 @@ export default component$(() => {
   })
 
   const addCurrentTrack = $(async () => {
-    const song = store.playback.current
-    if (!state.selectedId || !isManualPlaylistKind(state.selectedKind) || !song || state.action) return
+    const song = playbackSong(store.playback.current)
+    if (
+      !state.selectedId ||
+      !isManualPlaylistKind(state.selectedKind) ||
+      !song ||
+      parseJellyfinId(song.id) ||
+      state.action
+    )
+      return
     state.action = 'add'
     state.error = ''
     state.notice = ''
@@ -576,8 +585,16 @@ export default component$(() => {
                     <button
                       class={BUTTON_CLASS}
                       onClick$={addCurrentTrack}
-                      disabled={!store.playback.current || busy.value}
-                      title={store.playback.current ? `Add ${store.playback.current.title}` : 'Play a track first'}
+                      disabled={
+                        store.playback.current?.state !== 'ready' ||
+                        Boolean(parseJellyfinId(store.playback.current.id)) ||
+                        busy.value
+                      }
+                      title={
+                        store.playback.current?.state === 'ready' && !parseJellyfinId(store.playback.current.id)
+                          ? `Add ${store.playback.current.song.title}`
+                          : 'Play a track from your local library'
+                      }
                     >
                       Add current track
                     </button>

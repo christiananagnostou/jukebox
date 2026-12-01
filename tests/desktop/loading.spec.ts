@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { finishCollectionCheck, finishRouteCheck, mockDesktop, recordedCalls } from './fixtures'
+import { finishCollectionCheck, finishPlaybackLookup, finishRouteCheck, mockDesktop, recordedCalls } from './fixtures'
 
 function measureTab(page: Page, label: string, firstRow: string) {
   return page.evaluate(
@@ -145,4 +145,29 @@ test('starts a cold Jellyfin album track request while exact metadata is still p
   await expect(page.getByRole('table', { name: 'Album 1 tracks', exact: true })).toBeVisible()
   await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
   expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_libraries')).toHaveLength(0)
+})
+
+test('restores duplicate Jellyfin queue entries without blocking the local Albums page', async ({ page }) => {
+  await mockDesktop(page, { pausedJellyfin: true, holdPlaybackLookup: true })
+  await page.goto('/albums/')
+  const nowPlaying = page.getByRole('region', { name: 'Now playing', exact: true })
+  const queue = page.getByRole('region', { name: 'Queued tracks', exact: true })
+
+  await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
+  await expect(nowPlaying.getByRole('heading', { name: 'Jellyfin track' })).toBeVisible()
+  await expect(nowPlaying.getByRole('button', { name: 'Play', exact: true })).toBeEnabled()
+  await expect(queue.getByRole('listitem')).toHaveCount(2)
+  await expect(queue.getByText('Jellyfin track', { exact: true })).toHaveCount(2)
+
+  const started = await recordedCalls(page)
+  const remote = started.filter((call) => call.command === 'jellyfin_resolve_tracks')
+  expect(remote).toHaveLength(1)
+  expect(remote[0].args.trackIds).toHaveLength(1)
+  expect(remote[0].done).toBeUndefined()
+  expect(started.some((call) => call.command === 'resolve_playback_tracks')).toBe(false)
+
+  await finishPlaybackLookup(page)
+  await expect(nowPlaying.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
+  await expect(queue.getByText('Track 1', { exact: true })).toHaveCount(2)
+  await expect(nowPlaying.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 })
