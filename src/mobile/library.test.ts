@@ -54,25 +54,24 @@ describe('mobile HTTP library controller', () => {
     expect(s.revision).toBe('2')
     expect(String(fetcher.mock.calls[1][0])).not.toContain('cursor=')
   })
-  it('offers offline results without treating their revision as authoritative', async () => {
+  it('labels cached catalog results and refreshes their revision online', async () => {
     const fetcher = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         Response.json({ items: [], total: 0, revision: 1 }, { headers: { 'x-jukebox-offline': 'true' } })
       )
       .mockResolvedValueOnce(page('Online', 2))
-    const revision = vi.fn()
     const s = initialLibrary()
-    const controller = new LibraryController(s, fetcher, revision)
+    const controller = new LibraryController(s, fetcher)
     await controller.load()
     expect(s.offline).toBe(true)
-    expect(revision).not.toHaveBeenCalled()
+    expect(s.revision).toBe('1')
 
     await controller.load()
     await controller.load()
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(s.offline).toBe(false)
-    expect(revision.mock.calls).toEqual([['2'], ['2']])
+    expect(s.revision).toBe('2')
   })
 
   it.each([false, true])('keeps the submitted search when fetching more (refresh=%s)', async (refresh) => {

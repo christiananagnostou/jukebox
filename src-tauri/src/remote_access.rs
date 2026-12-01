@@ -413,6 +413,7 @@ fn router(state: HttpState) -> Router {
         .route("/api/tracks/{id}/stream", get(stream_track))
         .route("/api/jellyfin/libraries", get(jellyfin_libraries))
         .route("/api/jellyfin/items", get(jellyfin_items))
+        .route("/api/jellyfin/{id}/metadata", get(jellyfin_metadata))
         .route("/api/jellyfin/{id}/stream", get(jellyfin_stream))
         .route("/api/jellyfin/{id}/artwork", get(jellyfin_artwork))
         .with_state(state)
@@ -443,6 +444,16 @@ async fn jellyfin_stream(
     headers: HeaderMap,
 ) -> Result<Response, crate::jellyfin::JellyfinError> {
     state.jellyfin().media(&id, false, &headers, true).await
+}
+async fn jellyfin_metadata(
+    State(state): State<HttpState>,
+    Path(id): Path<String>,
+) -> Result<Response, crate::jellyfin::JellyfinError> {
+    Ok((
+        [("cache-control", "no-store")],
+        Json(state.jellyfin().mobile_track(id).await?),
+    )
+        .into_response())
 }
 async fn jellyfin_artwork(
     State(state): State<HttpState>,
@@ -1047,6 +1058,14 @@ mod tests {
                 request(&app, "/api/tracks", None).await.status(),
                 StatusCode::OK
             );
+            let metadata = request(
+                &app,
+                "/api/jellyfin/jf_1234567890abcdef_a1_aa/metadata",
+                None,
+            )
+            .await;
+            assert_eq!(metadata.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(metadata.headers()[CACHE_CONTROL], "no-store");
             let art = root.join("art").join("cover.png");
             std::fs::create_dir_all(art.parent().expect("art directory")).expect("create art");
             std::fs::write(&art, ICON_192).expect("write art");

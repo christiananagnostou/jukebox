@@ -1,23 +1,27 @@
+import { parseJellyfinId } from '../../../src/jellyfin/identity.js'
+
 export const MAX_QUEUE_LENGTH = 500
-export const PLAYER_SESSION_VERSION = 1
+export const PLAYER_SESSION_VERSION = 2
 export const MAX_SESSION_AGE_MILLISECONDS = 30 * 24 * 60 * 60 * 1000
 
 const MAX_TRACK_ID_LENGTH = 128
 const MAX_DISPLAY_LENGTH = 1024
 const MAX_FILE_LENGTH = 512
 const MAX_DURATION_LENGTH = 64
-const MAX_POSITION_MILLISECONDS = Number.MAX_SAFE_INTEGER
 const MAX_FUTURE_CLOCK_SKEW_MILLISECONDS = 5 * 60 * 1000
-const TRACK_FIELDS = new Set(['id', 'file', 'title', 'album', 'artist', 'duration', 'codec'])
+const LOCAL_TRACK_FIELDS = new Set(['id', 'file', 'title', 'album', 'artist', 'duration', 'codec'])
+const TRACK_FIELDS = new Set([...LOCAL_TRACK_FIELDS, 'remoteState'])
+const LOCAL_ENTRY_FIELDS = new Set(['source', 'track'])
+const JELLYFIN_ENTRY_FIELDS = new Set(['source', 'id'])
 const SESSION_FIELDS = new Set([
   'version',
-  'catalogRevision',
   'queue',
   'currentIndex',
   'positionMilliseconds',
   'savedAtMilliseconds',
   'paused',
 ])
+const LEGACY_SESSION_FIELDS = new Set([...SESSION_FIELDS, 'catalogRevision'])
 
 /**
  * @typedef {object} PlayerTrack
@@ -28,6 +32,7 @@ const SESSION_FIELDS = new Set([
  * @property {string} artist
  * @property {string} duration
  * @property {string} codec
+ * @property {'authorized' | 'unverified'} [remoteState]
  */
 
 /**
@@ -37,10 +42,11 @@ const SESSION_FIELDS = new Set([
  */
 
 /**
+ * @typedef {{ source: 'local', track: PlayerTrack } | { source: 'jellyfin', id: string }} PersistedTrack
+ *
  * @typedef {object} PersistedPlayerSession
- * @property {1} version
- * @property {string} catalogRevision
- * @property {PlayerTrack[]} queue
+ * @property {2} version
+ * @property {PersistedTrack[]} queue
  * @property {number | null} currentIndex
  * @property {number} positionMilliseconds
  * @property {number} savedAtMilliseconds
@@ -151,16 +157,11 @@ export const currentTrack = (state) => {
 }
 
 /**
- * Parse the versioned shape reserved for plan 059 persistence. The parser is
- * deliberately usable before storage exists so its security and recovery
- * behavior cannot be invented alongside the persistence side effect.
- *
  * @param {unknown} value
- * @param {string | null} [expectedCatalogRevision]
  * @param {number} [nowMilliseconds]
  * @returns {PersistedPlayerSession | null}
  */
-export const parsePersistedSession = (value, expectedCatalogRevision = null, nowMilliseconds = Date.now()) => {
+export const parsePersistedSession = (value, nowMilliseconds = Date.now()) => {
   let candidate = value
   if (typeof value === 'string') {
     try {
@@ -169,50 +170,40 @@ export const parsePersistedSession = (value, expectedCatalogRevision = null, now
       return null
     }
   }
-  if (!isRecord(candidate) || !hasOnlyFields(candidate, SESSION_FIELDS)) return null
-  if (candidate.version !== PLAYER_SESSION_VERSION) return null
-  if (!isCatalogRevision(candidate.catalogRevision)) return null
-  if (expectedCatalogRevision !== null && candidate.catalogRevision !== expectedCatalogRevision) return null
+  if (!isRecord(candidate)) return null
+  const legacy = candidate.version === 1
+  if (legacy) {
+    if (!hasOnlyFields(candidate, LEGACY_SESSION_FIELDS) || !validLegacyRevision(candidate.catalogRevision)) return null
+  } else if (candidate.version !== PLAYER_SESSION_VERSION || !hasOnlyFields(candidate, SESSION_FIELDS)) return null
   if (!Array.isArray(candidate.queue) || candidate.queue.length > MAX_QUEUE_LENGTH) return null
 
   let queue
   try {
-    queue = candidate.queue.map(normalizeTrack)
+    queue = candidate.queue.map(legacy ? migrateLegacyTrack : normalizeStoredTrack)
   } catch {
     return null
   }
-
-  const currentIndex = candidate.currentIndex
-  if (currentIndex !== null && (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= queue.length)) {
+  const { currentIndex, positionMilliseconds, savedAtMilliseconds } = candidate
+  if (currentIndex !== null && (!Number.isInteger(currentIndex) || currentIndex < 0 || currentIndex >= queue.length))
     return null
-  }
-  if (queue.length === 0 && currentIndex !== null) return null
-
-  const positionMilliseconds = candidate.positionMilliseconds
   if (
     !Number.isSafeInteger(positionMilliseconds) ||
     positionMilliseconds < 0 ||
-    positionMilliseconds > MAX_POSITION_MILLISECONDS ||
     (currentIndex === null && positionMilliseconds !== 0)
-  ) {
+  )
     return null
-  }
-
-  const savedAtMilliseconds = candidate.savedAtMilliseconds
   if (
     !Number.isSafeInteger(savedAtMilliseconds) ||
     savedAtMilliseconds < 0 ||
     !Number.isFinite(nowMilliseconds) ||
     savedAtMilliseconds > nowMilliseconds + MAX_FUTURE_CLOCK_SKEW_MILLISECONDS ||
-    nowMilliseconds - savedAtMilliseconds > MAX_SESSION_AGE_MILLISECONDS
-  ) {
+    nowMilliseconds - savedAtMilliseconds > MAX_SESSION_AGE_MILLISECONDS ||
+    candidate.paused !== true
+  )
     return null
-  }
-  if (candidate.paused !== true) return null
 
   return {
     version: PLAYER_SESSION_VERSION,
-    catalogRevision: candidate.catalogRevision,
     queue,
     currentIndex,
     positionMilliseconds,
@@ -222,40 +213,104 @@ export const parsePersistedSession = (value, expectedCatalogRevision = null, now
 }
 
 /**
+ * @param {unknown} entry
+ * @returns {PersistedTrack}
+ */
+const normalizeStoredTrack = (entry) => {
+  if (isRecord(entry)) {
+    if (
+      entry.source === 'jellyfin' &&
+      hasOnlyFields(entry, JELLYFIN_ENTRY_FIELDS) &&
+      isTrackId(entry.id) &&
+      parseJellyfinId(entry.id)
+    )
+      return { source: 'jellyfin', id: entry.id }
+    if (
+      entry.source === 'local' &&
+      hasOnlyFields(entry, LOCAL_ENTRY_FIELDS) &&
+      isRecord(entry.track) &&
+      hasOnlyFields(entry.track, LOCAL_TRACK_FIELDS) &&
+      typeof entry.track.id === 'string' &&
+      !entry.track.id.startsWith('jf_')
+    )
+      return { source: 'local', track: normalizeTrack(entry.track) }
+  }
+  throw new TypeError('Invalid saved playback entry.')
+}
+
+/** @param {unknown} value @returns {PersistedTrack} */
+const migrateLegacyTrack = (value) => {
+  if (!isRecord(value) || !hasOnlyFields(value, LOCAL_TRACK_FIELDS)) throw new TypeError('Invalid legacy track.')
+  if (isTrackId(value.id) && parseJellyfinId(value.id)) return { source: 'jellyfin', id: value.id }
+  return normalizeStoredTrack({ source: 'local', track: value })
+}
+
+/**
+ * Keep a Jellyfin occurrence in the queue without retaining provider metadata.
+ * @param {string} id
+ * @returns {PlayerTrack}
+ */
+export const jellyfinTrackReference = (id) => ({
+  id,
+  file: '',
+  title: 'Jellyfin track',
+  album: '',
+  artist: '',
+  duration: '',
+  codec: '',
+  remoteState: 'unverified',
+})
+
+/** @param {PersistedPlayerSession} session @returns {PlayerState} */
+export const restoreQueue = (session) => ({
+  queue: session.queue.map((entry) => (entry.source === 'local' ? entry.track : jellyfinTrackReference(entry.id))),
+  currentIndex: session.currentIndex,
+})
+
+/**
  * @param {PlayerState} state
- * @param {string} catalogRevision
  * @param {number} positionMilliseconds
  * @param {number} savedAtMilliseconds
  * @returns {PersistedPlayerSession | null}
  */
-export const createPersistedSession = (state, catalogRevision, positionMilliseconds, savedAtMilliseconds) =>
+export const createPersistedSession = (state, positionMilliseconds, savedAtMilliseconds) =>
   parsePersistedSession(
     {
       version: PLAYER_SESSION_VERSION,
-      catalogRevision,
-      queue: state.queue,
+      queue: state.queue.map((track) =>
+        parseJellyfinId(track.id) ? { source: 'jellyfin', id: track.id } : { source: 'local', track }
+      ),
       currentIndex: state.currentIndex,
       positionMilliseconds,
       savedAtMilliseconds,
       paused: true,
     },
-    catalogRevision,
     savedAtMilliseconds
   )
 
 /**
- * @param {{ getItem: (key: string) => string | null, removeItem: (key: string) => void }} storage
+ * @param {{ getItem: (key: string) => string | null, setItem: (key: string, value: string) => void, removeItem: (key: string) => void }} storage
  * @param {string} key
- * @param {string | null} expectedCatalogRevision
  * @param {number} [nowMilliseconds]
  * @returns {PersistedPlayerSession | null}
  */
-export const loadPersistedSession = (storage, key, expectedCatalogRevision, nowMilliseconds = Date.now()) => {
+export const loadPersistedSession = (storage, key, nowMilliseconds = Date.now()) => {
   try {
     const raw = storage.getItem(key)
     if (raw === null) return null
-    const parsed = parsePersistedSession(raw, expectedCatalogRevision, nowMilliseconds)
-    if (parsed) return parsed
+    const parsed = parsePersistedSession(raw, nowMilliseconds)
+    if (parsed) {
+      // Rewrite legacy checkpoints before anything can display their contents.
+      const canonical = JSON.stringify(parsed)
+      if (canonical !== raw) {
+        try {
+          storage.setItem(key, canonical)
+        } catch {
+          // Still restore this session when storage is unavailable for writes.
+        }
+      }
+      return parsed
+    }
     storage.removeItem(key)
   } catch {
     return null
@@ -271,9 +326,10 @@ export const loadPersistedSession = (storage, key, expectedCatalogRevision, nowM
  */
 export const savePersistedSession = (storage, key, session) => {
   if (!isRecord(session)) return false
-  if (!parsePersistedSession(session, session.catalogRevision, session.savedAtMilliseconds)) return false
+  const parsed = parsePersistedSession(session, session.savedAtMilliseconds)
+  if (!parsed) return false
   try {
-    storage.setItem(key, JSON.stringify(session))
+    storage.setItem(key, JSON.stringify(parsed))
     return true
   } catch {
     return false
@@ -326,9 +382,14 @@ export const mediaSessionPositionState = (duration, position, playbackRate = 1) 
 }
 
 /** @param {unknown} value @returns {PlayerTrack} */
-const normalizeTrack = (value) => {
+export const normalizeTrack = (value) => {
   if (!isRecord(value) || !hasOnlyFields(value, TRACK_FIELDS)) throw new TypeError('Invalid playback track.')
   if (!isTrackId(value.id)) throw new TypeError('Invalid playback track identifier.')
+  const { id, remoteState } = value
+  const provider = parseJellyfinId(id)
+  if (id.startsWith('jf_') && !provider) throw new TypeError('Invalid Jellyfin identity.')
+  if (provider && (remoteState === undefined || remoteState === 'unverified')) return jellyfinTrackReference(id)
+  if (provider ? remoteState !== 'authorized' : remoteState !== undefined) throw new TypeError('Invalid track source.')
 
   const file = displayString(value.file, MAX_FILE_LENGTH)
   if (file.includes('/') || file.includes('\\') || /^(blob|data):/i.test(file)) {
@@ -336,7 +397,8 @@ const normalizeTrack = (value) => {
   }
 
   return {
-    id: value.id,
+    id,
+    ...(provider ? { remoteState: /** @type {const} */ ('authorized') } : {}),
     file,
     title: displayString(value.title, MAX_DISPLAY_LENGTH),
     album: displayString(value.album, MAX_DISPLAY_LENGTH),
@@ -372,8 +434,8 @@ const isTrackId = (value) =>
   typeof value === 'string' && value.length > 0 && value.length <= MAX_TRACK_ID_LENGTH && /^[A-Za-z0-9_-]+$/.test(value)
 
 /** @param {unknown} value @returns {boolean} */
-const isCatalogRevision = (value) =>
-  typeof value === 'string' && value.length > 0 && value.length <= 64 && /^\d+$/.test(value)
+const validLegacyRevision = (value) =>
+  typeof value === 'string' && (/^\d{1,64}$/.test(value) || /^[a-f0-9]{16}(?:[a-f0-9]{16})?$/.test(value))
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value)

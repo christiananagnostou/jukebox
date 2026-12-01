@@ -1,5 +1,6 @@
-import { createPlayerState } from '../../src-tauri/src/remote_access/player-core.js'
+import { createPlayerState, normalizeTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import type { PlayerTrack } from '../../src-tauri/src/remote_access/player-core.js'
+import { parseJellyfinId, type JellyfinItem } from '../jellyfin/model'
 
 export type { PlayerTrack }
 export type View = 'tracks' | 'albums' | 'artists'
@@ -47,7 +48,6 @@ export const initialLibrary = () => ({
 })
 export const initialPlayer = () => ({
   queue: createPlayerState(),
-  revision: '',
   active: null as PlayerTrack | null,
   paused: true,
   position: 0,
@@ -60,10 +60,25 @@ export const initialPlayer = () => ({
 })
 export type LibraryModel = ReturnType<typeof initialLibrary>
 export type PlayerModel = ReturnType<typeof initialPlayer>
+export function mobileJellyfinTrack(item: JellyfinItem): PlayerTrack {
+  if (item.kind !== 'tracks' || !parseJellyfinId(item.id)) throw new TypeError('Invalid Jellyfin track.')
+  return normalizeTrack({
+    id: item.id,
+    file: '',
+    title: item.name,
+    artist: item.artist,
+    album: item.album,
+    duration: item.duration,
+    codec: item.codec || 'mp3',
+    remoteState: 'authorized',
+  })
+}
 export const trackArtwork = (track: PlayerTrack | null) =>
-  track ? `/api/${track.id.startsWith('jf_') ? 'jellyfin' : 'tracks'}/${encodeURIComponent(track.id)}/artwork` : ''
+  !track || track.remoteState === 'unverified'
+    ? ''
+    : `/api/${parseJellyfinId(track.id) ? 'jellyfin' : 'tracks'}/${encodeURIComponent(track.id)}/artwork`
 export const streamUrl = (track: PlayerTrack) =>
-  `/api/${track.id.startsWith('jf_') ? 'jellyfin' : 'tracks'}/${encodeURIComponent(track.id)}/stream`
+  `/api/${parseJellyfinId(track.id) ? 'jellyfin' : 'tracks'}/${encodeURIComponent(track.id)}/stream`
 export const albumArtwork = (album: Album) =>
   album.value.startsWith('jf_')
     ? `/api/jellyfin/${encodeURIComponent(album.value)}/artwork`

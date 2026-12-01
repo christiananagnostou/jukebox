@@ -1,22 +1,26 @@
 import {
+  MAX_QUEUE_LENGTH,
   clampSeekTarget,
   clearPersistedSession,
   clearQueue,
   createPersistedSession,
   currentTrack,
   endTrack,
+  jellyfinTrackReference,
   loadPersistedSession,
   mediaSessionPositionState,
   nextTrack,
   previousTrack,
   removeQueueOccurrence,
   replaceQueue,
+  restoreQueue,
   savePersistedSession,
   selectTrack,
 } from '../../src-tauri/src/remote_access/player-core.js'
 import { AUDIO_CACHE, saveOfflineTrack } from '../../src-tauri/src/remote_access/data-cache.js'
-import { streamUrl, trackArtwork } from './model'
+import { mobileJellyfinTrack, streamUrl, trackArtwork } from './model'
 import type { PlayerModel, PlayerTrack, Recovery } from './model'
+import type { JellyfinItem } from '../jellyfin/model'
 
 export const SESSION_KEY = 'jukebox.private-player.session'
 /** One stable HTMLAudioElement for the whole PWA lifetime. UI navigation never owns transport. */
@@ -26,7 +30,7 @@ export class PlayerController {
   private playAttempt = 0
   private endedHandled = false
   private failed = false
-  private restored = false
+  private remoteCheck?: AbortController
   private checkpointBucket = -1
   private positionBucket = -1
   private resumePosition = 0
@@ -59,8 +63,9 @@ export class PlayerController {
       if (state.active && !audio.paused) this.feedback('Reconnecting…', '', ['retry'])
     })
     this.listen(audio, 'error', () => {
+      if (!state.active || !audio.getAttribute('src')) return
       this.failed = true
-      if (state.active) void this.classifyFailure(state.active, this.epoch)
+      void this.classifyFailure(state.active, this.epoch)
     })
     this.listen(audio, 'ended', () => {
       if (this.endedHandled || !audio.ended) return
@@ -97,6 +102,7 @@ export class PlayerController {
     this.listen(window, 'pagehide', () => this.checkpoint())
     this.listen(document, 'visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.checkpoint()
+      else this.refreshRemoteAccess()
     })
     this.installMediaSession()
     this.restore()
@@ -116,35 +122,140 @@ export class PlayerController {
     s.position = s.active && Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0
     s.duration = s.active && Number.isFinite(this.audio.duration) ? this.audio.duration : 0
   }
-  private source(track: PlayerTrack, position = 0) {
+  private source(track: PlayerTrack, position = 0, intent: 'restore' | 'play' = 'play') {
     ++this.epoch
+    this.cancelRemoteCheck()
     this.failed = false
     this.endedHandled = false
     this.checkpointBucket = -1
     this.positionBucket = -1
     this.resumePosition = position
     this.state.active = track
-    this.state.position = 0
+    this.state.position = position
     this.state.duration = 0
-    this.audio.src = streamUrl(track)
+    if (intent !== 'restore' || track.remoteState !== 'unverified') this.audio.src = streamUrl(track)
     this.feedback()
+    this.mediaTrack(track)
+    if (track.remoteState === 'unverified') this.checkRemoteTrack(track)
+    void this.updateOffline()
+  }
+  private mediaTrack(track: PlayerTrack | null) {
     if ('mediaSession' in navigator && 'MediaMetadata' in window) {
       try {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: track.title || track.file,
-          artist: track.artist,
-          album: track.album,
-          artwork: [{ src: new URL(trackArtwork(track), window.location.origin).href }],
-        })
+        const artwork = trackArtwork(track)
+        navigator.mediaSession.metadata =
+          track && track.remoteState !== 'unverified'
+            ? new MediaMetadata({
+                title: track.title || track.file,
+                artist: track.artist,
+                album: track.album,
+                artwork: artwork ? [{ src: new URL(artwork, window.location.origin).href }] : [],
+              })
+            : null
       } catch {
         /* Optional media capability. */
       }
     }
-    void this.updateOffline()
+  }
+  private cancelRemoteCheck() {
+    this.remoteCheck?.abort()
+    this.remoteCheck = undefined
+  }
+  private checkRemoteTrack(track: PlayerTrack) {
+    if (this.remoteCheck || this.destroyed) return
+    if (!navigator.onLine) {
+      this.feedback('Offline', 'Connect to Jellyfin to play this track.', ['retry'])
+      return
+    }
+    const epoch = this.epoch
+    const controller = new AbortController()
+    this.remoteCheck = controller
+    const timeout = setTimeout(() => controller.abort(), 5000)
+    const current = () => this.remoteCheck === controller && !this.destroyed && this.epoch === epoch
+    if (track.remoteState === 'unverified') this.feedback('Checking Jellyfin access…')
+    const fetcher = this.fetcher
+    void (async () => {
+      try {
+        const response = await fetcher(`/api/jellyfin/${encodeURIComponent(track.id)}/metadata`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        })
+        if (!current()) return
+        if ([401, 403, 404].includes(response.status)) {
+          this.jellyfinAccessLost()
+          return
+        }
+        if (!response.ok) throw new Error('Jellyfin metadata is unavailable.')
+        const item = (await response.json()) as JellyfinItem
+        if (!current()) return
+        if (item.id !== track.id) throw new Error('Jellyfin returned a different track.')
+        const authorized = mobileJellyfinTrack(item)
+        this.state.queue = {
+          ...this.state.queue,
+          queue: this.state.queue.queue.map((entry) => (entry.id === authorized.id ? authorized : entry)),
+        }
+        this.state.active = authorized
+        if (!this.audio.getAttribute('src')) this.audio.src = streamUrl(authorized)
+        this.mediaTrack(authorized)
+        if (!this.failed) this.feedback()
+      } catch {
+        if (current()) this.feedback('Jellyfin unavailable', 'Retry when connected.', ['retry'])
+      } finally {
+        clearTimeout(timeout)
+        if (this.remoteCheck === controller) this.remoteCheck = undefined
+      }
+    })()
+  }
+  /** Authorization is independent of which source the library is browsing. */
+  refreshRemoteAccess() {
+    if (!this.state.active?.remoteState || this.remoteCheck) return
+    const track = this.state.active
+    this.redactRemoteMetadata()
+    this.checkRemoteTrack(jellyfinTrackReference(track.id))
+  }
+  private redactRemoteMetadata() {
+    if (!this.state.queue.queue.some((track) => track.remoteState === 'authorized')) return
+    const queue = this.state.queue.queue.map((track) => (track.remoteState ? jellyfinTrackReference(track.id) : track))
+    this.state.queue = { ...this.state.queue, queue }
+    if (this.state.active?.remoteState) {
+      this.state.active = currentTrack(this.state.queue)
+      this.mediaTrack(this.state.active)
+    }
+  }
+  private revokeRemoteAccess() {
+    this.redactRemoteMetadata()
+    if (!this.state.active?.remoteState) return
+    this.resumePosition ||= this.audio.currentTime || this.state.position
+    this.cancelRemoteCheck()
+    ++this.epoch
+    ++this.playAttempt
+    this.failed = true
+    this.audio.pause()
+    this.audio.removeAttribute('src')
+    this.audio.load()
+    this.sync()
+    this.checkpoint()
+  }
+  jellyfinAccessLost() {
+    const remoteActive = Boolean(this.state.active?.remoteState)
+    this.revokeRemoteAccess()
+    if (remoteActive)
+      this.feedback('Jellyfin track unavailable', 'Check Jellyfin access in desktop Library settings.', [
+        'retry',
+        'skip',
+        'remove',
+      ])
+  }
+  offline() {
+    this.revokeRemoteAccess()
+    this.feedback('Offline', 'Saved songs are available on this device.', this.state.active ? ['retry'] : [])
   }
   /** Call synchronously from the native gesture bridge; never await network before audio.play(). */
   async play(): Promise<boolean> {
-    if (!this.state.active || this.destroyed) return false
+    const track = this.state.active
+    if (!track || this.destroyed) return false
+    if (track.remoteState === 'unverified') this.checkRemoteTrack(track)
+    if (!this.audio.getAttribute('src')) this.audio.src = streamUrl(track)
     const epoch = this.epoch
     const attempt = ++this.playAttempt
     try {
@@ -168,11 +279,11 @@ export class PlayerController {
     ++this.playAttempt
     this.audio.pause()
   }
-  select(tracks: PlayerTrack[], index: number, revision: string) {
-    this.restored = false
-    this.state.queue = replaceQueue(this.state.queue, tracks)
-    this.state.revision = revision
-    return this.playAt(index)
+  select(tracks: PlayerTrack[], index: number) {
+    if (!Number.isInteger(index) || index < 0 || index >= tracks.length) return Promise.resolve(false)
+    const start = Math.floor(index / MAX_QUEUE_LENGTH) * MAX_QUEUE_LENGTH
+    this.state.queue = replaceQueue(this.state.queue, tracks.slice(start, start + MAX_QUEUE_LENGTH))
+    return this.playAt(index - start)
   }
   playAt(index: number): Promise<boolean> {
     const selected = selectTrack(this.state.queue, index)
@@ -212,7 +323,7 @@ export class PlayerController {
   }
   retry() {
     if (this.state.active) {
-      this.audio.load()
+      if (this.audio.getAttribute('src')) this.audio.load()
       return this.play()
     }
     return Promise.resolve(false)
@@ -233,14 +344,13 @@ export class PlayerController {
   }
   clear() {
     this.state.queue = clearQueue(this.state.queue)
-    this.state.revision = ''
-    this.restored = false
     this.stop()
     this.feedback('Queue empty')
     if (this.storage) clearPersistedSession(this.storage, SESSION_KEY)
   }
   private stop() {
     ++this.epoch
+    this.cancelRemoteCheck()
     this.resumePosition = 0
     this.failed = false
     this.audio.pause()
@@ -248,12 +358,12 @@ export class PlayerController {
     this.audio.load()
     this.state.active = null
     this.sync()
-    if ('mediaSession' in navigator) navigator.mediaSession.metadata = null
+    this.mediaTrack(null)
   }
   checkpoint() {
     const s = this.state
     if (!this.storage) return
-    if (!s.queue.queue.length || !s.revision) {
+    if (!s.queue.queue.length) {
       clearPersistedSession(this.storage, SESSION_KEY)
       return
     }
@@ -261,37 +371,16 @@ export class PlayerController {
       s.queue.currentIndex === null
         ? 0
         : Math.max(0, Math.round((this.resumePosition || this.audio.currentTime || 0) * 1000))
-    const session = createPersistedSession(s.queue, s.revision, position, Date.now())
+    const session = createPersistedSession(s.queue, position, Date.now())
     if (session) savePersistedSession(this.storage, SESSION_KEY, session)
   }
   private restore() {
     if (!this.storage) return
-    const session = loadPersistedSession(this.storage, SESSION_KEY, null)
+    const session = loadPersistedSession(this.storage, SESSION_KEY)
     if (!session) return
-    this.state.queue = { queue: session.queue, currentIndex: session.currentIndex }
-    this.state.revision = session.catalogRevision
-    this.restored = true
+    this.state.queue = restoreQueue(session)
     const track = currentTrack(this.state.queue)
-    if (track) this.source(track, session.positionMilliseconds / 1000)
-  }
-  async validateRevision(revision: string) {
-    if (!this.restored) return
-    this.restored = false
-    if (revision !== this.state.revision) {
-      this.clear()
-      this.feedback('Library updated', 'The saved queue was cleared because the library changed.')
-      return
-    }
-    const track = this.state.active
-    if (!track) return
-    const epoch = this.epoch
-    const availability = await this.probe(track)
-    if (epoch !== this.epoch || this.destroyed) return
-    if (availability === 'unavailable') {
-      this.remove(this.state.queue.currentIndex!)
-      this.feedback('Saved track unavailable')
-    } else if (availability === 'network')
-      this.feedback('Saved queue restored', 'The saved track did not respond. Retry when connected.', ['retry'])
+    if (track) this.source(track, session.positionMilliseconds / 1000, 'restore')
   }
   private async probe(track: PlayerTrack) {
     const controller = new AbortController()
@@ -303,6 +392,8 @@ export class PlayerController {
         cache: 'no-store',
         signal: controller.signal,
       })
+      void response.body?.cancel().catch(() => {})
+      if (track.remoteState && [401, 403, 404].includes(response.status)) return 'revoked'
       return response.status === 404 ? 'unavailable' : response.ok ? 'available' : 'network'
     } catch {
       return 'network'
@@ -313,6 +404,10 @@ export class PlayerController {
   private async classifyFailure(track: PlayerTrack, epoch: number) {
     const availability = await this.probe(track)
     if (this.destroyed || epoch !== this.epoch || !this.failed) return
+    if (availability === 'revoked') {
+      this.jellyfinAccessLost()
+      return
+    }
     this.feedback(
       availability === 'unavailable' ? 'Track unavailable' : navigator.onLine ? 'Playback interrupted' : 'Offline',
       '',
@@ -321,7 +416,7 @@ export class PlayerController {
   }
   async updateOffline() {
     const track = this.state.active
-    if (track?.id.startsWith('jf_')) {
+    if (track?.remoteState) {
       this.state.offline = 'unavailable'
       return
     }
@@ -336,7 +431,7 @@ export class PlayerController {
   }
   async toggleOffline() {
     const track = this.state.active
-    if (track?.id.startsWith('jf_')) return
+    if (track?.remoteState) return
     if (!track || this.downloadPending) return
     this.downloadPending = true
     this.state.offline = 'saving'
@@ -420,6 +515,7 @@ export class PlayerController {
     this.checkpoint()
     this.destroyed = true
     ++this.epoch
+    this.cancelRemoteCheck()
     this.cleanups.forEach((cleanup) => cleanup())
     this.cleanups = []
     this.audio.pause()
