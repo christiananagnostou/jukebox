@@ -159,6 +159,11 @@ function milliseconds(seconds: number): number {
   return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0
 }
 
+// Jellyfin's final five seconds are served by the proxy as seekable audio.
+function jellyfinTailStart(durationSeconds: number): number {
+  return Math.max(0, durationSeconds - 5)
+}
+
 function recordPlaybackFailure(store: PlaybackStore): void {
   store.playback.error = PLAYBACK_ERROR_MESSAGE
   store.playback.isPaused = true
@@ -203,11 +208,9 @@ export function createPlaybackController(
 
   const loadMedia = (media: LoadedMedia, position = 0, forceOffset = false) => {
     const duration = (media.audio?.durationMs ?? 0) / 1000
-    // The proxy serves Jellyfin's final five seconds as a seekable response.
-    const tailStart = Math.max(0, duration - 5)
     const origin =
       duration > 0 && (forceOffset || (media.audio?.transcodes && position > 0))
-        ? Math.max(0, Math.min(position, tailStart))
+        ? Math.max(0, Math.min(position, jellyfinTailStart(duration)))
         : undefined
     loadedMedia = { ...media, origin }
     let url = media.url
@@ -537,7 +540,11 @@ export function createPlaybackController(
   const seekLoadedMedia = async (seconds: number, playing: boolean, signal: AbortSignal): Promise<boolean> => {
     const previous = loadedMedia
     if (!previous) return true
-    if (!previous.audio?.durationMs || transport.canSeekTo?.(seconds) !== false) {
+    const duration = (previous.audio?.durationMs ?? 0) / 1000
+    const supportsRanges =
+      previous.origin === undefined ? !previous.audio?.transcodes : previous.origin === jellyfinTailStart(duration)
+    // WebKit can report a seekable range for progressive MP3 before it can seek into it.
+    if (!duration || (supportsRanges && transport.canSeekTo?.(seconds) !== false)) {
       transport.currentTime = seconds
       return true
     }

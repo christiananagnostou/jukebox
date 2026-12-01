@@ -1203,6 +1203,27 @@ describe('native-backed playback controller', () => {
     expect(transport.currentTime).toBe(0)
   })
 
+  it('restarts progressive Jellyfin audio even when WebKit reports the range as seekable', async () => {
+    const remote = song('jf_abcdabcdabcdabcd_a1_f1', {
+      jellyfinAudio: { durationMs: 90_000, transcodes: true },
+    })
+    const { controller, store, transport } = setup(playbackStore([remote]))
+    transport.seekable = true
+    await controller.initialize()
+    await controller.playSong(remote, 0)
+    for (const target of [30, 15, 88.2]) {
+      await controller.seekSong(target)
+      expect(store.playback.currentTime).toBe(target)
+      expect(new URL(transport.loadedSources.at(-1)!.source).searchParams.get('startMs')).toBe(
+        String(Math.min(Math.round(target * 1000), 85_000))
+      )
+    }
+    expect(transport.loadedSources).toHaveLength(4)
+    await controller.seekSong(87)
+    expect(transport.loadedSources).toHaveLength(4)
+    expect(store.playback.currentTime).toBe(87)
+  })
+
   it.each([
     [3, 2.4, '0'],
     [90, 88.2, '85000'],
