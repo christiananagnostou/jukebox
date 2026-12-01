@@ -2,14 +2,8 @@ use crate::jellyfin::{JellyfinError, JellyfinState};
 use crate::library::LibraryState;
 use crate::music_source::JellyfinItemRef;
 use serde::Deserialize;
-#[cfg(test)]
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::BTreeSet;
-#[cfg(test)]
-use std::path::PathBuf;
-#[cfg(test)]
-use std::time::Duration;
 
 const UPSERT_CHUNK_SIZE: usize = 100;
 const DELETE_CHUNK_SIZE: usize = 200;
@@ -214,19 +208,6 @@ async fn update_jellyfin_rating(
     transaction.commit().await
 }
 
-#[cfg(test)]
-async fn open_pool(path: PathBuf, create_if_missing: bool) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .create_if_missing(create_if_missing)
-        .busy_timeout(Duration::from_secs(5));
-
-    SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-}
-
 async fn update_favorite_rating_in_pool(
     pool: &SqlitePool,
     id: &str,
@@ -417,36 +398,23 @@ async fn clear_songs_in_pool(pool: &SqlitePool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use sqlx::sqlite::SqlitePoolOptions;
 
     fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
         tauri::async_runtime::block_on(future)
     }
 
-    async fn test_pool(label: &str) -> (SqlitePool, PathBuf) {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "jukebox-catalog-{label}-{}-{nonce}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&root).expect("create isolated database directory");
-        let pool = open_pool(root.join("library.db"), true)
+    async fn test_pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
             .await
             .expect("open isolated library database");
         crate::database::NATIVE_MIGRATOR
             .run(&pool)
             .await
             .expect("migrate isolated library database");
-        (pool, root)
-    }
-
-    async fn close_test_pool(pool: SqlitePool, root: PathBuf) {
-        pool.close().await;
-        drop(pool);
-        std::fs::remove_dir_all(root).expect("remove isolated database directory");
+        pool
     }
 
     fn song(index: usize) -> CatalogSongInput {
@@ -485,7 +453,7 @@ mod tests {
     #[test]
     fn upserts_across_the_chunk_boundary_and_preserves_user_fields() {
         run_async(async {
-            let (pool, root) = test_pool("upsert-boundary").await;
+            let pool = test_pool().await;
             let mut songs = (0..=UPSERT_CHUNK_SIZE).map(song).collect::<Vec<_>>();
             upsert_songs_in_pool(&pool, &songs, |_| Ok(()))
                 .await
@@ -513,14 +481,13 @@ mod tests {
             .await
             .expect("read updated song");
             assert_eq!(row, ("Updated".to_string(), 42, 2, "original".to_string()));
-            close_test_pool(pool, root).await;
         });
     }
 
     #[test]
     fn failed_middle_upsert_rolls_back_every_chunk() {
         run_async(async {
-            let (pool, root) = test_pool("upsert-rollback").await;
+            let pool = test_pool().await;
             upsert_songs_in_pool(&pool, &[song(999)], |_| Ok(()))
                 .await
                 .expect("insert pre-operation song");
@@ -542,14 +509,13 @@ mod tests {
                 .await
                 .expect("read pre-operation song");
             assert_eq!(remaining, "song-999");
-            close_test_pool(pool, root).await;
         });
     }
 
     #[test]
     fn favorite_updates_validate_rating_and_existing_track() {
         run_async(async {
-            let (pool, root) = test_pool("favorite-update").await;
+            let pool = test_pool().await;
             upsert_songs_in_pool(&pool, &[song(1)], |_| Ok(()))
                 .await
                 .expect("insert song");
@@ -571,15 +537,13 @@ mod tests {
                 .await
                 .expect_err("missing song should fail")
                 .contains("no longer in the library"));
-
-            close_test_pool(pool, root).await;
         });
     }
 
     #[test]
     fn jellyfin_rating_changes_are_atomic_and_do_not_revise_the_music_index() {
         run_async(async {
-            let (pool, root) = test_pool("jellyfin-favorites").await;
+            let pool = test_pool().await;
             let source = "jf_11111111111111111111111111111111_a1";
             let track = format!("{source}_0");
             let mut previous = 0;
@@ -617,15 +581,15 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(revisions, (0, expected_revision));
-            close_test_pool(pool, root).await;
         });
     }
 
     #[test]
     fn managed_library_state_runs_every_catalog_mutation() {
         run_async(async {
-            let (pool, root) = test_pool("managed-mutations").await;
-            let artwork_root = root.join("art");
+            let pool = test_pool().await;
+            let artwork = tempfile::tempdir().expect("create isolated artwork directory");
+            let artwork_root = artwork.path().to_owned();
             let cache = crate::artwork::ArtworkCache::from_root(artwork_root.clone());
             let referenced_artwork = cache
                 .cache("image/png", b"referenced")
@@ -667,9 +631,6 @@ mod tests {
                 .expect("clear through managed state");
             assert_eq!(song_count(&pool).await, 0);
             assert!(!referenced_artwork.exists());
-
-            drop(library);
-            close_test_pool(pool, root).await;
         });
     }
 
@@ -710,7 +671,7 @@ mod tests {
     #[test]
     fn deletes_across_the_chunk_boundary_and_rolls_back_a_middle_failure() {
         run_async(async {
-            let (pool, root) = test_pool("delete-boundary").await;
+            let pool = test_pool().await;
             let songs = (0..=DELETE_CHUNK_SIZE).map(song).collect::<Vec<_>>();
             upsert_songs_in_pool(&pool, &songs, |_| Ok(()))
                 .await
@@ -733,14 +694,13 @@ mod tests {
                 .await
                 .expect("delete songs");
             assert_eq!(song_count(&pool).await, 0);
-            close_test_pool(pool, root).await;
         });
     }
 
     #[test]
     fn empty_mutations_are_noops_and_clear_is_atomic() {
         run_async(async {
-            let (pool, root) = test_pool("empty-and-clear").await;
+            let pool = test_pool().await;
             upsert_songs_in_pool(&pool, &[song(1)], |_| Ok(()))
                 .await
                 .expect("insert song");
@@ -754,7 +714,6 @@ mod tests {
 
             clear_songs_in_pool(&pool).await.expect("clear songs");
             assert_eq!(song_count(&pool).await, 0);
-            close_test_pool(pool, root).await;
         });
     }
 }
