@@ -1,0 +1,59 @@
+import { expect, test } from '@playwright/test'
+
+import { mockDesktop, recordedCalls } from './fixtures'
+
+test('a spaced artist prefix finds songs, albums and artists from both sources', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, searchMetadata: true })
+  await page.goto('/songs/')
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  const main = page.getByRole('main')
+  const search = page.getByRole('searchbox', { name: 'Search your music library' })
+  const table = main.getByRole('table', { name: 'Music library' })
+  await expect(table).toHaveAttribute('aria-rowcount', '9')
+
+  const rawTerm = '  Alina   V  '
+  await page.keyboard.press('/')
+  await expect(search).toBeFocused()
+  await search.fill(rawTerm)
+  await expect(table).toHaveAttribute('aria-rowcount', '7')
+  for (const title of ['Forest Echo', 'Amber Light', 'Drift', 'Harbor Light', 'Slow Tide']) {
+    await expect(table.getByRole('button', { name: `Play ${title} by Alina Verdan` })).toBeVisible()
+  }
+  await expect(table.getByRole('button', { name: 'Play Alina Verse by Guest Ensemble' })).toBeVisible()
+  for (const unrelated of ['Parking Lot', 'River Stones']) {
+    await expect(table.getByRole('button', { name: new RegExp(unrelated) })).toHaveCount(0)
+  }
+  await expect.poll(async () => {
+    const calls = await recordedCalls(page)
+    return calls.filter(({ command, args }) => {
+      const query = args.query as { q?: string; search?: string } | undefined
+      return (command === 'query_tracks' && query?.q === 'Alina V') ||
+        (command === 'jellyfin_query' && query?.search === 'Alina V')
+    }).length
+  }).toBe(2)
+
+  await nav.getByRole('link', { name: 'Albums', exact: true }).click()
+  await expect(search).toHaveValue(rawTerm)
+  for (const title of ['First Light', 'Night Sky', 'Coast']) {
+    await expect(main.getByRole('link', { name: `Open album ${title}`, exact: true })).toBeVisible()
+  }
+  await expect(main.getByRole('link', { name: 'Open album Ocean', exact: true })).toHaveCount(0)
+
+  await nav.getByRole('link', { name: 'Artists', exact: true }).click()
+  await expect(search).toHaveValue(rawTerm)
+  const artist = main.getByRole('link', { name: 'Open artist Alina Verdan', exact: true })
+  await expect(artist).toHaveCount(2)
+  await expect(artist.filter({ has: page.getByRole('img', { name: 'On this device', exact: true }) })).toBeVisible()
+  await expect(artist.filter({ has: page.getByRole('img', { name: 'Jellyfin', exact: true }) })).toBeVisible()
+
+  await nav.getByRole('link', { name: 'Songs', exact: true }).click()
+  await search.fill('alina verdan')
+  await expect(table).toHaveAttribute('aria-rowcount', '6')
+  await expect(table.getByRole('button', { name: 'Play Harbor Light by Alina Verdan' })).toBeVisible()
+  await expect(table.getByRole('button', { name: 'Play Alina Verse by Guest Ensemble' })).toHaveCount(0)
+  await search.fill('no such artist')
+  await expect(table).toHaveAttribute('aria-rowcount', '1')
+  await expect(main.getByText('No songs match your search.')).toBeVisible()
+  await search.press('Escape')
+  await expect(table).toHaveAttribute('aria-rowcount', '9')
+})

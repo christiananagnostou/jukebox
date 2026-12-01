@@ -16,6 +16,7 @@ struct Fixture {
     forbidden: Arc<AtomicBool>,
     scope: Arc<AtomicU8>,
     mixed: Arc<AtomicBool>,
+    search_fixture: Arc<AtomicBool>,
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
 async fn endpoint(
@@ -64,6 +65,12 @@ async fn endpoint(
                 if id == "ab" { "MusicAlbum" } else { "Audio" }
             } else { query_kind };
             assert!(matches!(kind, "Audio" | "MusicAlbum" | "MusicArtist"));
+            if f.search_fixture.load(Ordering::SeqCst) {
+                return search_fixture_page(kind, &q);
+            }
+            if kind == "MusicArtist" && q.get("SearchTerm").is_some_and(|term| !term.is_empty()) {
+                return Json(serde_json::json!({"Items":[],"TotalRecordCount":0})).into_response();
+            }
             if q.get("SearchTerm").map(String::as_str) == Some("slow") { tokio::time::sleep(Duration::from_millis(100)).await; }
             let image_tags = if q.get("EnableImages").map(String::as_str) == Some("true") {
                 assert_eq!(kind, "MusicAlbum");
@@ -121,6 +128,61 @@ async fn endpoint(
         _ => panic!("Unexpected nonmusic or unapproved endpoint: {}", uri.path()),
     }
 }
+fn search_fixture_page(kind: &str, query: &HashMap<String, String>) -> Response {
+    let term = query
+        .get("SearchTerm")
+        .map(String::as_str)
+        .unwrap_or_default();
+    let matching_ids = "ac,ad";
+    let include = query.get("ArtistIds").map(String::as_str);
+    let exclude = query.get("ExcludeArtistIds").map(String::as_str);
+    let mut rows = Vec::new();
+    if kind == "MusicArtist" {
+        if term.eq_ignore_ascii_case("alina ver") {
+            rows.extend([("ac", "Alina Verdan"), ("ad", "Alina Vernon")]);
+        }
+    } else {
+        if include.is_some() {
+            assert_eq!(include, Some(matching_ids));
+            assert_eq!(term, "");
+        }
+        if exclude.is_some() {
+            assert_eq!(exclude, Some(matching_ids));
+            assert!(term.eq_ignore_ascii_case("alina ver"));
+        }
+        let candidates = [
+            ("aa", "Blue Hour", true),
+            ("ab", "Alina Verse", true),
+            ("a8", "Open Water", true),
+            ("ae", "Alina Verdict", false),
+            ("af", "Stray", false),
+        ];
+        rows.extend(candidates.into_iter().filter_map(|(id, name, credited)| {
+            if (include.is_some() && !credited)
+                || (exclude.is_some() && credited)
+                || (!term.is_empty()
+                    && !name
+                        .to_ascii_lowercase()
+                        .starts_with(&term.to_ascii_lowercase()))
+            {
+                None
+            } else {
+                Some((id, name))
+            }
+        }));
+    }
+    let total = rows.len();
+    let offset: usize = query["StartIndex"].parse().unwrap();
+    let limit: usize = query["Limit"].parse().unwrap();
+    let items: Vec<_> = rows
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|(id, name)| serde_json::json!({"Id":id,"Name":name,"Type":kind,"ParentId":"a1"}))
+        .collect();
+    Json(serde_json::json!({"Items":items,"TotalRecordCount":total})).into_response()
+}
+
 async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::task::JoinHandle<()>) {
     let f = Fixture::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -717,6 +779,67 @@ fn secure_save_failure_does_not_claim_persistent_sign_in() {
             .unwrap();
         assert_eq!(error.code, "credential_store");
         assert!(!state.status().await.connected);
+        task.abort();
+    });
+}
+
+#[test]
+fn prefix_search_unions_artist_credits_and_titles_with_stable_page_boundaries() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(true).await;
+        fixture.search_fixture.store(true, Ordering::SeqCst);
+        for kind in ["tracks", "albums", "artists"] {
+            let query = MusicQuery {
+                kind: kind.into(),
+                search: "  Alina  \t  Ver   ".into(),
+                ..tracks("a1")
+            };
+            let expected: &[&str] = if kind == "artists" {
+                &["Alina Verdan", "Alina Vernon"]
+            } else {
+                &["Blue Hour", "Alina Verse", "Open Water", "Alina Verdict"]
+            };
+            for mobile in [false, true] {
+                for limit in [1, 2, 3, 5] {
+                    for offset in 0..=expected.len() + 1 {
+                        let page = state
+                            .query(
+                                MusicQuery {
+                                    limit,
+                                    offset: offset as u32,
+                                    ..query.clone()
+                                },
+                                mobile,
+                            )
+                            .await
+                            .unwrap();
+                        let names = page
+                            .items
+                            .iter()
+                            .map(|item| item.name.as_str())
+                            .collect::<Vec<_>>();
+                        let start = offset.min(expected.len());
+                        let end = (start + limit as usize).min(expected.len());
+                        assert_eq!(names, expected[start..end], "{kind} {limit} {offset}");
+                        assert_eq!(page.total, expected.len() as u64);
+                    }
+                }
+            }
+        }
+        let reads = fixture.calls.lock().unwrap().len();
+        let error = state
+            .query(
+                MusicQuery {
+                    search: "Alina Ver".into(),
+                    ..tracks("b1")
+                },
+                false,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "access_denied");
+        assert_eq!(fixture.calls.lock().unwrap()[reads..], ["/UserViews"]);
         task.abort();
     });
 }

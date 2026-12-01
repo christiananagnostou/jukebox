@@ -349,9 +349,17 @@ pub(super) fn push_search(
 pub(super) fn fts_expression(query: &str) -> Option<String> {
     let tokens = query
         .split_whitespace()
-        .map(|token| token.replace('"', "\"\""))
         .filter(|token| token.chars().any(char::is_alphanumeric))
-        .map(|token| format!("\"{token}\""))
+        .map(|token| {
+            let prefix = token
+                .trim_matches('"')
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            let token = token.replace('"', "\"\"");
+            let suffix = if prefix { "*" } else { "" };
+            format!("\"{token}\"{suffix}")
+        })
         .collect::<Vec<_>>();
     (!tokens.is_empty()).then(|| tokens.join(" AND "))
 }

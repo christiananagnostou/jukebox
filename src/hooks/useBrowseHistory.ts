@@ -1,7 +1,7 @@
 import { useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { CATALOG_SEARCH_KEY } from '~/services/library-search'
+import { CATALOG_SEARCH_KEY, normalizeCatalogSearch } from '~/services/library-search'
 import { musicScope, type MusicScope } from '~/services/music-sources'
 
 const HISTORY_KEY = 'jukeboxCatalog'
@@ -61,7 +61,7 @@ export function useBrowseHistory(page: BrowsePage) {
       history.replaceState(state, '')
 
       store.searchTerms[CATALOG_SEARCH_KEY] = checkpoint.search
-      store.catalogSearch = checkpoint.search.trim()
+      store.catalogSearch = normalizeCatalogSearch(checkpoint.search)
       if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) {
         void actions.selectMusicScope(checkpoint.scope)
       }

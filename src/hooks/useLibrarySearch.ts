@@ -8,6 +8,7 @@ import {
   LIBRARY_SEARCH_DELAY_MS,
   LIBRARY_SEARCH_MAX_LENGTH,
   librarySearchScope,
+  normalizeCatalogSearch,
 } from '~/services/library-search'
 
 export function useLibrarySearch() {
@@ -27,7 +28,7 @@ export function useLibrarySearch() {
 
 export function useCommittedCatalogSearch(store: Store) {
   useTask$(({ track, cleanup }) => {
-    const term = track(() => store.searchTerms[CATALOG_SEARCH_KEY]?.trim() ?? '')
+    const term = track(() => normalizeCatalogSearch(store.searchTerms[CATALOG_SEARCH_KEY] ?? ''))
     if (term === store.catalogSearch) return
     const timer = setTimeout(() => (store.catalogSearch = term), LIBRARY_SEARCH_DELAY_MS)
     cleanup(() => clearTimeout(timer))

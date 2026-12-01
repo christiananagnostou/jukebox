@@ -62,7 +62,7 @@ jobs:
         include:
           - os: ubuntu-latest
             executable: src-tauri/target/release/Jukebox
-          - os: macos-latest
+          - os: macos-15
             executable: src-tauri/target/release/Jukebox
           - os: windows-latest
             executable: src-tauri/target/release/Jukebox.exe
