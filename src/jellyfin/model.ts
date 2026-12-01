@@ -1,4 +1,7 @@
 import type { JellyfinArtistCredit, Song } from '~/App'
+import { parseJellyfinId } from './identity.js'
+
+export { parseJellyfinId } from './identity.js'
 
 export interface JellyfinLibrary {
   id: string
@@ -54,18 +57,6 @@ export interface JellyfinPlaylistDetail {
   revision: string
   tracks: Record<string, JellyfinItem>
 }
-export function parseJellyfinId(id: string | undefined) {
-  const match = /^jf_([a-f0-9]{16}(?:[a-f0-9]{16})?)_([a-fA-F0-9-]{1,64})_([a-fA-F0-9-]{1,64})$/.exec(id || '')
-  return match
-    ? {
-        binding: match[1].length === 32 ? ('account' as const) : ('legacySession' as const),
-        key: match[1],
-        library: match[2],
-        item: match[3],
-      }
-    : undefined
-}
-
 export const jellyfinItemId = (id: string) => parseJellyfinId(id)?.item || ''
 export const jellyfinError = (error: unknown) =>
   typeof error === 'object' && error && 'message' in error && typeof error.message === 'string'

@@ -24,7 +24,7 @@ export const MiniPlayer = component$(() => {
               {player.active ? player.active.title || player.active.file : 'Nothing playing'}
             </strong>
             <span id="mini-detail">
-              {player.feedback.actions.length
+              {player.feedback.actions.length || player.active?.remoteState === 'unverified'
                 ? player.feedback.message || player.feedback.heading
                 : player.active?.artist || 'Choose a song to begin'}
             </span>

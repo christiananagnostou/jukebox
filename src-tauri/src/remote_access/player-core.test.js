@@ -19,6 +19,7 @@ import {
   previousTrack,
   removeQueueOccurrence,
   replaceQueue,
+  restoreQueue,
   savePersistedSession,
   selectTrack,
 } from './player-core.js'
@@ -36,10 +37,14 @@ const track = (id, overrides = {}) => ({
   ...overrides,
 })
 
+const local = (value) => ({ source: 'local', track: value })
+const remote = (id) => ({ source: 'jellyfin', id })
+const remoteId = 'jf_abc0abcd0123456789abcdef01234567_a0_ab'
+const legacyId = 'jf_abc0abcd01234567_a1_ba'
+
 const persisted = (overrides = {}) => ({
   version: PLAYER_SESSION_VERSION,
-  catalogRevision: '42',
-  queue: [track('one'), track('two')],
+  queue: [local(track('one')), local(track('two'))],
   currentIndex: 0,
   positionMilliseconds: 12_000,
   savedAtMilliseconds: NOW - 1_000,
@@ -164,21 +169,21 @@ describe('private PWA player state', () => {
 
 describe('persisted private PWA sessions', () => {
   it('parses the versioned path-free shape and preserves duplicate occurrences', () => {
-    const value = persisted({ queue: [track('same'), track('same')], currentIndex: 1 })
+    const value = persisted({ queue: [local(track('same')), local(track('same'))], currentIndex: 1 })
 
-    expect(parsePersistedSession(JSON.stringify(value), '42', NOW)).toEqual(value)
+    expect(parsePersistedSession(JSON.stringify(value), NOW)).toEqual(value)
   })
 
   it.each([
     ['malformed JSON', '{'],
     ['non-object JSON', '[]'],
-    ['unknown version', persisted({ version: 2 })],
-    ['invalid track ID', persisted({ queue: [track('../song')], currentIndex: 0 })],
-    ['absolute file path', persisted({ queue: [track('one', { file: '/music/one.mp3' })] })],
-    ['Windows file path', persisted({ queue: [track('one', { file: 'C:\\Music\\one.mp3' })] })],
-    ['data URL file', persisted({ queue: [track('one', { file: 'data:audio/mpeg;base64,AAAA' })] })],
-    ['path field', persisted({ queue: [{ ...track('one'), path: '/music/one.mp3' }] })],
-    ['stream URL field', persisted({ queue: [{ ...track('one'), streamUrl: '/api/tracks/one/stream' }] })],
+    ['unknown version', persisted({ version: 3 })],
+    ['invalid track ID', persisted({ queue: [local(track('../song'))], currentIndex: 0 })],
+    ['absolute file path', persisted({ queue: [local(track('one', { file: '/music/one.mp3' }))] })],
+    ['Windows file path', persisted({ queue: [local(track('one', { file: 'C:\\Music\\one.mp3' }))] })],
+    ['data URL file', persisted({ queue: [local(track('one', { file: 'data:audio/mpeg;base64,AAAA' }))] })],
+    ['path field', persisted({ queue: [local({ ...track('one'), path: '/music/one.mp3' })] })],
+    ['stream URL field', persisted({ queue: [local({ ...track('one'), streamUrl: '/api/tracks/one/stream' })] })],
     ['out-of-range current index', persisted({ currentIndex: 2 })],
     ['negative current index', persisted({ currentIndex: -1 })],
     ['position without a selection', persisted({ currentIndex: null, positionMilliseconds: 1 })],
@@ -189,39 +194,99 @@ describe('persisted private PWA sessions', () => {
     ['missing saved timestamp', { ...persisted(), savedAtMilliseconds: undefined }],
     ['unknown session field', { ...persisted(), source: '/api/tracks/one/stream' }],
   ])('rejects %s', (_label, value) => {
-    expect(parsePersistedSession(value, '42', NOW)).toBeNull()
+    expect(parsePersistedSession(value, NOW)).toBeNull()
   })
 
   it('rejects persisted queues over the bound instead of truncating them', () => {
-    const queue = Array.from({ length: MAX_QUEUE_LENGTH + 1 }, (_, index) => track(`id_${index}`))
+    const queue = Array.from({ length: MAX_QUEUE_LENGTH + 1 }, (_, index) => local(track(`id_${index}`)))
 
-    expect(parsePersistedSession(persisted({ queue }), '42', NOW)).toBeNull()
+    expect(parsePersistedSession(persisted({ queue }), NOW)).toBeNull()
   })
 
-  it('rejects a stale catalog revision so the caller can recover with a fresh session', () => {
-    expect(parsePersistedSession(persisted(), '43', NOW)).toBeNull()
-    expect(parsePersistedSession(persisted(), '42', NOW)?.catalogRevision).toBe('42')
+  it.each([
+    local(track(remoteId)),
+    remote('jf_bad_id'),
+    remote('local-1'),
+    { ...remote(remoteId), title: 'Private title' },
+    { ...remote(remoteId), url: '/private/stream' },
+  ])('rejects misclassified or over-specified saved entries', (entry) => {
+    expect(parsePersistedSession(persisted({ queue: [entry] }), NOW)).toBeNull()
+  })
+
+  it('migrates mixed legacy and current sequences with exact positions and remote references only', () => {
+    const library = [
+      track('local'),
+      track(remoteId, { title: 'Private favorite' }),
+      track(legacyId, { title: 'Private album' }),
+    ]
+    for (let code = 0; code < library.length ** 4; ++code) {
+      const queue = Array.from(
+        { length: 4 },
+        (_, i) => library[Math.floor(code / library.length ** i) % library.length]
+      )
+      const currentIndex = code % queue.length
+      const snapshot = persisted({ currentIndex })
+      const { queue: _queue, ...rest } = snapshot
+      const revision = ['42', 'abc0abcd01234567', 'abc0abcd0123456789abcdef01234567'][code % 3]
+      const legacy = { ...rest, version: 1, queue, catalogRevision: revision }
+      const migrated = parsePersistedSession(legacy, NOW)
+      const canonical = persisted({
+        currentIndex,
+        queue: queue.map((row) => (row.id === 'local' ? local(row) : remote(row.id))),
+      })
+      expect(migrated).toEqual(canonical)
+      expect(parsePersistedSession(JSON.stringify(canonical), NOW)).toEqual(canonical)
+      const restored = restoreQueue(migrated)
+      expect(restored.queue.map((row) => row.id)).toEqual(queue.map((row) => row.id))
+      expect(restored.currentIndex).toBe(currentIndex)
+      expect(createPersistedSession(restored, snapshot.positionMilliseconds, snapshot.savedAtMilliseconds)).toEqual(
+        canonical
+      )
+      expect(JSON.stringify(canonical)).not.toContain('Private')
+    }
+  })
+
+  it('rewrites legacy browser storage without remote descriptive metadata', () => {
+    const { queue: _queue, ...rest } = persisted()
+    let raw = JSON.stringify({
+      ...rest,
+      version: 1,
+      catalogRevision: 'abc0abcd01234567',
+      queue: [track(legacyId, { title: 'Private playlist track' })],
+    })
+    const storage = {
+      getItem: () => raw,
+      setItem: (_key, value) => {
+        raw = value
+      },
+      removeItem: () => {
+        raw = null
+      },
+    }
+    expect(loadPersistedSession(storage, 'session', NOW)?.queue).toEqual([remote(legacyId)])
+    expect(raw).not.toContain('Private')
+    expect(JSON.parse(raw).version).toBe(2)
   })
 
   it('keeps a path-free display filename containing a colon', () => {
     expect(
-      parsePersistedSession(persisted({ queue: [track('one', { file: 'Track:One.mp3' })] }), '42', NOW)
+      parsePersistedSession(persisted({ queue: [local(track('one', { file: 'Track:One.mp3' }))] }), NOW)
     ).not.toBeNull()
   })
 
   it('rejects expired and implausibly future sessions', () => {
     expect(
-      parsePersistedSession(persisted({ savedAtMilliseconds: NOW - MAX_SESSION_AGE_MILLISECONDS - 1 }), '42', NOW)
+      parsePersistedSession(persisted({ savedAtMilliseconds: NOW - MAX_SESSION_AGE_MILLISECONDS - 1 }), NOW)
     ).toBeNull()
-    expect(parsePersistedSession(persisted({ savedAtMilliseconds: NOW + 5 * 60 * 1000 + 1 }), '42', NOW)).toBeNull()
+    expect(parsePersistedSession(persisted({ savedAtMilliseconds: NOW + 5 * 60 * 1000 + 1 }), NOW)).toBeNull()
   })
 
   it('creates only a paused, whole-millisecond session', () => {
     const state = { queue: [track('one')], currentIndex: 0 }
-    expect(createPersistedSession(state, '42', 12_000, NOW)).toEqual(
-      persisted({ queue: state.queue, positionMilliseconds: 12_000, savedAtMilliseconds: NOW })
+    expect(createPersistedSession(state, 12_000, NOW)).toEqual(
+      persisted({ queue: state.queue.map(local), positionMilliseconds: 12_000, savedAtMilliseconds: NOW })
     )
-    expect(createPersistedSession(state, '42', 12.5, NOW)).toBeNull()
+    expect(createPersistedSession(state, 12.5, NOW)).toBeNull()
   })
 
   it('loads, saves, and clears through a storage boundary', () => {
@@ -234,10 +299,9 @@ describe('persisted private PWA sessions', () => {
     const session = persisted()
 
     expect(savePersistedSession(storage, 'session', session)).toBe(true)
-    expect(loadPersistedSession(storage, 'session', null, NOW)).toEqual(session)
-    expect(loadPersistedSession(storage, 'session', '42', NOW)).toEqual(session)
+    expect(loadPersistedSession(storage, 'session', NOW)).toEqual(session)
     expect(clearPersistedSession(storage, 'session')).toBe(true)
-    expect(loadPersistedSession(storage, 'session', '42', NOW)).toBeNull()
+    expect(loadPersistedSession(storage, 'session', NOW)).toBeNull()
   })
 
   it('discards malformed or stale storage without throwing', () => {
@@ -254,7 +318,7 @@ describe('persisted private PWA sessions', () => {
       },
     }
 
-    expect(loadPersistedSession(storage, 'session', '42', NOW)).toBeNull()
+    expect(loadPersistedSession(storage, 'session', NOW)).toBeNull()
     expect(removed).toBe(1)
     expect(savePersistedSession(storage, 'session', persisted())).toBe(false)
     expect(savePersistedSession(storage, 'session', null)).toBe(false)
@@ -273,7 +337,7 @@ describe('persisted private PWA sessions', () => {
       },
     }
 
-    expect(loadPersistedSession(storage, 'session', '42', NOW)).toBeNull()
+    expect(loadPersistedSession(storage, 'session', NOW)).toBeNull()
     expect(savePersistedSession(storage, 'session', persisted())).toBe(false)
     expect(clearPersistedSession(storage, 'session')).toBe(false)
   })

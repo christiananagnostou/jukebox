@@ -2,6 +2,7 @@ import { createLibraryClient } from '../../src-tauri/src/remote_access/data-cach
 import { MAX_QUEUE_LENGTH, createPlayerState, replaceQueue } from '../../src-tauri/src/remote_access/player-core.js'
 import type { Album, Artist, LibraryModel, View } from './model'
 import { jellyfinItemId, type JellyfinPage } from '../jellyfin/model'
+import { mobileJellyfinTrack } from './model'
 
 /** HTTP adapter only: no Qwik, native IPC, rendering, or playback side effects. */
 export class LibraryController {
@@ -11,7 +12,7 @@ export class LibraryController {
   constructor(
     readonly state: LibraryModel,
     private fetcher: typeof fetch = (...args) => fetch(...args),
-    private onRevision: (revision: string) => void = () => {}
+    private onJellyfinAccessLost: () => void = () => {}
   ) {
     this.client = createLibraryClient(fetcher)
   }
@@ -41,6 +42,8 @@ export class LibraryController {
     if (!s.musicLibrary) {
       const fetcher = this.fetcher
       const response = await fetcher('/api/jellyfin/libraries', { cache: 'no-store' })
+      if (generation !== this.generation) throw new Error('Request superseded.')
+      if (response.status === 401) this.onJellyfinAccessLost()
       if (!response.ok)
         throw new Error(
           'Connect Jellyfin in desktop Library settings and enable sharing with the private mobile player.'
@@ -63,6 +66,8 @@ export class LibraryController {
     })
     const fetcher = this.fetcher
     const response = await fetcher(`/api/jellyfin/items?${params}`, { cache: 'no-store' })
+    if (generation !== this.generation) throw new Error('Request superseded.')
+    if (response.status === 401) this.onJellyfinAccessLost()
     if (!response.ok)
       throw new Error(
         response.status === 401
@@ -73,26 +78,13 @@ export class LibraryController {
     if (generation !== this.generation) throw new Error('Request superseded.')
     const revision = page.items[0]?.id.split('_')[1] || 'jellyfin'
     if (s.view === 'tracks')
-      return new Response(
-        JSON.stringify(
-          page.items.map((item) => ({
-            id: item.id,
-            file: item.name,
-            title: item.name,
-            album: item.album,
-            artist: item.artist,
-            duration: item.duration,
-            codec: item.codec || 'mp3',
-          }))
-        ),
-        {
-          headers: {
-            'x-jukebox-catalog-revision': revision,
-            'x-jukebox-next-cursor':
-              s.offset + page.items.length < page.total ? String(s.offset + page.items.length) : '',
-          },
-        }
-      )
+      return new Response(JSON.stringify(page.items.map(mobileJellyfinTrack)), {
+        headers: {
+          'x-jukebox-catalog-revision': revision,
+          'x-jukebox-next-cursor':
+            s.offset + page.items.length < page.total ? String(s.offset + page.items.length) : '',
+        },
+      })
     return new Response(
       JSON.stringify({
         revision,
@@ -168,7 +160,6 @@ export class LibraryController {
       }
       s.revision = revision
       s.offline = response.headers.get('x-jukebox-offline') === 'true'
-      if (!s.offline && revision) this.onRevision(revision)
     } catch (error) {
       if (generation === this.generation)
         s.error = error instanceof Error ? error.message : 'Could not load the library.'

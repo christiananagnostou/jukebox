@@ -147,6 +147,47 @@ fn tracks(library: &str) -> MusicQuery {
 }
 
 #[test]
+fn mobile_track_metadata_requires_mobile_sharing_and_exact_music_membership() {
+    tauri::async_runtime::block_on(async {
+        let (desktop_only, f, desktop_task) = fixture(false).await;
+        let id = desktop_only
+            .session(false)
+            .await
+            .unwrap()
+            .identity("a1", "aa");
+        f.calls.lock().unwrap().clear();
+        assert_eq!(
+            desktop_only.mobile_track(id).await.unwrap_err().code,
+            "disconnected"
+        );
+        assert!(f.calls.lock().unwrap().is_empty());
+        assert!(desktop_only.status().await.connected);
+        desktop_task.abort();
+
+        let (shared, f, task) = fixture(true).await;
+        let session = shared.session(true).await.unwrap();
+        let track = session.identity("a1", "aa");
+        f.calls.lock().unwrap().clear();
+        let found = shared.mobile_track(track.clone()).await.unwrap();
+        assert_eq!(found.id, track);
+        assert_eq!(found.name, "Synthetic track");
+        assert_eq!(*f.calls.lock().unwrap(), ["/UserViews", "/Items"]);
+        let missing = shared
+            .mobile_track(session.identity("a1", "bb"))
+            .await
+            .unwrap_err();
+        assert_eq!(missing.code, "item_missing");
+        let denied = shared
+            .mobile_track(session.identity("b1", "aa"))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "access_denied");
+        assert!(shared.status().await.connected);
+        task.abort();
+    });
+}
+
+#[test]
 fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
     tauri::async_runtime::block_on(async {
         let (state, fixture, task) = fixture(true).await;

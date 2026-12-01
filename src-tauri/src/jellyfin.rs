@@ -1096,6 +1096,25 @@ impl JellyfinState {
         track_ids: &[String],
         artwork_url: impl Fn(&str, Option<&str>) -> String,
     ) -> Result<Vec<MusicItem>, JellyfinError> {
+        let mut tracks = self.tracks_for_player(track_ids, false).await?;
+        for track in &mut tracks {
+            track.artwork = Some(artwork_url(&track.id, None));
+        }
+        Ok(tracks)
+    }
+
+    pub(crate) async fn mobile_track(&self, id: String) -> Result<MusicItem, JellyfinError> {
+        self.tracks_for_player(&[id], true)
+            .await?
+            .pop()
+            .ok_or_else(JellyfinError::missing)
+    }
+
+    async fn tracks_for_player(
+        &self,
+        track_ids: &[String],
+        mobile: bool,
+    ) -> Result<Vec<MusicItem>, JellyfinError> {
         if track_ids.len() > MAX_TRACK_LOOKUP {
             return Err(JellyfinError::new(
                 "invalid_query",
@@ -1105,14 +1124,13 @@ impl JellyfinState {
         let Some(first) = track_ids.first() else {
             return Ok(Vec::new());
         };
-        let session = self.session(false).await?;
+        let session = self.session(mobile).await?;
         let (library, _) = session.parse_identity(first)?;
         self.finish(&session, Self::require_music_root(&session, library).await)
             .await?;
-        let mut tracks = self
+        let tracks = self
             .tracks_in_music_root(&session, library, track_ids)
             .await?;
-        Self::set_artwork(&session, &mut tracks, artwork_url).await;
         self.finish(&session, Ok(tracks)).await
     }
 

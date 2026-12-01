@@ -56,9 +56,32 @@ describe('mobile Jellyfin source', () => {
     state.musicLibrary = 'a1'
     state.source = 'jellyfin'
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status: 401 }))
-    await new LibraryController(state, fetcher).load()
+    const accessLost = vi.fn()
+    await new LibraryController(state, fetcher, accessLost).load()
     expect(state.error).toContain('Sign in again')
+    expect(accessLost).toHaveBeenCalledOnce()
     expect(state.loading).toBe(false)
     expect(state.albums).toEqual([])
+  })
+  it('discards a denied response from an earlier browse generation', async () => {
+    let reply!: (value: Response) => void
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            reply = resolve
+          })
+      )
+      .mockResolvedValueOnce(Response.json({ items: [], total: 0, revision: 3 }))
+    const accessLost = vi.fn()
+    const state = initialLibrary()
+    const controller = new LibraryController(state, fetcher, accessLost)
+    const loading = controller.selectSource('jellyfin')
+    await controller.selectSource('local')
+    reply(new Response(null, { status: 401 }))
+    await loading
+    expect(accessLost).not.toHaveBeenCalled()
+    expect(state.error).toBe('')
   })
 })

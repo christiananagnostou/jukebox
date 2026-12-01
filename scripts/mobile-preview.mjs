@@ -13,6 +13,15 @@ const tracks = Array.from({ length: 6 }, (_, i) => ({
   duration: '0:30',
   codec: 'wav',
 }))
+const jellyfinTracks = [0, 1].map((i) => ({
+  id: `jf_1234567890abcdef_a1_a${i}`,
+  name: `Server song ${i + 1}`,
+  kind: 'tracks',
+  album: 'Server album',
+  artist: 'Server artist',
+  duration: '0:30',
+  trackNumber: i + 1,
+}))
 const wave = Buffer.alloc(44 + 8000 * 2 * 30)
 wave.write('RIFF')
 wave.writeUInt32LE(wave.length - 8, 4)
@@ -66,6 +75,14 @@ http
           res.end(JSON.stringify([{ id: 'a1', name: 'Synthetic Jellyfin music' }]))
           return
         }
+        const metadata = /^\/api\/jellyfin\/(jf_[a-f0-9_]+)\/metadata$/.exec(url.pathname)
+        if (metadata) {
+          const track = jellyfinTracks.find((item) => item.id === metadata[1])
+          res.statusCode = track ? 200 : 404
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify(track ?? {}))
+          return
+        }
         if (url.pathname === '/api/jellyfin/items') {
           const kind = url.searchParams.get('kind')
           if (url.searchParams.get('library') !== 'a1' || !['tracks', 'albums', 'artists'].includes(kind)) {
@@ -75,15 +92,7 @@ http
           }
           const items =
             kind === 'tracks'
-              ? [0, 1].map((i) => ({
-                  id: `jf_1234567890abcdef_a1_a${i}`,
-                  name: `Server song ${i + 1}`,
-                  kind,
-                  album: 'Server album',
-                  artist: 'Server artist',
-                  duration: '0:30',
-                  trackNumber: i + 1,
-                }))
+              ? jellyfinTracks
               : [
                   {
                     id: 'jf_1234567890abcdef_a1_aa',

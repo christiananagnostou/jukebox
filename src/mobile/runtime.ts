@@ -29,11 +29,7 @@ export class MobileRuntime {
       /* Private browsing may deny storage. */
     }
     this.player = new PlayerController(playerState, elements.audio, storage)
-    this.library = new LibraryController(libraryState, fetch, (revision) => {
-      const activeIsJellyfin = playerState.active?.id.startsWith('jf_') || false
-      if (activeIsJellyfin !== (libraryState.source === 'jellyfin')) return
-      void this.player.validateRevision(revision)
-    })
+    this.library = new LibraryController(libraryState, fetch, () => this.player.jellyfinAccessLost())
     this.sheet = createPlayerSheet(elements.panel, elements.handle)
     const options = { signal: this.abort.signal }
     elements.root.addEventListener(
@@ -53,7 +49,7 @@ export class MobileRuntime {
             void this.player.previous()
             break
           case 'track':
-            void this.player.select(libraryState.tracks, index, libraryState.revision)
+            void this.player.select(libraryState.tracks, index)
             break
           case 'queue':
             void this.player.playAt(index)
@@ -117,11 +113,7 @@ export class MobileRuntime {
       'offline',
       () => {
         this.library.invalidate()
-        this.player.feedback(
-          'Offline',
-          'Saved songs are available on this device.',
-          playerState.active ? ['retry'] : []
-        )
+        this.player.offline()
       },
       options
     )
@@ -129,7 +121,8 @@ export class MobileRuntime {
       'online',
       () => {
         this.library.invalidate()
-        this.player.feedback('Back online', '', playerState.active && elements.audio.paused ? ['retry'] : [])
+        if (playerState.active?.remoteState) this.player.refreshRemoteAccess()
+        else this.player.feedback('Back online', '', playerState.active && elements.audio.paused ? ['retry'] : [])
       },
       options
     )
