@@ -527,7 +527,8 @@ export class LibraryPager {
     const queryKey = JSON.stringify(query)
     if (!refresh && queryKey === this.queryKey && this.state.status !== 'error') return this.queue
 
-    this.query = query
+    this.query = { ...query }
+    this.state.query = this.query
     this.queryKey = queryKey
     return this.enqueueRange(0, 0, this.beginQuery())
   }
@@ -538,6 +539,7 @@ export class LibraryPager {
 
   clear(): void {
     this.queryKey = ''
+    this.state.query = undefined
     this.beginQuery()
   }
 

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Song, Store } from '~/App'
 import type { AudioTransport, AudioTransportEvent } from '~/services/audio-transport'
+import { captureCatalogContinuation, type readCatalogContinuation } from '~/services/catalog-continuation'
 import { PlaybackSourceAccessError } from '~/services/media-source'
 import type {
   PlaybackBridge,
@@ -118,6 +119,7 @@ class FakePlaybackBridge implements PlaybackBridge {
       case 'replaceContext': {
         this.snapshot.context = {
           cursor: command.trackIds.length ? command.startIndex : null,
+          epoch: before.revision + 1,
           order: command.trackIds.map((_, index) => index),
           trackIds: [...command.trackIds],
         }
@@ -134,6 +136,15 @@ class FakePlaybackBridge implements PlaybackBridge {
         this.snapshot.durationMs = 0
         this.snapshot.error = null
         this.snapshot.status = this.snapshot.current ? (command.autoplay ? 'playing' : 'paused') : 'stopped'
+        break
+      }
+      case 'extendContext': {
+        const context = this.snapshot.context
+        if (context.epoch !== command.contextEpoch || context.trackIds.length !== command.expectedLength) {
+          throw { code: 'stale_context' }
+        }
+        context.order.push(...command.trackIds.map((_, index) => command.expectedLength + index))
+        context.trackIds.push(...command.trackIds)
         break
       }
       case 'enqueue':
@@ -388,6 +399,76 @@ function deferred() {
 }
 
 describe('native-backed playback controller', () => {
+  it('starts playback while a continuation is held and extends only the committed context', async () => {
+    for (const replacement of ['keep', 'replace', 'pause', 'expire'] as const) {
+      for (const kind of ['local', 'jellyfin'] as const) {
+        const bridge = new FakePlaybackBridge()
+        const transport = new FakeAudioTransport()
+        const store = playbackStore()
+        const held = deferred()
+        const source =
+          kind === 'local'
+            ? { kind, query: { q: 'live', sort: 'default', direction: 'asc' } as const, revision: 5 }
+            : {
+                kind,
+                query: {
+                  library: 'a1',
+                  sourceId: 'jf_aa10aa10aa10aa10_a1',
+                  kind: 'tracks',
+                  album: '',
+                  artist: '',
+                  search: 'live',
+                } as const,
+              }
+        const prefix = kind === 'local' ? '' : 'jf_aa10aa10aa10aa10_a1_'
+        const first = song(prefix + 'a1')
+        const next = song(prefix + 'a2')
+        const read = vi.fn<typeof readCatalogContinuation>(async () => {
+          await held.promise
+          return { state: 'page', songs: [next] }
+        })
+        const controller = createPlaybackController(
+          store,
+          transport,
+          async (track) => track.path,
+          bridge,
+          undefined,
+          undefined,
+          undefined,
+          read
+        )
+        await controller.playSelection(() => ({
+          songs: [first],
+          index: 0,
+          continuation: captureCatalogContinuation(source, 2, 0, [first]),
+        }))
+        expect(transport.loadedSongId).toBe(first.id)
+        expect(store.playback.isPaused).toBe(false)
+        expect(read).toHaveBeenCalledTimes(1)
+        const advancing = controller.nextSong()
+        await flushPromises()
+        expect(transport.loadedSongId).toBe(first.id)
+
+        if (replacement === 'replace') await controller.playTracks([song('new-track')], 0)
+        if (replacement === 'pause') await controller.pauseSong()
+        if (replacement === 'expire') controller.invalidateRemoteMetadata(true)
+        held.resolve()
+        await advancing
+        await flushPromises()
+
+        if (replacement === 'keep' || (replacement === 'expire' && kind === 'local')) {
+          expect(transport.loadedSongId).toBe(next.id)
+          expect(bridge.commands.filter((command) => command.type === 'extendContext')).toHaveLength(1)
+        } else {
+          expect(bridge.commands.filter((command) => command.type === 'extendContext')).toHaveLength(0)
+          expect((await bridge.getSnapshot()).context.trackIds).not.toContain(next.id)
+          if (replacement === 'replace') expect(transport.loadedSongId).toBe('new-track')
+          if (replacement === 'pause') expect(store.playback.isPaused).toBe(true)
+        }
+      }
+    }
+  })
+
   it('projects every committed queue occurrence across overlapping adds and duplicate tracks', async () => {
     for (const count of [2, 3, 8]) {
       for (const distinctTracks of [1, 2, count]) {

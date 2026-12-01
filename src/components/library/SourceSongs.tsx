@@ -6,7 +6,8 @@ import { SourceBrowseHeading } from '~/components/library/SourceBrowseHeading'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useSourceCatalog } from '~/hooks/useSourceCatalog'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { queryJellyfinCatalog } from '~/services/catalog-browse'
+import { captureCatalogContinuation } from '~/services/catalog-continuation'
+import { jellyfinCatalogQuery, queryJellyfinCatalog } from '~/services/catalog-browse'
 import { jellyfinError, jellyfinSong, type JellyfinItem } from '~/services/jellyfin'
 import { aggregateItemAt, AGGREGATE_PAGE_SIZE } from '~/services/library-client'
 import type { JellyfinMusicSource } from '~/services/music-sources'
@@ -16,7 +17,7 @@ export const SourceSongs = component$<{ source: JellyfinMusicSource; preview: bo
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
   const direction = useSignal<'asc' | 'desc'>('asc')
-  const { state, search, loadRange, refresh } = useSourceCatalog(
+  const { state, search, query, loadRange, refresh } = useSourceCatalog(
     props,
     $((source, query) => queryJellyfinCatalog(source, 'tracks', query, (item) => item)),
     direction
@@ -29,13 +30,21 @@ export const SourceSongs = component$<{ source: JellyfinMusicSource; preview: bo
   const play = $(async (item: JellyfinItem, index: number) => {
     playbackError.value = ''
     cursor.value = { search: search.value, index }
+    const slot = index % AGGREGATE_PAGE_SIZE
     const page = state.pages[String(Math.floor(index / AGGREGATE_PAGE_SIZE))]
-    const songs = page?.map((track) => jellyfinSong(track)) ?? [jellyfinSong(item)]
+    const matchingPage = page?.[slot]?.id === item.id
+    const songs = matchingPage ? page.map((track) => jellyfinSong(track)) : [jellyfinSong(item)]
+    const source = { kind: 'library', label: props.source.label } as const
+    const continuation = matchingPage
+      ? captureCatalogContinuation(
+          { kind: 'jellyfin', query: jellyfinCatalogQuery(props.source, 'tracks', query.value) },
+          state.total,
+          index - slot,
+          songs
+        )
+      : undefined
     try {
-      await actions.playTracks(songs, page ? index % AGGREGATE_PAGE_SIZE : 0, {
-        kind: 'library',
-        label: props.source.label,
-      })
+      await actions.playSelection($(() => ({ songs, index: matchingPage ? slot : 0, source, continuation })))
     } catch (error) {
       playbackError.value = jellyfinError(error)
     }

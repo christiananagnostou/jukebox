@@ -1,6 +1,7 @@
 import type { Store, StoreActions } from '~/App'
 import { $ } from '@builder.io/qwik'
-import { lastLoadedLibraryIndex, libraryPlaybackAt } from '~/services/library-client'
+import { localCatalogPlayback } from '~/services/catalog-continuation'
+import { lastLoadedLibraryIndex } from '~/services/library-client'
 
 export const LibraryStore = {
   libraryView: {
@@ -10,9 +11,8 @@ export const LibraryStore = {
 
 export function useLibraryPage(store: Store, storeActions: StoreActions) {
   const playHighlighted = $(() => {
-    const playback = libraryPlaybackAt(store.libraryCatalog, store.libraryView.cursorIdx)
-    if (!playback) return
-    storeActions.playTracks(playback.playlist, playback.playlistIndex, { kind: 'library', label: 'Library' })
+    const playback = localCatalogPlayback(store.libraryCatalog, store.libraryView.cursorIdx)
+    if (playback) return storeActions.playSelection($(() => playback))
   })
 
   const highlightUp = $(async () => {

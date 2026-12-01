@@ -19,6 +19,7 @@ export interface PlaybackSnapshot {
   canUndoQueueEdit: boolean
   context: {
     cursor?: number | null
+    epoch?: number
     order: number[]
     trackIds: string[]
   }
@@ -41,6 +42,7 @@ export interface PlaybackSnapshot {
 
 export type PlaybackCommand =
   | { type: 'replaceContext'; autoplay: boolean; startIndex: number; trackIds: string[] }
+  | { type: 'extendContext'; contextEpoch: number; expectedLength: number; trackIds: string[] }
   | { type: 'enqueue'; entries: NativeQueueEntry[] }
   | { type: 'removeQueueEntry'; entryId: string }
   | { type: 'moveQueueEntry'; beforeEntryId?: string | null; entryId: string }

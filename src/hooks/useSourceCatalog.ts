@@ -38,6 +38,7 @@ export function useSourceCatalog<Item, Source extends MusicSource>(
   })
   const pager = useSignal<NoSerialize<AggregatePager<Item>>>()
   const search = useComputed$(() => store.catalogSearch)
+  const query = useSignal({ q: search.value, direction: direction.value })
   const revision = useSignal(store.libraryCatalog.refreshKey)
   const visible = useSignal({ start: 0, end: 0 })
 
@@ -46,7 +47,8 @@ export function useSourceCatalog<Item, Source extends MusicSource>(
       const source = props.source
       const controller = new AggregatePager(state, (query) => read(source, query))
       pager.value = noSerialize(controller)
-      void controller.reset({ q: search.value, direction: direction.value })
+      query.value = { q: search.value, direction: direction.value }
+      void controller.reset(query.value)
       cleanup(() => controller.dispose())
     },
     { strategy: 'document-ready' }
@@ -55,7 +57,8 @@ export function useSourceCatalog<Item, Source extends MusicSource>(
   useTask$(({ track }) => {
     const q = track(() => search.value)
     const order = track(() => direction.value)
-    void pager.value?.reset({ q, direction: order })
+    query.value = { q, direction: order }
+    void pager.value?.reset(query.value)
   })
 
   useTask$(({ track }) => {
@@ -69,6 +72,7 @@ export function useSourceCatalog<Item, Source extends MusicSource>(
   return {
     state,
     search,
+    query,
     loadRange: $((start: number, end: number) => {
       visible.value = { start, end }
       return pager.value?.ensureRange(start, end)

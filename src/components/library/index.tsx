@@ -9,7 +9,8 @@ import { SongTable, SONG_ROW_HEIGHT, BROWSE_SONG_COLUMNS, SongColumnLabels } fro
 import { ArrowDown } from '~/components/svg/ArrowDown'
 import { ArrowUp } from '~/components/svg/ArrowUp'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { libraryPlaybackAt, librarySongAt } from '~/services/library-client'
+import { localCatalogPlayback } from '~/services/catalog-continuation'
+import { librarySongAt } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
 import { bindColumnResize } from './column-resize'
 import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, columnPreferences } from './columns'
@@ -53,12 +54,12 @@ export const LocalSongs = component$<{ preview: boolean }>((view) => {
     void invoke('record_playback_client_event', { event: 'activation_requested' }).catch(() => undefined)
     try {
       store.libraryView.cursorIdx = index
-      const playback = libraryPlaybackAt(store.libraryCatalog, index) || {
-        playlist: [song],
-        playlistIndex: 0,
-      }
-      const playlist = playback.playlist.map((track) => ({ ...track }))
-      await storeActions.playTracks(playlist, playback.playlistIndex, { kind: 'library', label: 'Library' })
+      const catalog = localCatalogPlayback(store.libraryCatalog, index)
+      const playback =
+        catalog?.songs[catalog.index]?.id === song.id
+          ? catalog
+          : { songs: [song], index: 0, source: { kind: 'library', label: 'Library' } as const }
+      await storeActions.playSelection($(() => playback))
     } catch {
       void invoke('record_playback_client_event', { event: 'activation_failed' }).catch(() => undefined)
       // Playback state exposes the generic, path-free failure to the player UI.
