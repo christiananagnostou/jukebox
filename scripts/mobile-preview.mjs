@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve, extname, sep } from 'node:path'
 
 const root = resolve('.mobile-dist')
+const port = process.argv.includes('--ephemeral-port') ? 0 : 45324
 const tracks = Array.from({ length: 650 }, (_, i) => ({
   id: String(i),
   title: `Song ${i + 1}`,
@@ -218,4 +219,6 @@ http
       res.end('Not found')
     }
   })
-  .listen(45324, '127.0.0.1', () => console.log('Mobile fixture: http://127.0.0.1:45324'))
+  .listen(port, '127.0.0.1', function () {
+    console.log(`Mobile fixture: http://127.0.0.1:${this.address().port}`)
+  })
