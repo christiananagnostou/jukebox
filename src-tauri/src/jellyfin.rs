@@ -650,15 +650,15 @@ impl JellyfinState {
         }
     }
 
-    pub fn persistent(app: &tauri::AppHandle, pool: sqlx::SqlitePool) -> Self {
+    pub fn persistent(app: &tauri::AppHandle, library: crate::library::LibraryState) -> Self {
         let mut state = Self::with_credentials(
             Arc::new(OsCredentials(format!(
                 "{}.jellyfin",
                 app.config().identifier
             ))),
-            JellyfinAliases::persistent(pool.clone()),
+            JellyfinAliases::persistent(library.pool()),
         );
-        state.catalog = Some(catalog::Catalog::new(pool));
+        state.catalog = Some(catalog::Catalog::new(library));
         state.catalog_updates = Some(app.clone());
         state
     }
@@ -669,6 +669,7 @@ impl JellyfinState {
         let connection = self.connection.clone().try_write_owned();
         let credentials = self.credentials.clone();
         let aliases = self.aliases.clone();
+        let catalog = self.catalog.clone();
         async move {
             let mut inner = connection.map_err(|_| JellyfinError::unavailable())?;
             let result = async {
@@ -691,6 +692,9 @@ impl JellyfinState {
                     AUTH.replace("jukebox-music", &format!("jukebox-{}", saved.namespace));
                 let mut identity =
                     AccountIdentity::from_server(saved.server_id.as_deref(), &base, &saved.user);
+                if let Some(catalog) = &catalog {
+                    catalog.ensure_initialized().await?;
+                }
                 identity
                     .load_aliases(&aliases, Some(&saved.namespace))
                     .await?;
@@ -865,6 +869,9 @@ impl JellyfinState {
             &base,
             &auth.user.id,
         );
+        if let Some(catalog) = &self.catalog {
+            catalog.ensure_initialized().await?;
+        }
         identity.load_aliases(&self.aliases, None).await?;
         let session = Session {
             identity,
@@ -1820,9 +1827,11 @@ impl JellyfinState {
     async fn fetch_media(
         &self,
         s: &Session,
-        mut request: reqwest::RequestBuilder,
+        request: reqwest::RequestBuilder,
         headers: &HeaderMap,
     ) -> Result<Response, JellyfinError> {
+        // Byte ranges and the player's length checks refer to the original representation.
+        let mut request = request.header("Accept-Encoding", "identity");
         if let Some(range) = headers.get("range") {
             request = request.header("Range", range);
         }

@@ -1,13 +1,17 @@
 //! SQLite snapshots of authorized music metadata, independent of Jellyfin's search API.
 use super::{JellyfinError, MusicItem, MusicPage, MusicQuery};
-use crate::library::fts_expression;
+use crate::library::{fts_expression, LibraryState};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use tokio::sync::Mutex;
 
 #[derive(Clone)]
 pub(super) struct Catalog {
     pool: SqlitePool,
+    library: Arc<LibraryState>,
     pub sync: Arc<Mutex<()>>,
 }
 
@@ -37,14 +41,25 @@ fn storage_error(_: sqlx::Error) -> JellyfinError {
 }
 
 impl Catalog {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(library: LibraryState) -> Self {
         Self {
-            pool,
+            pool: library.pool(),
+            library: Arc::new(library),
             sync: Arc::default(),
         }
     }
 
+    pub async fn ensure_initialized(&self) -> Result<(), JellyfinError> {
+        self.library.ensure_initialized().await.map_err(|_| {
+            JellyfinError::new(
+                "catalog_storage",
+                "Jukebox could not initialize the music library.",
+            )
+        })
+    }
+
     pub async fn snapshot(&self, source: &str) -> Result<Option<Snapshot>, JellyfinError> {
+        self.ensure_initialized().await?;
         sqlx::query_as(
             "SELECT id, refreshed_at FROM jellyfin_catalog_snapshots
              WHERE source_id = ? AND active = 1",
@@ -56,6 +71,7 @@ impl Catalog {
     }
 
     pub async fn begin(&self, source: &str) -> Result<i64, JellyfinError> {
+        self.ensure_initialized().await?;
         sqlx::query_scalar(
             "INSERT INTO jellyfin_catalog_snapshots (source_id) VALUES (?) RETURNING id",
         )
@@ -73,7 +89,11 @@ impl Catalog {
             .iter()
             .map(|entry| serde_json::to_string(&entry.item).map_err(|_| JellyfinError::invalid()))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut transaction = self.pool.begin().await.map_err(storage_error)?;
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(storage_error)?;
         let staging: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM jellyfin_catalog_snapshots WHERE id = ? AND refreshed_at IS NULL)",
         )
@@ -83,6 +103,30 @@ impl Catalog {
         .map_err(storage_error)?;
         if !staging {
             return Err(JellyfinError::invalid());
+        }
+        let album_ids = page
+            .iter()
+            .filter_map(|entry| entry.item.album_id.as_deref())
+            .collect::<HashSet<_>>();
+        let mut albums = HashMap::<String, String>::new();
+        if !album_ids.is_empty() {
+            let mut lookup = QueryBuilder::<Sqlite>::new(
+                "SELECT item_id, title FROM jellyfin_catalog_items
+                 WHERE kind = 'albums' AND snapshot_id = ",
+            );
+            lookup.push_bind(snapshot).push(" AND item_id IN (");
+            let mut ids = lookup.separated(", ");
+            for id in album_ids {
+                ids.push_bind(id);
+            }
+            ids.push_unseparated(")");
+            albums = lookup
+                .build_query_as()
+                .fetch_all(&mut *transaction)
+                .await
+                .map_err(storage_error)?
+                .into_iter()
+                .collect();
         }
         let mut rows = QueryBuilder::<Sqlite>::new(
             "INSERT INTO jellyfin_catalog_items
@@ -123,22 +167,41 @@ impl Catalog {
                     .collect::<Vec<_>>()
                     .join(" ")
             };
-            documents.push((rowid, None, item, artist_text));
-            for credit in &item.artists {
-                // Only a particular credit's own name can make that credit match.
-                documents.push((rowid, Some(credit.id.as_str()), item, credit.name.clone()));
+            // Keep both labels searchable when Jellyfin's album and track tags differ.
+            let canonical = item
+                .album_id
+                .as_ref()
+                .and_then(|id| albums.get(id).map(String::as_str))
+                .filter(|name| !name.is_empty());
+            let album = if item.album.is_empty() {
+                canonical.unwrap_or_default()
+            } else {
+                item.album.as_str()
+            };
+            for album in std::iter::once(album).chain(canonical.filter(|name| *name != album)) {
+                documents.push((rowid, None, item, artist_text.clone(), album));
+                for credit in &item.artists {
+                    // Only a particular credit's own name can make that credit match.
+                    documents.push((
+                        rowid,
+                        Some(credit.id.as_str()),
+                        item,
+                        credit.name.clone(),
+                        album,
+                    ));
+                }
             }
         }
         for batch in documents.chunks(200) {
             let mut rows = QueryBuilder::<Sqlite>::new(
                 "INSERT INTO jellyfin_catalog_documents (item_rowid, artist_id, title, artist, album) ",
             );
-            rows.push_values(batch, |mut row, (rowid, artist_id, item, artist)| {
+            rows.push_values(batch, |mut row, (rowid, artist_id, item, artist, album)| {
                 row.push_bind(*rowid)
                     .push_bind(*artist_id)
                     .push_bind(&item.name)
                     .push_bind(artist)
-                    .push_bind(&item.album);
+                    .push_bind(*album);
             });
             rows.build()
                 .execute(&mut *transaction)
@@ -187,6 +250,7 @@ impl Catalog {
         item_id: &str,
         kind: &str,
     ) -> Result<Option<MusicItem>, JellyfinError> {
+        self.ensure_initialized().await?;
         let metadata: Option<String> = sqlx::query_scalar(
             "SELECT item.metadata FROM jellyfin_catalog_snapshots AS snapshot
              JOIN jellyfin_catalog_items AS item ON item.snapshot_id = snapshot.id
@@ -206,6 +270,7 @@ impl Catalog {
         scope: Scope<'_>,
         query: &MusicQuery,
     ) -> Result<Option<MusicPage>, JellyfinError> {
+        self.ensure_initialized().await?;
         let mut transaction = self.pool.begin().await.map_err(storage_error)?;
         let snapshot: Option<i64> = sqlx::query_scalar(
             "SELECT id FROM jellyfin_catalog_snapshots WHERE source_id = ? AND active = 1",
@@ -229,7 +294,7 @@ impl Catalog {
             );
         }
         sql.push(
-            "matches AS MATERIALIZED (
+            "matches AS NOT MATERIALIZED (
                     SELECT item.rowid, item.item_id, item.title, item.disc_number, item.track_number
                     FROM jellyfin_catalog_items AS item
                     WHERE item.snapshot_id = ",
@@ -238,7 +303,7 @@ impl Catalog {
         .push(" AND item.kind = ")
         .push_bind(&query.kind);
         if expression.is_some() {
-            sql.push(" AND item.item_id IN (SELECT id FROM candidates)");
+            sql.push(" AND item.rowid IN (SELECT rowid FROM candidates)");
         }
         if let Some(album) = scope.album {
             sql.push(" AND item.album_id = ").push_bind(album);
@@ -270,14 +335,22 @@ impl Catalog {
         } else {
             "result.title COLLATE NOCASE, result.item_id"
         };
+        let count_from = if expression.is_some() && scope.album.is_none() && scope.artist.is_none()
+        {
+            "candidates"
+        } else {
+            "matches"
+        };
         sql.push("), page AS (SELECT * FROM matches AS result ORDER BY ")
             .push(order)
             .push(" LIMIT ")
             .push_bind(i64::from(query.limit))
             .push(" OFFSET ")
             .push_bind(i64::from(query.offset))
+            .push(") SELECT (SELECT COUNT(*) FROM ")
+            .push(count_from)
             .push(
-                ") SELECT (SELECT COUNT(*) FROM matches), item.metadata
+                "), item.metadata
                    FROM (SELECT 1) LEFT JOIN page AS result ON TRUE
                    LEFT JOIN jellyfin_catalog_items AS item ON item.rowid = result.rowid
                    ORDER BY ",
@@ -320,66 +393,42 @@ fn search_candidates(
     expression: &str,
     inside_album: bool,
 ) {
-    sql.push(
-        "hits AS MATERIALIZED (
-           SELECT item.item_id, item.kind, item.album_id, document.artist_id
-           FROM jellyfin_catalog_fts
+    sql.push("candidates(rowid) AS MATERIALIZED (");
+    if kind != "tracks" {
+        sql.push("SELECT target.rowid FROM jellyfin_catalog_items AS target JOIN (");
+    }
+    let projection = match kind {
+        "tracks" => "item.rowid",
+        "albums" => "CASE WHEN item.kind = 'albums' THEN item.item_id ELSE item.album_id END",
+        _ => "CASE WHEN item.kind = 'artists' THEN item.item_id ELSE document.artist_id END",
+    };
+    sql.push("SELECT DISTINCT ")
+        .push(projection)
+        .push(
+            " AS hit FROM jellyfin_catalog_fts
            JOIN jellyfin_catalog_documents AS document ON document.rowid = jellyfin_catalog_fts.rowid
            JOIN jellyfin_catalog_items AS item ON item.rowid = document.item_rowid
            WHERE jellyfin_catalog_fts MATCH ",
-    )
-    .push_bind(if inside_album {
-        format!("{{title artist}} : ({expression})")
-    } else {
-        expression.to_owned()
-    })
-    .push(" AND item.snapshot_id = ")
-    .push_bind(snapshot)
-    .push("), ");
-
-    // Only an album's title can lift all its tracks. An artist on one track
-    // must not make the rest of a compilation match.
-    if !inside_album && kind != "albums" {
-        sql.push(
-            "album_hits AS MATERIALIZED (
-               SELECT DISTINCT item.item_id FROM jellyfin_catalog_fts
-               JOIN jellyfin_catalog_documents AS document ON document.rowid = jellyfin_catalog_fts.rowid
-               JOIN jellyfin_catalog_items AS item ON item.rowid = document.item_rowid
-               WHERE item.kind = 'albums' AND document.artist_id IS NULL
-               AND jellyfin_catalog_fts MATCH ",
         )
-        .push_bind(format!("title : ({expression})"))
+        .push_bind(if inside_album {
+            format!("{{title artist}} : ({expression})")
+        } else {
+            expression.to_owned()
+        })
         .push(" AND item.snapshot_id = ")
-        .push_bind(snapshot)
-        .push("), ");
-    }
-
-    sql.push("candidates(id) AS (SELECT item_id FROM hits WHERE kind = ")
-        .push_bind(kind.to_owned());
+        .push_bind(snapshot);
     match kind {
+        "tracks" => sql.push(" AND item.kind = 'tracks' AND document.artist_id IS NULL"),
         "albums" => {
-            sql.push(" UNION SELECT album_id FROM hits WHERE kind = 'tracks'");
+            sql.push(" AND item.kind IN ('albums', 'tracks') AND document.artist_id IS NULL")
         }
-        "artists" => {
-            sql.push(" UNION SELECT artist_id FROM hits WHERE artist_id IS NOT NULL");
-            if !inside_album {
-                sql.push(
-                    " UNION SELECT credit.artist_id FROM jellyfin_catalog_items AS track
-                      JOIN jellyfin_catalog_documents AS credit ON credit.item_rowid = track.rowid
-                      WHERE track.kind = 'tracks' AND credit.artist_id IS NOT NULL AND track.snapshot_id = ",
-                )
-                .push_bind(snapshot)
-                .push(" AND track.album_id IN (SELECT item_id FROM album_hits)");
-            }
-        }
-        _ if !inside_album => {
-            sql.push(
-                " UNION SELECT item_id FROM jellyfin_catalog_items
-                  WHERE kind = 'tracks' AND album_id IN (SELECT item_id FROM album_hits) AND snapshot_id = ",
-            )
-            .push_bind(snapshot);
-        }
-        _ => {}
+        _ => sql.push(" AND (item.kind = 'artists' OR document.artist_id IS NOT NULL)"),
+    };
+    if kind != "tracks" {
+        sql.push(") AS matched ON matched.hit = target.item_id WHERE target.snapshot_id = ")
+            .push_bind(snapshot)
+            .push(" AND target.kind = ")
+            .push_bind(kind.to_owned());
     }
     sql.push("), ");
 }

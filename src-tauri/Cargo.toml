@@ -33,7 +33,7 @@ unicode-normalization = "0.1.25"
 md5 = "0.8.0"
 sha2 = "0.10.9"
 notify = "8.2.0"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "rustls-tls", "stream"] }
 tempfile = "3.27.0"
 
 [dev-dependencies]

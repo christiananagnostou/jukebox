@@ -71,7 +71,7 @@ enum MusicRootSource {
     #[cfg(test)]
     Fixed(String),
     #[cfg(test)]
-    Fixture(crate::jellyfin::JellyfinState),
+    Fixture(Arc<crate::jellyfin::JellyfinState>),
 }
 
 #[derive(Debug, Serialize)]
@@ -384,7 +384,7 @@ impl HttpState {
             #[cfg(test)]
             MusicRootSource::Fixed(_) => crate::jellyfin::JellyfinState::default(),
             #[cfg(test)]
-            MusicRootSource::Fixture(jellyfin) => jellyfin.clone(),
+            MusicRootSource::Fixture(jellyfin) => jellyfin.as_ref().clone(),
         }
     }
     fn new(app: tauri::AppHandle) -> Result<Self, String> {
@@ -459,7 +459,7 @@ pub(crate) fn fixture_router(
     router(HttpState {
         pool: library.pool(),
         library,
-        music_root: MusicRootSource::Fixture(jellyfin),
+        music_root: MusicRootSource::Fixture(Arc::new(jellyfin)),
     })
 }
 
