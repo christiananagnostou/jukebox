@@ -1,4 +1,7 @@
 use super::query::{LibraryError, MAX_PAGE_SIZE};
+use crate::jellyfin::JellyfinState;
+use crate::music_source::JellyfinItemRef;
+use crate::playback::MAX_CONTEXT_TRACKS;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
@@ -8,6 +11,9 @@ use unicode_normalization::UnicodeNormalization;
 const ID_RANDOM_BYTES: usize = 16;
 const MAX_BATCH_SIZE: usize = 500;
 const MAX_NAME_CHARACTERS: usize = 200;
+const MAX_SEARCH_CHARACTERS: usize = 256;
+const MAX_SOURCE_SELECTION: usize = 500;
+const LOCAL_SOURCE: &str = "local";
 const MAX_OFFSET: u32 = 100_000;
 const MAX_PLAYLIST_ENTRIES: i64 = 100_000;
 const MAX_SONG_ID_BYTES: usize = 128;
@@ -20,6 +26,8 @@ const ENTRY_ID_PREFIX: &str = "entry_";
 pub struct PlaylistQuery {
     pub limit: u32,
     pub offset: u32,
+    pub q: String,
+    pub source_ids: Option<Vec<String>>,
 }
 
 impl Default for PlaylistQuery {
@@ -27,6 +35,8 @@ impl Default for PlaylistQuery {
         Self {
             limit: 50,
             offset: 0,
+            q: String::new(),
+            source_ids: None,
         }
     }
 }
@@ -36,6 +46,8 @@ impl Default for PlaylistQuery {
 pub struct PlaylistEntryQuery {
     pub limit: u32,
     pub offset: u32,
+    pub q: String,
+    pub jellyfin_sources: Vec<String>,
 }
 
 impl Default for PlaylistEntryQuery {
@@ -43,6 +55,8 @@ impl Default for PlaylistEntryQuery {
         Self {
             limit: 100,
             offset: 0,
+            q: String::new(),
+            jellyfin_sources: Vec::new(),
         }
     }
 }
@@ -69,6 +83,7 @@ pub struct PlaylistEntry {
     pub playlist_id: String,
     pub position: i64,
     pub song_id: String,
+    pub source_id: String,
     pub title: String,
 }
 
@@ -90,6 +105,14 @@ pub struct PlaylistEntryPage {
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistMutation {
     pub affected: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistPlayback {
+    pub track_ids: Vec<String>,
+    pub index: usize,
+    pub limited: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -181,11 +204,12 @@ fn validate_song_ids(song_ids: &[String]) -> Result<(), LibraryError> {
     if song_ids.is_empty()
         || song_ids.len() > MAX_BATCH_SIZE
         || song_ids.iter().any(|id| {
-            id.is_empty()
-                || id.len() > MAX_SONG_ID_BYTES
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            JellyfinItemRef::parse(id).is_none()
+                && (id.is_empty()
+                    || id.len() > MAX_SONG_ID_BYTES
+                    || !id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
         })
     {
         return Err(LibraryError::invalid_query(
@@ -291,6 +315,9 @@ fn entry_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistEntry, Librar
         song_id: row
             .try_get("song_id")
             .map_err(|_| LibraryError::database())?,
+        source_id: row
+            .try_get("source_id")
+            .map_err(|_| LibraryError::database())?,
         title: row.try_get("title").map_err(|_| LibraryError::database())?,
     })
 }
@@ -331,31 +358,88 @@ pub(crate) async fn create_playlist(
     summary_by_id(pool, &id).await
 }
 
+fn playlist_filter(builder: &mut QueryBuilder<'_, Sqlite>, q: &str, sources: Option<&[String]>) {
+    builder.push(" WHERE 1 = 1");
+    if !q.is_empty() {
+        builder
+            .push(" AND instr(playlists.name_key, ")
+            .push_bind(q.to_owned())
+            .push(") > 0");
+    }
+    if let Some(sources) = sources {
+        builder.push(
+            " AND ((playlists.kind = 'manual' AND NOT EXISTS (
+                       SELECT 1 FROM playlist_entries WHERE playlist_id = playlists.id
+                    ))",
+        );
+        if sources.iter().any(|id| id == LOCAL_SOURCE) {
+            builder.push(" OR playlists.kind = 'smart'");
+        }
+        if !sources.is_empty() {
+            builder.push(
+                " OR EXISTS (
+                SELECT 1 FROM playlist_entries
+                WHERE playlist_id = playlists.id AND source_id IN (",
+            );
+            let mut ids = builder.separated(", ");
+            for source in sources {
+                ids.push_bind(source.to_owned());
+            }
+            ids.push_unseparated("))");
+        }
+        builder.push(")");
+    }
+}
+
 pub(crate) async fn list_playlists(
     pool: &SqlitePool,
     query: PlaylistQuery,
 ) -> Result<PlaylistPage, LibraryError> {
     let (limit, offset) = normalize_page(query.limit, query.offset)?;
+    let q = query
+        .q
+        .trim()
+        .nfkc()
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    let sources = query.source_ids.as_deref();
+    if q.chars().count() > MAX_SEARCH_CHARACTERS
+        || sources.is_some_and(|ids| {
+            ids.len() > MAX_SOURCE_SELECTION || ids.iter().any(|id| id.len() > 100)
+        })
+    {
+        return Err(LibraryError::invalid_query(
+            "The playlist filter is too large.",
+        ));
+    }
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
-    let total = sqlx::query_scalar("SELECT COUNT(*) FROM playlists")
+    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM playlists");
+    playlist_filter(&mut count, &q, sources);
+    let total = count
+        .build_query_scalar()
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-    let rows = sqlx::query(
+
+    let mut rows = QueryBuilder::<Sqlite>::new(
         "SELECT playlists.id, playlists.name, playlists.kind, playlists.created_at,
-                playlists.updated_at, COUNT(playlist_entries.id) AS entry_count
-         FROM playlists
-         LEFT JOIN playlist_entries ON playlist_entries.playlist_id = playlists.id
-         GROUP BY playlists.id
-         ORDER BY playlists.updated_at DESC, playlists.name COLLATE NOCASE,
-                  playlists.name COLLATE BINARY, playlists.id
-         LIMIT ? OFFSET ?",
+                playlists.updated_at, (SELECT COUNT(*) FROM playlist_entries
+                  WHERE playlist_id = playlists.id) AS entry_count
+         FROM playlists",
+    );
+    playlist_filter(&mut rows, &q, sources);
+    rows.push(
+        " ORDER BY playlists.updated_at DESC, playlists.name COLLATE NOCASE,
+                  playlists.name COLLATE BINARY, playlists.id LIMIT ",
     )
-    .bind(i64::from(limit))
-    .bind(i64::from(offset))
-    .fetch_all(&mut *transaction)
-    .await
-    .map_err(|_| LibraryError::database())?;
+    .push_bind(i64::from(limit))
+    .push(" OFFSET ")
+    .push_bind(i64::from(offset));
+    let rows = rows
+        .build()
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|_| LibraryError::database())?;
     transaction
         .commit()
         .await
@@ -437,8 +521,8 @@ pub(crate) async fn duplicate_playlist(
 
     let mut after_position = -1_i64;
     loop {
-        let rows = sqlx::query_as::<_, (String, i64, String, String, String, String)>(
-            "SELECT song_id, position, title_snapshot, artist_snapshot, album_snapshot, added_at
+        let rows = sqlx::query_as::<_, (String, i64, String, String, String, String, String)>(
+            "SELECT song_id, position, title_snapshot, artist_snapshot, album_snapshot, added_at, source_id
              FROM playlist_entries
              WHERE playlist_id = ? AND position > ?
              ORDER BY position, id
@@ -461,12 +545,12 @@ pub(crate) async fn duplicate_playlist(
         let mut insert = QueryBuilder::<Sqlite>::new(
             "INSERT INTO playlist_entries (
                id, playlist_id, song_id, position, title_snapshot, artist_snapshot,
-               album_snapshot, added_at
+               album_snapshot, added_at, source_id
              ) ",
         );
         insert.push_values(
             copies,
-            |mut values, (entry_id, (song_id, position, title, artist, album, added_at))| {
+            |mut values, (entry_id, (song_id, position, title, artist, album, added_at, source_id))| {
                 values
                     .push_bind(entry_id)
                     .push_bind(&duplicated_id)
@@ -475,7 +559,8 @@ pub(crate) async fn duplicate_playlist(
                     .push_bind(title)
                     .push_bind(artist)
                     .push_bind(album)
-                    .push_bind(added_at);
+                    .push_bind(added_at)
+                    .push_bind(source_id);
             },
         );
         insert
@@ -510,11 +595,18 @@ async fn ensure_playlist(
     }
 }
 
+struct TrackSnapshot {
+    source_id: String,
+    title: String,
+    artist: String,
+    album: String,
+}
+
 async fn load_playlist_snapshots(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
     song_ids: &HashSet<String>,
     available_only: bool,
-) -> Result<HashMap<String, (String, String, String)>, LibraryError> {
+) -> Result<HashMap<String, TrackSnapshot>, LibraryError> {
     let mut snapshots = HashMap::with_capacity(song_ids.len());
     for chunk in song_ids.iter().collect::<Vec<_>>().chunks(MAX_BATCH_SIZE) {
         let mut query =
@@ -537,20 +629,21 @@ async fn load_playlist_snapshots(
             let song_id: String = row.try_get("id").map_err(|_| LibraryError::database())?;
             snapshots.insert(
                 song_id,
-                (
-                    bounded_snapshot(
+                TrackSnapshot {
+                    source_id: LOCAL_SOURCE.to_owned(),
+                    title: bounded_snapshot(
                         row.try_get::<String, _>("title")
                             .map_err(|_| LibraryError::database())?,
                     ),
-                    bounded_snapshot(
+                    artist: bounded_snapshot(
                         row.try_get::<String, _>("artist")
                             .map_err(|_| LibraryError::database())?,
                     ),
-                    bounded_snapshot(
+                    album: bounded_snapshot(
                         row.try_get::<String, _>("album")
                             .map_err(|_| LibraryError::database())?,
                     ),
-                ),
+                },
             );
         }
     }
@@ -562,40 +655,35 @@ async fn insert_playlist_rows(
     playlist_id: &str,
     start: i64,
     song_ids: &[String],
-    snapshots: &HashMap<String, (String, String, String)>,
+    snapshots: &HashMap<String, TrackSnapshot>,
 ) -> Result<(), LibraryError> {
     for (chunk_index, chunk) in song_ids.chunks(MAX_BATCH_SIZE).enumerate() {
         let mut rows = Vec::with_capacity(chunk.len());
         for (offset, song_id) in chunk.iter().enumerate() {
-            let (title, artist, album) =
-                snapshots.get(song_id).ok_or_else(LibraryError::database)?;
+            let snapshot = snapshots.get(song_id).ok_or_else(LibraryError::database)?;
             rows.push((
                 generated_id(ENTRY_ID_PREFIX)?,
                 song_id.clone(),
                 start + (chunk_index * MAX_BATCH_SIZE + offset) as i64,
-                title.clone(),
-                artist.clone(),
-                album.clone(),
+                snapshot,
             ));
         }
         let mut insert = QueryBuilder::<Sqlite>::new(
             "INSERT INTO playlist_entries (
-               id, playlist_id, song_id, position, title_snapshot, artist_snapshot, album_snapshot
+               id, playlist_id, song_id, position, title_snapshot, artist_snapshot, album_snapshot, source_id
              ) ",
         );
-        insert.push_values(
-            rows,
-            |mut values, (id, song_id, position, title, artist, album)| {
-                values
-                    .push_bind(id)
-                    .push_bind(playlist_id)
-                    .push_bind(song_id)
-                    .push_bind(position)
-                    .push_bind(title)
-                    .push_bind(artist)
-                    .push_bind(album);
-            },
-        );
+        insert.push_values(rows, |mut values, (id, song_id, position, snapshot)| {
+            values
+                .push_bind(id)
+                .push_bind(playlist_id)
+                .push_bind(song_id)
+                .push_bind(position)
+                .push_bind(&snapshot.title)
+                .push_bind(&snapshot.artist)
+                .push_bind(&snapshot.album)
+                .push_bind(&snapshot.source_id);
+        });
         insert
             .build()
             .execute(&mut **transaction)
@@ -609,39 +697,88 @@ pub(crate) async fn add_playlist_entries(
     pool: &SqlitePool,
     playlist_id: String,
     song_ids: Vec<String>,
+    jellyfin: &JellyfinState,
 ) -> Result<PlaylistMutation, LibraryError> {
     validate_playlist_id(&playlist_id)?;
     validate_song_ids(&song_ids)?;
-    let unique_song_ids = song_ids.iter().cloned().collect::<HashSet<_>>();
+    let unique: HashSet<_> = song_ids.iter().cloned().collect();
+    let (remote, local): (Vec<_>, Vec<_>) = unique
+        .into_iter()
+        .partition(|id| JellyfinItemRef::parse(id).is_some());
+
+    // Provider I/O occurs before beginning the SQLite write transaction.
+    let mut snapshots = jellyfin
+        .playlist_tracks(&remote)
+        .await
+        .map_err(|error| LibraryError {
+            code: error.code.to_owned(),
+            message: error.message.to_owned(),
+        })?
+        .into_iter()
+        .map(|(id, (source_id, track))| {
+            (
+                id,
+                TrackSnapshot {
+                    source_id,
+                    title: bounded_snapshot(track.name),
+                    artist: bounded_snapshot(track.artist),
+                    album: bounded_snapshot(track.album),
+                },
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    if snapshots.len() != remote.len() {
+        return Err(LibraryError::invalid_query(
+            "One or more Jellyfin tracks are no longer available.",
+        ));
+    }
+    append_playlist_entries(
+        pool,
+        &playlist_id,
+        &song_ids,
+        &local.into_iter().collect(),
+        &mut snapshots,
+    )
+    .await
+}
+
+async fn append_playlist_entries(
+    pool: &SqlitePool,
+    playlist_id: &str,
+    song_ids: &[String],
+    local_ids: &HashSet<String>,
+    snapshots: &mut HashMap<String, TrackSnapshot>,
+) -> Result<PlaylistMutation, LibraryError> {
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
-    ensure_playlist(&mut *transaction, &playlist_id).await?;
+    ensure_playlist(&mut *transaction, playlist_id).await?;
     let existing_count: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM playlist_entries WHERE playlist_id = ?")
-            .bind(&playlist_id)
+            .bind(playlist_id)
             .fetch_one(&mut *transaction)
             .await
             .map_err(|_| LibraryError::database())?;
     ensure_playlist_capacity(existing_count, song_ids.len())?;
-    let snapshots = load_playlist_snapshots(&mut transaction, &unique_song_ids, false).await?;
-    if snapshots.len() != unique_song_ids.len() {
+    let local_snapshots = load_playlist_snapshots(&mut transaction, local_ids, false).await?;
+    if local_snapshots.len() != local_ids.len() {
         return Err(LibraryError::invalid_query(
             "Every playlist track must exist in the catalog when it is added.",
         ));
     }
 
+    snapshots.extend(local_snapshots);
     let start: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(position) + 1, 0) FROM playlist_entries WHERE playlist_id = ?",
     )
-    .bind(&playlist_id)
+    .bind(playlist_id)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|_| LibraryError::database())?;
-    insert_playlist_rows(&mut transaction, &playlist_id, start, &song_ids, &snapshots).await?;
+    insert_playlist_rows(&mut transaction, playlist_id, start, song_ids, snapshots).await?;
     sqlx::query(
         "UPDATE playlists SET updated_at = STRFTIME('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = ?",
     )
-    .bind(&playlist_id)
+    .bind(playlist_id)
     .execute(&mut *transaction)
     .await
     .map_err(|_| LibraryError::database())?;
@@ -686,6 +823,46 @@ pub(crate) async fn create_imported_playlist(
     Ok(summary)
 }
 
+fn playlist_entry_filter(
+    builder: &mut QueryBuilder<'_, Sqlite>,
+    playlist_id: &str,
+    q: &str,
+    jellyfin_sources: &[String],
+) {
+    builder
+        .push(
+            " FROM playlist_entries AS entries
+          LEFT JOIN songs ON entries.source_id = 'local' AND songs.id = entries.song_id
+          WHERE entries.playlist_id = ",
+        )
+        .push_bind(playlist_id.to_owned());
+    if q.is_empty() {
+        return;
+    }
+    builder.push(" AND (entries.source_id = 'local'");
+    if !jellyfin_sources.is_empty() {
+        builder.push(" OR entries.source_id IN (");
+        let mut ids = builder.separated(", ");
+        for source in jellyfin_sources {
+            ids.push_bind(source.to_owned());
+        }
+        ids.push_unseparated(")");
+    }
+    builder.push(") AND (");
+    for (index, column) in ["title", "artist", "album"].into_iter().enumerate() {
+        if index > 0 {
+            builder.push(" OR ");
+        }
+        builder
+            .push(format!(
+                "instr(LOWER(COALESCE(songs.{column}, entries.{column}_snapshot)), "
+            ))
+            .push_bind(q.to_owned())
+            .push(") > 0");
+    }
+    builder.push(")");
+}
+
 pub(crate) async fn list_playlist_entries(
     pool: &SqlitePool,
     playlist_id: String,
@@ -693,32 +870,43 @@ pub(crate) async fn list_playlist_entries(
 ) -> Result<PlaylistEntryPage, LibraryError> {
     validate_playlist_id(&playlist_id)?;
     let (limit, offset) = normalize_page(query.limit, query.offset)?;
+    let q = query.q.trim().to_lowercase();
+    if q.chars().count() > MAX_SEARCH_CHARACTERS
+        || query.jellyfin_sources.len() > MAX_SOURCE_SELECTION
+        || query.jellyfin_sources.iter().any(|id| id.len() > 100)
+    {
+        return Err(LibraryError::invalid_query(
+            "The playlist search is too large.",
+        ));
+    }
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
     ensure_playlist(&mut *transaction, &playlist_id).await?;
-    let total = sqlx::query_scalar("SELECT COUNT(*) FROM playlist_entries WHERE playlist_id = ?")
-        .bind(&playlist_id)
+    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*)");
+    playlist_entry_filter(&mut count, &playlist_id, &q, &query.jellyfin_sources);
+    let total = count
+        .build_query_scalar()
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-    let rows = sqlx::query(
+    let mut rows = QueryBuilder::<Sqlite>::new(
         "SELECT entries.id, entries.playlist_id, entries.song_id, entries.position,
-                entries.added_at,
-                COALESCE(songs.title, entries.title_snapshot) AS title,
-                COALESCE(songs.artist, entries.artist_snapshot) AS artist,
-                COALESCE(songs.album, entries.album_snapshot) AS album,
-                CASE WHEN songs.id IS NULL THEN 'missing' ELSE songs.availability END AS availability
-         FROM playlist_entries AS entries
-         LEFT JOIN songs ON songs.id = entries.song_id
-         WHERE entries.playlist_id = ?
-         ORDER BY entries.position, entries.id
-         LIMIT ? OFFSET ?",
-    )
-    .bind(&playlist_id)
-    .bind(i64::from(limit))
-    .bind(i64::from(offset))
-    .fetch_all(&mut *transaction)
-    .await
-    .map_err(|_| LibraryError::database())?;
+                entries.added_at, entries.source_id,
+                CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.title, entries.title_snapshot) END AS title,
+                CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.artist, entries.artist_snapshot) END AS artist,
+                CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.album, entries.album_snapshot) END AS album,
+                CASE WHEN entries.source_id <> 'local' THEN 'unverified'
+                     WHEN songs.id IS NULL THEN 'missing' ELSE songs.availability END AS availability"
+    );
+    playlist_entry_filter(&mut rows, &playlist_id, &q, &query.jellyfin_sources);
+    rows.push(" ORDER BY entries.position, entries.id LIMIT ")
+        .push_bind(i64::from(limit))
+        .push(" OFFSET ")
+        .push_bind(i64::from(offset));
+    let rows = rows
+        .build()
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|_| LibraryError::database())?;
     transaction
         .commit()
         .await
@@ -729,6 +917,70 @@ pub(crate) async fn list_playlist_entries(
             .map(entry_from_row)
             .collect::<Result<Vec<_>, _>>()?,
         total,
+    })
+}
+
+pub(crate) async fn playlist_playback(
+    pool: &SqlitePool,
+    playlist_id: String,
+    entry_id: String,
+) -> Result<PlaylistPlayback, LibraryError> {
+    validate_playlist_id(&playlist_id)?;
+    validate_entry_ids(std::slice::from_ref(&entry_id))?;
+    let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
+    ensure_playlist(&mut *transaction, &playlist_id).await?;
+
+    // Jellyfin references remain in order and acquire availability when played.
+    const PLAYABLE: &str = " FROM playlist_entries AS entries
+        LEFT JOIN songs ON entries.source_id = 'local' AND songs.id = entries.song_id
+        WHERE entries.playlist_id = ? AND (entries.source_id <> 'local' OR songs.availability = 'available')";
+
+    let selected = sqlx::query_as::<_, (i64, String)>(&format!(
+        "SELECT entries.position, entries.song_id{PLAYABLE} AND entries.id = ?"
+    ))
+    .bind(&playlist_id)
+    .bind(entry_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|_| LibraryError::database())?
+    .ok_or_else(|| LibraryError::invalid_query("That playlist entry is no longer available."))?;
+    let before: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*){PLAYABLE} AND entries.position < ?"
+    ))
+    .bind(&playlist_id)
+    .bind(selected.0)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| LibraryError::database())?;
+    let offset = if before as usize >= MAX_CONTEXT_TRACKS {
+        before
+    } else {
+        0
+    };
+    let index = (before - offset) as usize;
+    let mut track_ids: Vec<String> = sqlx::query_scalar(&format!(
+        "SELECT entries.song_id{PLAYABLE}
+         ORDER BY entries.position, entries.id LIMIT ? OFFSET ?"
+    ))
+    .bind(&playlist_id)
+    .bind(MAX_CONTEXT_TRACKS as i64 + 1)
+    .bind(offset)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|_| LibraryError::database())?;
+    let limited = offset > 0 || track_ids.len() > MAX_CONTEXT_TRACKS;
+    track_ids.truncate(MAX_CONTEXT_TRACKS);
+    if track_ids.get(index) != Some(&selected.1) {
+        return Err(LibraryError::database());
+    }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| LibraryError::database())?;
+    Ok(PlaylistPlayback {
+        track_ids,
+        index,
+        limited,
     })
 }
 
@@ -881,6 +1133,11 @@ mod tests {
             .run(&pool)
             .await
             .expect("migrate playlist fixture");
+        seed_local_tracks(&pool).await;
+        pool
+    }
+
+    async fn seed_local_tracks(pool: &SqlitePool) {
         for id in ["one", "two"] {
             sqlx::query(
                 "INSERT INTO songs (
@@ -894,11 +1151,253 @@ mod tests {
             .bind(format!("/music/{id}.flac"))
             .bind(format!("{id}.flac"))
             .bind(format!("Track {id}"))
-            .execute(&pool)
+            .execute(pool)
             .await
             .expect("insert playlist fixture song");
         }
-        pool
+    }
+
+    #[test]
+    fn mixed_playlist_migration_and_restart_preserve_each_occurrence() {
+        tauri::async_runtime::block_on(async {
+            const REMOTE_ID: &str = "jf_0123456789abcdef0123456789abcdef_a1_ab";
+            const SOURCE_ID: &str = "jf_0123456789abcdef0123456789abcdef_a1";
+            let directory = tempfile::tempdir().unwrap();
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(directory.path().join("playlists.sqlite"))
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options.clone())
+                .await
+                .unwrap();
+            let legacy = sqlx::migrate::Migrator {
+                migrations: std::borrow::Cow::Owned(
+                    crate::database::NATIVE_MIGRATOR
+                        .iter()
+                        .filter(|migration| migration.version <= 16)
+                        .cloned()
+                        .collect(),
+                ),
+                ..sqlx::migrate::Migrator::DEFAULT
+            };
+            legacy.run(&pool).await.unwrap();
+            seed_local_tracks(&pool).await;
+            let title = "Mixed Playlist";
+            let playlist = create_playlist(&pool, title.to_owned()).await.unwrap();
+            let local_id = generated_id(ENTRY_ID_PREFIX).unwrap();
+            sqlx::query("INSERT INTO playlist_entries
+                (id, playlist_id, song_id, position, title_snapshot, artist_snapshot, album_snapshot)
+                VALUES (?, ?, 'one', 0, 'Old local title', 'Local artist', 'Local album')")
+                .bind(&local_id).bind(&playlist.id).execute(&pool).await.unwrap();
+
+            crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+            let mut snapshots = HashMap::from([(
+                REMOTE_ID.to_owned(),
+                TrackSnapshot {
+                    source_id: SOURCE_ID.to_owned(),
+                    title: "Stored provider title".to_owned(),
+                    artist: "Provider artist".to_owned(),
+                    album: "Provider album".to_owned(),
+                },
+            )]);
+            let track_ids = [REMOTE_ID, "two", REMOTE_ID].map(str::to_owned);
+            append_playlist_entries(
+                &pool,
+                &playlist.id,
+                &track_ids,
+                &HashSet::from(["two".to_owned()]),
+                &mut snapshots,
+            )
+            .await
+            .unwrap();
+            let empty = create_playlist(&pool, "New playlist".to_owned())
+                .await
+                .unwrap();
+            let first =
+                list_playlist_entries(&pool, playlist.id.clone(), PlaylistEntryQuery::default())
+                    .await
+                    .unwrap();
+            let ids: Vec<_> = first.items.iter().map(|entry| entry.id.clone()).collect();
+            assert_eq!(ids[0], local_id);
+            assert_ne!(ids[1], ids[3]);
+            assert_eq!(first.items[0].source_id, LOCAL_SOURCE);
+            assert_eq!(first.items[1].source_id, SOURCE_ID);
+            assert_eq!(first.items[1].availability, "unverified");
+            assert_eq!(first.items[1].title, "");
+            let snapshot: String =
+                sqlx::query_scalar("SELECT title_snapshot FROM playlist_entries WHERE id = ?")
+                    .bind(&ids[1])
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(snapshot, "Stored provider title");
+
+            for (source, expected) in [
+                (LOCAL_SOURCE, true),
+                (SOURCE_ID, true),
+                ("different-source", false),
+            ] {
+                let result = list_playlists(
+                    &pool,
+                    PlaylistQuery {
+                        source_ids: Some(vec![source.to_owned()]),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                assert!(result.items.iter().any(|item| item.id == empty.id));
+                assert_eq!(
+                    result.items.iter().any(|item| item.id == playlist.id),
+                    expected
+                );
+                assert_eq!(result.total, if expected { 2 } else { 1 });
+                assert_eq!(
+                    result
+                        .items
+                        .iter()
+                        .find(|item| item.id == playlist.id)
+                        .map(|item| item.entry_count),
+                    expected.then_some(4)
+                );
+            }
+            let named = list_playlists(
+                &pool,
+                PlaylistQuery {
+                    q: " MIXED ".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                named.items,
+                vec![summary_by_id(&pool, &playlist.id).await.unwrap()]
+            );
+
+            for (sources, count) in [(vec![], 0), (vec![SOURCE_ID.to_owned()], 2)] {
+                let matches = list_playlist_entries(
+                    &pool,
+                    playlist.id.clone(),
+                    PlaylistEntryQuery {
+                        q: "stored provider".into(),
+                        jellyfin_sources: sources,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                assert_eq!(matches.total, count);
+                assert!(matches.items.iter().all(|entry| entry.title.is_empty()));
+            }
+
+            let original = playlist_playback(&pool, playlist.id.clone(), ids[3].clone())
+                .await
+                .unwrap();
+            assert_eq!(original.track_ids, ["one", REMOTE_ID, "two", REMOTE_ID]);
+            assert_eq!(original.index, 3);
+            move_playlist_entry(
+                &pool,
+                playlist.id.clone(),
+                ids[3].clone(),
+                PlaylistMoveDirection::Up,
+            )
+            .await
+            .unwrap();
+            remove_playlist_entries(&pool, playlist.id.clone(), vec![ids[1].clone()])
+                .await
+                .unwrap();
+            pool.close().await;
+
+            let reopened = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            let restored = list_playlist_entries(
+                &reopened,
+                playlist.id.clone(),
+                PlaylistEntryQuery::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                restored
+                    .items
+                    .iter()
+                    .map(|entry| &entry.id)
+                    .collect::<Vec<_>>(),
+                [&ids[0], &ids[3], &ids[2]]
+            );
+            let restored_order = playlist_playback(&reopened, playlist.id.clone(), ids[3].clone())
+                .await
+                .unwrap();
+            assert_eq!(restored_order.track_ids, ["one", REMOTE_ID, "two"]);
+            assert_eq!(restored_order.index, 1);
+            let rejected = add_playlist_entries(
+                &reopened,
+                playlist.id.clone(),
+                vec!["one".into(), REMOTE_ID.into()],
+                &JellyfinState::default(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(rejected.code, "disconnected");
+            assert_eq!(
+                list_playlist_entries(
+                    &reopened,
+                    playlist.id.clone(),
+                    PlaylistEntryQuery::default()
+                )
+                .await
+                .unwrap(),
+                restored
+            );
+            let copied = duplicate_playlist(&reopened, playlist.id, "Copy".to_owned())
+                .await
+                .unwrap();
+            let copy_entries =
+                list_playlist_entries(&reopened, copied.id, PlaylistEntryQuery::default())
+                    .await
+                    .unwrap();
+            assert_eq!(copy_entries.items[1].source_id, SOURCE_ID);
+            assert_eq!(copy_entries.items[1].song_id, REMOTE_ID);
+            assert_ne!(copy_entries.items[1].id, restored.items[1].id);
+        });
+    }
+
+    #[test]
+    fn selected_occurrences_beyond_the_playback_limit_start_a_bounded_window() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            let playlist = create_playlist(&pool, "Long playlist".to_owned())
+                .await
+                .unwrap();
+            sqlx::query("WITH RECURSIVE positions(value) AS (
+                    SELECT 0 UNION ALL SELECT value + 1 FROM positions WHERE value < 10004
+                ) INSERT INTO playlist_entries (
+                    id, playlist_id, song_id, position, title_snapshot, artist_snapshot, album_snapshot
+                ) SELECT printf('entry_%032x', value), ?, 'one', value, 'Track', '', '' FROM positions")
+                .bind(&playlist.id).execute(&pool).await.unwrap();
+
+            for (position, expected_index, length) in
+                [(0, 0, 10_000), (301, 301, 10_000), (10_002, 0, 3)]
+            {
+                let started = std::time::Instant::now();
+                let playback =
+                    playlist_playback(&pool, playlist.id.clone(), format!("entry_{position:032x}"))
+                        .await
+                        .unwrap();
+                eprintln!(
+                    "playlist_tracks=10005 selected={position} context={length} elapsed={:?}",
+                    started.elapsed()
+                );
+                assert_eq!(playback.index, expected_index);
+                assert_eq!(playback.track_ids.len(), length);
+                assert!(playback.limited);
+            }
+        });
     }
 
     #[test]
@@ -995,6 +1494,7 @@ mod tests {
                 &pool,
                 playlist.id.clone(),
                 vec!["one".to_owned(), "one".to_owned(), "two".to_owned()],
+                &JellyfinState::default(),
             )
             .await
             .expect("add duplicate playlist entries");
@@ -1006,6 +1506,7 @@ mod tests {
                 PlaylistEntryQuery {
                     limit: 2,
                     offset: 0,
+                    ..PlaylistEntryQuery::default()
                 },
             )
             .await
@@ -1059,6 +1560,7 @@ mod tests {
                 &pool,
                 source.id.clone(),
                 vec!["one".to_owned(), "one".to_owned(), "two".to_owned()],
+                &JellyfinState::default(),
             )
             .await
             .expect("populate source playlist");
@@ -1154,6 +1656,7 @@ mod tests {
                 &pool,
                 playlist.id.clone(),
                 vec!["one".to_owned(), "two".to_owned(), "one".to_owned()],
+                &JellyfinState::default(),
             )
             .await
             .expect("populate ordered playlist");
@@ -1260,12 +1763,18 @@ mod tests {
                 &pool,
                 source.id.clone(),
                 vec!["one".to_owned(); MAX_BATCH_SIZE],
+                &JellyfinState::default(),
             )
             .await
             .expect("add first source chunk");
-            add_playlist_entries(&pool, source.id.clone(), vec!["two".to_owned()])
-                .await
-                .expect("cross source chunk boundary");
+            add_playlist_entries(
+                &pool,
+                source.id.clone(),
+                vec!["two".to_owned()],
+                &JellyfinState::default(),
+            )
+            .await
+            .expect("cross source chunk boundary");
 
             let duplicated = duplicate_playlist(&pool, source.id.clone(), "Large copy".to_owned())
                 .await
@@ -1351,6 +1860,7 @@ mod tests {
                     &pool,
                     playlist.id.clone(),
                     vec!["one".to_owned(), "missing".to_owned()],
+                    &JellyfinState::default()
                 )
                 .await
                 .expect_err("reject missing batch member")

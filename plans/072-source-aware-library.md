@@ -55,13 +55,21 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - Both fixture browsers rendered local Albums using one album query and zero song queries before a held Jellyfin read settled. A newer search reached both sources before the older Jellyfin response was released. The 8,000-song fixture used fewer than 60 rendered song rows, including when navigating to track 541. Back restored the scope, scroll, focus, and search. Scope changes left the active track playing.
 - Source refresh retains confirmed rows until replacement. Tests exercise six refresh and search interleavings, independent cache invalidation, offset overlap at an unchanged total, and expiry while an exact Jellyfin collection is open. The legacy Jellyfin URLs still resolve.
 - The desktop suite passed 32 Chromium and WebKit cases. Computer Use confirmed matching column positions at 1280 × 720 and focus restoration after returning from an exact artist. The 100,000-track native reference reported 0.61 ms p95 for the first Songs page, 0.84 ms for search, and 80.15 ms for the first Albums page. These are local fixture results.
-- Mixed Jukebox-owned collections and iPhone source parity remain open.
+- Source-aware manual playlists are verified below. Mixed favorites and history, read-only provider playlists, and iPhone source parity remain open.
 
 ## Verified Songs playback continuation
 
 - A local or Jellyfin Songs selection starts from its loaded track window. The player captures the exact result query and follows it after you switch pages, change search, or change scope. It prefetches when eight tracks remain in the active window and requests at most 100 rows at a time, including one anchor.
 - Native extension checks the activation epoch and prior length before committing. Previously committed tracks retain their order and manual queue entries retain priority. The existing 10,000-track cap applies. An anchor mismatch, changed local catalog revision, changed total, duplicate ID, or changed Jellyfin authorization stops the extension with a recovery message.
 - Chromium and WebKit crossed from track 100 to track 101 after leaving Songs and changing search. Each run used one continuation read. Generated tests exercised held delivery with newer play, pause, and expiry, plus queue and shuffle invariants. The saved queue and confirmed track IDs retain their existing format across restarts. Future reads for an unfinished browse selection currently belong to the live desktop session.
+
+## Verified manual playlists
+
+- Migration 0017 adds a source ID to each saved occurrence. The migration fixture upgrades a real version-16 SQLite file, adds duplicate Jellyfin occurrences, moves and removes them independently, then reopens the file and verifies the retained IDs, positions, snapshots, and playback order. An unauthorized Jellyfin add leaves the entire batch unchanged.
+- The source picker filters the playlist list by membership. Empty lists remain reachable. Opening a playlist keeps all entries in authored order. Searching saved tracks changes the visible rows while selecting a match still plays its exact occurrence in the full order. Local smart rules retain their original behavior and are marked On this device.
+- Playlist rows read Jellyfin metadata only for the visible range and clear it when authorization changes. Both browsers played local audio while a Jellyfin metadata request was held, and restored the same remote occurrences after sign-in. The native fixture confirmed that a forbidden track lookup leaves the active Jellyfin session intact.
+- The native 10,005-entry fixture prepared contexts of up to 10,000 IDs in 10 to 22 ms across three selected positions in a debug build. An occurrence beyond the cap starts its own bounded window. M3U8 preview and export apply the same local-path eligibility check and count all remote occurrences as omitted.
+- The current layer covers Jukebox-owned manual playlists. Provider-owned lists still need compatibility tests against the authenticated ordered-items endpoint, including duplicate occurrences, mixed media, and forbidden responses. [Jellyfin playlist controller](https://github.com/jellyfin/jellyfin/blob/master/Jellyfin.Api/Controllers/PlaylistsController.cs)
 
 ## Delivery sequence
 

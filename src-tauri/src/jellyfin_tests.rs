@@ -880,3 +880,38 @@ fn expires_sessions_and_rejects_inflight_results_after_disconnect() {
         task.abort();
     });
 }
+
+#[test]
+fn saved_playlist_tracks_use_authorized_music_roots_and_keep_the_session_on_denial() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(false).await;
+        let session = state.session(false).await.unwrap();
+        let track = session.identity("a1", "aa");
+        let missing = session.identity("a1", "bb");
+        let forbidden_root = session.identity("b1", "aa");
+        fixture.calls.lock().unwrap().clear();
+        let found = state
+            .playlist_tracks(&[track.clone(), track.clone(), missing])
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[&track].0, session.source_id("a1"));
+        assert_eq!(found[&track].1.id, track);
+        assert_eq!(*fixture.calls.lock().unwrap(), ["/UserViews", "/Items"]);
+        let denied = state.playlist_tracks(&[forbidden_root]).await.unwrap_err();
+        assert_eq!(denied.code, "access_denied");
+        assert!(state.status().await.connected);
+
+        fixture.forbidden.store(true, Ordering::SeqCst);
+        let denied = state
+            .playlist_tracks(std::slice::from_ref(&track))
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "access_denied");
+        assert!(state.status().await.connected);
+        fixture.forbidden.store(false, Ordering::SeqCst);
+        assert_eq!(state.playlist_tracks(&[track]).await.unwrap().len(), 1);
+        state.disconnect().await.unwrap();
+        task.abort();
+    });
+}

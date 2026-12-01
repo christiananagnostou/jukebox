@@ -71,8 +71,12 @@ export function discardM3uImport(token: string): Promise<boolean> {
   return invoke('discard_m3u_import', { token })
 }
 
-export function pickM3uExport(playlistId: string): Promise<M3uExportResult | null> {
-  return invoke('pick_m3u_export', { playlistId })
+export function previewM3uExport(playlistId: string): Promise<M3uExportResult> {
+  return invoke('preview_m3u_export', { playlistId })
+}
+
+export function pickM3uExport(playlistId: string, expected?: M3uExportResult): Promise<M3uExportResult | null> {
+  return invoke('pick_m3u_export', expected ? { playlistId, expected } : { playlistId })
 }
 
 export class M3uImportLease {

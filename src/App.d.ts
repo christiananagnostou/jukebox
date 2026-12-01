@@ -208,12 +208,11 @@ export interface PlaybackSource {
   continuationNotice?: { state: 'retry' | 'changed'; message: string } | { state: 'limit' }
 }
 
-export interface PlaybackRequest {
+export type PlaybackRequest = {
   continuation?: CatalogContinuation
   index: number
-  songs: Song[]
   source?: PlaybackSource
-}
+} & ({ songs: Song[] } | { song: Song; trackIds: string[] })
 
 export type PlaybackPreparation = (
   signal: AbortSignal

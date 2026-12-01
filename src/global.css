@@ -2908,6 +2908,13 @@ html,
 .page-toolbar-menu-options input {
   min-width: 0;
 }
+.playlist-track-search {
+  width: 10rem;
+  min-width: 4rem;
+  max-height: calc(100% - 4px);
+  padding-block: 0;
+  font-size: 0.75rem;
+}
 .playlist-detail-status {
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--app-border);

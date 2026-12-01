@@ -1095,6 +1095,68 @@ impl JellyfinState {
         };
         let session = self.session(false).await?;
         let (library, _) = session.parse_identity(first)?;
+        self.finish(&session, Self::require_music_root(&session, library).await)
+            .await?;
+        let mut tracks = self
+            .tracks_in_music_root(&session, library, track_ids)
+            .await?;
+        Self::set_artwork(&session, &mut tracks, artwork_url).await;
+        self.finish(&session, Ok(tracks)).await
+    }
+
+    pub(crate) async fn retain_connected_playlist_sources(&self, sources: &mut Vec<String>) {
+        if sources.is_empty() {
+            return;
+        }
+        let connection = self.connection.read().await;
+        let Some(session) = connection
+            .session
+            .as_ref()
+            .filter(|session| !session.cancel.is_cancelled())
+        else {
+            sources.clear();
+            return;
+        };
+        sources.retain(|source| session.parse_identity(&format!("{source}_0")).is_ok());
+    }
+
+    pub(crate) async fn playlist_tracks(
+        &self,
+        track_ids: &[String],
+    ) -> Result<HashMap<String, (String, MusicItem)>, JellyfinError> {
+        if track_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let session = self.session(false).await?;
+        let mut groups = std::collections::BTreeMap::<&str, Vec<String>>::new();
+        for id in track_ids {
+            let (root, _) = session.parse_identity(id)?;
+            groups.entry(root).or_default().push(id.clone());
+        }
+        let roots = self
+            .finish(&session, Self::music_roots(&session).await)
+            .await?;
+        let mut tracks = HashMap::with_capacity(track_ids.len());
+        for (root, ids) in groups {
+            if !roots.iter().any(|allowed| allowed == root) {
+                return Err(JellyfinError::access_denied());
+            }
+            let source_id = session.source_id(root);
+            for chunk in ids.chunks(MAX_TRACK_LOOKUP) {
+                for track in self.tracks_in_music_root(&session, root, chunk).await? {
+                    tracks.insert(track.id.clone(), (source_id.clone(), track));
+                }
+            }
+        }
+        self.finish(&session, Ok(tracks)).await
+    }
+
+    async fn tracks_in_music_root(
+        &self,
+        session: &Session,
+        library: &str,
+        track_ids: &[String],
+    ) -> Result<Vec<MusicItem>, JellyfinError> {
         let mut requested = Vec::with_capacity(track_ids.len());
         let mut ids = Vec::with_capacity(track_ids.len());
         for track_id in track_ids {
@@ -1110,13 +1172,11 @@ impl JellyfinState {
                 ids.push(item);
             }
         }
-        self.finish(&session, Self::require_music_root(&session, library).await)
-            .await?;
         let items: MediaItems = self
             .finish(
-                &session,
+                session,
                 json(
-                    Self::library_request(&session, library, "Items", "Audio")?.query(&[
+                    Self::library_request(session, library, "Items", "Audio")?.query(&[
                         ("Ids", ids.join(",")),
                         ("Limit", ids.len().to_string()),
                         ("EnableTotalRecordCount", "false".to_owned()),
@@ -1133,22 +1193,20 @@ impl JellyfinState {
             }
             let key = item.id.clone();
             if found
-                .insert(key, music_item(&session, library, "tracks", item))
+                .insert(key, music_item(session, library, "tracks", item))
                 .is_some()
             {
                 return Err(JellyfinError::invalid());
             }
         }
-        let mut tracks: Vec<_> = requested
+        Ok(requested
             .into_iter()
             .filter_map(|(track_id, item)| {
                 let mut track = found.get(item)?.clone();
                 track.id.clone_from(track_id);
                 Some(track)
             })
-            .collect();
-        Self::set_artwork(&session, &mut tracks, artwork_url).await;
-        self.finish(&session, Ok(tracks)).await
+            .collect())
     }
 
     async fn collection(

@@ -23,7 +23,7 @@ pub use m3u::{
 };
 pub use playlists::{
     PlaylistEntryPage, PlaylistEntryQuery, PlaylistMoveDirection, PlaylistMutation, PlaylistPage,
-    PlaylistQuery, PlaylistSummary,
+    PlaylistPlayback, PlaylistQuery, PlaylistSummary,
 };
 pub use query::{LibraryError, TrackQuery, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE};
 pub use reconciliation::LibraryReconciliation;
@@ -46,6 +46,7 @@ use tauri::Manager;
 use tokio::sync::OnceCell;
 
 use crate::artwork::ArtworkCache;
+use crate::jellyfin::JellyfinState;
 
 const MAX_PLAYBACK_TRACKS: usize = 10_000;
 const MAX_PLAYBACK_TRACK_ID_LENGTH: usize = 128;
@@ -165,9 +166,11 @@ impl LibraryState {
         &self,
         playlist_id: String,
         song_ids: Vec<String>,
+        jellyfin: &JellyfinState,
     ) -> Result<PlaylistMutation, LibraryError> {
         self.ensure_initialized().await?;
-        playlists::add_playlist_entries(&self.repository.pool(), playlist_id, song_ids).await
+        playlists::add_playlist_entries(&self.repository.pool(), playlist_id, song_ids, jellyfin)
+            .await
     }
 
     pub async fn list_playlist_entries(
@@ -266,15 +269,6 @@ impl LibraryState {
     ) -> Result<M3uImportResult, LibraryError> {
         self.ensure_initialized().await?;
         m3u::apply_m3u_import(&self.repository.pool(), state, token, name).await
-    }
-
-    pub async fn pick_m3u_export(
-        &self,
-        app: tauri::AppHandle,
-        playlist_id: String,
-    ) -> Result<Option<M3uExportResult>, LibraryError> {
-        self.ensure_initialized().await?;
-        m3u::pick_m3u_export(app, self.repository.pool(), playlist_id).await
     }
 
     pub async fn resolve_playback_tracks(
@@ -442,18 +436,35 @@ pub async fn duplicate_playlist(
 #[tauri::command]
 pub async fn add_playlist_entries(
     library: tauri::State<'_, LibraryState>,
+    jellyfin: tauri::State<'_, JellyfinState>,
     playlist_id: String,
     song_ids: Vec<String>,
 ) -> Result<PlaylistMutation, LibraryError> {
-    library.add_playlist_entries(playlist_id, song_ids).await
+    library
+        .add_playlist_entries(playlist_id, song_ids, &jellyfin)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_playlist_playback(
+    library: tauri::State<'_, LibraryState>,
+    playlist_id: String,
+    entry_id: String,
+) -> Result<PlaylistPlayback, LibraryError> {
+    library.ensure_initialized().await?;
+    playlists::playlist_playback(&library.repository.pool(), playlist_id, entry_id).await
 }
 
 #[tauri::command]
 pub async fn list_playlist_entries(
     library: tauri::State<'_, LibraryState>,
+    jellyfin: tauri::State<'_, JellyfinState>,
     playlist_id: String,
-    query: PlaylistEntryQuery,
+    mut query: PlaylistEntryQuery,
 ) -> Result<PlaylistEntryPage, LibraryError> {
+    jellyfin
+        .retain_connected_playlist_sources(&mut query.jellyfin_sources)
+        .await;
     library.list_playlist_entries(playlist_id, query).await
 }
 
@@ -563,12 +574,23 @@ pub fn discard_m3u_import(
 }
 
 #[tauri::command]
+pub async fn preview_m3u_export(
+    library: tauri::State<'_, LibraryState>,
+    playlist_id: String,
+) -> Result<M3uExportResult, LibraryError> {
+    library.ensure_initialized().await?;
+    m3u::preview_m3u_export(&library.repository.pool(), playlist_id).await
+}
+
+#[tauri::command]
 pub async fn pick_m3u_export(
     app: tauri::AppHandle,
     library: tauri::State<'_, LibraryState>,
     playlist_id: String,
+    expected: Option<M3uExportResult>,
 ) -> Result<Option<M3uExportResult>, LibraryError> {
-    library.pick_m3u_export(app, playlist_id).await
+    library.ensure_initialized().await?;
+    m3u::pick_m3u_export(app, library.repository.pool(), playlist_id, expected).await
 }
 
 #[tauri::command]

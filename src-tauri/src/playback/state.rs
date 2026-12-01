@@ -13,7 +13,7 @@ use tauri::State;
 use tokio::sync::OnceCell;
 
 pub(super) const SNAPSHOT_VERSION: u32 = 1;
-const MAX_CONTEXT_TRACKS: usize = 10_000;
+pub(crate) const MAX_CONTEXT_TRACKS: usize = 10_000;
 const MAX_QUEUE_ENTRIES: usize = 10_000;
 const MAX_HISTORY_ENTRIES: usize = 1_000;
 const MAX_IDENTIFIER_LENGTH: usize = 128;

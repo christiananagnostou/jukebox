@@ -16,7 +16,7 @@ import {
   movePlaylistEntry,
   playlistAt,
   PlaylistEntryPager,
-  playlistPagePlaybackAt,
+  getPlaylistPlayback,
   PlaylistPager,
   removePlaylistEntries,
   renamePlaylist,
@@ -50,6 +50,7 @@ function entry(id: string, songId: string, availability: PlaylistEntry['availabi
     playlistId: 'playlist_0123456789abcdef0123456789abcdef',
     position: 0,
     songId,
+    sourceId: 'local',
     title: id,
   }
 }
@@ -209,20 +210,37 @@ describe('native playlist client', () => {
     expect(state.pages['0']).toBeUndefined()
   })
 
-  it('builds a duplicate-preserving playback context from only the loaded entry page', () => {
-    const state = catalogState<PlaylistEntry>()
-    state.pages['0'] = [
-      entry('entry-one', 'song-a'),
-      entry('entry-missing', 'song-missing', 'missing'),
-      entry('entry-two', 'song-a'),
-      entry('entry-unavailable', 'song-b', 'unavailable'),
-      entry('entry-three', 'song-c'),
-    ]
-
-    expect(playlistPagePlaybackAt(state, 2)).toEqual({
-      playlistIndex: 1,
-      trackIds: ['song-a', 'song-a', 'song-c'],
+  it.each(['old result', 'old error'])('resolves the new filter before a held %s', async (outcome) => {
+    const state = catalogState<PlaylistSummary>()
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
     })
-    expect(playlistPagePlaybackAt(state, 1)).toBeUndefined()
+    const fetch = vi.fn(async (query: { q?: string }) => {
+      if (query.q === 'old') {
+        await held
+        if (outcome === 'old error') throw new Error('Old request failed.')
+      }
+      return { items: [playlist(query.q ?? 'All')], total: 1 }
+    })
+    const pager = new PlaylistPager(state, fetch)
+    const old = pager.reset({ q: 'old' })
+    await Promise.resolve()
+    await pager.reset({ q: 'new', sourceIds: ['local'] })
+    expect(playlistAt(state, 0)?.id).toBe('new')
+    release()
+    await old
+    expect(playlistAt(state, 0)?.id).toBe('new')
+    expect(state.error).toBe('')
+  })
+
+  it('selects full authored playback by occurrence ID', async () => {
+    const expected = { index: 2, trackIds: ['song-a', 'song-b', 'song-a'], limited: false }
+    invokeMock.mockResolvedValue(expected)
+    await expect(getPlaylistPlayback('playlist-one', 'entry-third')).resolves.toEqual(expected)
+    expect(invokeMock).toHaveBeenCalledWith('get_playlist_playback', {
+      playlistId: 'playlist-one',
+      entryId: 'entry-third',
+    })
   })
 })
