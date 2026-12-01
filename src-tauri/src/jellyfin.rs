@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 const AUTH: &str = "MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceId=\"jukebox-music\", Version=\"0.1.0\"";
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const MAX_TRACK_LOOKUP: usize = 32;
+// Keep the artist ID lists within ordinary reverse proxies' request-line limits.
+const MAX_SEARCH_ARTISTS: u32 = 64;
 const MAX_CONCURRENT_LOOKUPS: usize = 4;
 const TRANSCODE_TAIL_MS: u64 = 5_000;
 const MAX_TRANSCODE_TAIL_BYTES: usize = 256 * 1024;
@@ -1131,6 +1133,99 @@ impl JellyfinState {
             return Err(JellyfinError::disconnected());
         }
         Self::require_music_root(s, &query.library).await?;
+        let query = MusicQuery {
+            search: query
+                .search
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            ..query.clone()
+        };
+        let result = if item_type != "MusicArtist"
+            && !query.search.is_empty()
+            && query.artist.is_empty()
+            && query.album.is_empty()
+        {
+            Self::search_music_items(s, &query, desktop, item_type).await?
+        } else {
+            Self::browse_items(s, &query, desktop, item_type, None, None).await?
+        };
+        Ok(MusicPage {
+            items: result
+                .items
+                .into_iter()
+                .map(|item| music_item(s, &query.library, &query.kind, item))
+                .collect(),
+            total: result.total_record_count,
+        })
+    }
+
+    async fn search_music_items(
+        s: &Session,
+        query: &MusicQuery,
+        desktop: bool,
+        item_type: &str,
+    ) -> Result<Items, JellyfinError> {
+        let artist_query = MusicQuery {
+            offset: 0,
+            limit: MAX_SEARCH_ARTISTS,
+            ..query.clone()
+        };
+        let matches =
+            Self::browse_items(s, &artist_query, false, "MusicArtist", None, None).await?;
+        let artist_ids = matches
+            .items
+            .into_iter()
+            .map(|artist| artist.id)
+            .collect::<Vec<_>>()
+            .join(",");
+        if artist_ids.is_empty() {
+            return Self::browse_items(s, query, desktop, item_type, None, None).await;
+        }
+
+        // The credit filter and its inverse partition the results, including titles that
+        // also match the artist name. Each partition can seek independently by offset.
+        let by_credit = MusicQuery {
+            search: String::new(),
+            ..query.clone()
+        };
+        let credit_page =
+            Self::browse_items(s, &by_credit, desktop, item_type, Some(&artist_ids), None);
+        let (mut credits, titles) = if query.offset == 0 {
+            tokio::try_join!(
+                credit_page,
+                Self::browse_items(s, query, desktop, item_type, None, Some(&artist_ids))
+            )?
+        } else {
+            let credits = credit_page.await?;
+            let title_query = MusicQuery {
+                offset: u64::from(query.offset).saturating_sub(credits.total_record_count) as u32,
+                limit: (query.limit - credits.items.len() as u32).max(1),
+                ..query.clone()
+            };
+            let titles =
+                Self::browse_items(s, &title_query, desktop, item_type, None, Some(&artist_ids))
+                    .await?;
+            (credits, titles)
+        };
+        let remaining = query.limit as usize - credits.items.len();
+        credits
+            .items
+            .extend(titles.items.into_iter().take(remaining));
+        credits.total_record_count = credits
+            .total_record_count
+            .saturating_add(titles.total_record_count);
+        Ok(credits)
+    }
+
+    async fn browse_items(
+        s: &Session,
+        query: &MusicQuery,
+        desktop: bool,
+        item_type: &str,
+        artist_ids: Option<&str>,
+        excluded_artist_ids: Option<&str>,
+    ) -> Result<Items, JellyfinError> {
         let (path, item_types) = if item_type == "MusicArtist" {
             ("Artists", "Audio")
         } else {
@@ -1163,8 +1258,12 @@ impl JellyfinState {
         if !query.album.is_empty() {
             request = request.query(&[("AlbumIds", &query.album)]);
         }
-        if !query.artist.is_empty() {
-            request = request.query(&[("ArtistIds", &query.artist)]);
+        let artist_ids = artist_ids.unwrap_or(&query.artist);
+        if !artist_ids.is_empty() {
+            request = request.query(&[("ArtistIds", artist_ids)]);
+        }
+        if let Some(excluded) = excluded_artist_ids {
+            request = request.query(&[("ExcludeArtistIds", excluded)]);
         }
         let result: Items = json(request).await?;
         // Fail closed on a server ignoring the requested type instead of hiding mixed data in UI.
@@ -1176,16 +1275,9 @@ impl JellyfinState {
         {
             return Err(JellyfinError::invalid());
         }
-        let items = result
-            .items
-            .into_iter()
-            .map(|item| music_item(s, &query.library, &query.kind, item))
-            .collect();
-        Ok(MusicPage {
-            items,
-            total: result.total_record_count,
-        })
+        Ok(result)
     }
+
     pub async fn query(&self, query: MusicQuery, mobile: bool) -> Result<MusicPage, JellyfinError> {
         let s = self.session(mobile).await?;
         self.finish(&s, Self::query_session(&s, &query, false).await)

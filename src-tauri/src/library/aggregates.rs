@@ -402,6 +402,69 @@ mod tests {
     }
 
     #[test]
+    fn artist_prefixes_match_tracks_albums_and_artists_on_the_same_catalog() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            sqlx::raw_sql(crate::database::LIBRARY_SCAN_SCHEMA)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::raw_sql(crate::database::LIBRARY_FILTERS_SCHEMA)
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (id, artist, album, title) in [
+                ("match-a", "Alina Vérdan", "Dawn", "Still Water"),
+                ("match-b", "Alina Vérdan", "Dawn", "Open Field"),
+                ("match-c", "Alina Vérdan", "Dusk", "Echoes"),
+                ("decoy-a", "Alina Reed", "Ocean", "Falling"),
+                ("decoy-b", "Noor Vérdan", "Shore", "Returning"),
+            ] {
+                insert_song(&pool, id, title, album, artist, "", "").await;
+            }
+            for search in [
+                "Ali Ver",
+                "   aLI \t   vÉr  ",
+                "Ver Ali",
+                "\"Ali\" Ver",
+                "Alina Vérdan",
+            ] {
+                let repository = super::super::repository::LibraryRepository::new(pool.clone());
+                let tracks = repository
+                    .query_tracks(super::super::query::TrackQuery {
+                        q: search.into(),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(tracks.total, 3, "{search:?}");
+                assert!(tracks
+                    .items
+                    .iter()
+                    .all(|track| track.artist == "Alina Vérdan"));
+                let query = AggregateQuery {
+                    q: search.into(),
+                    ..Default::default()
+                };
+                let albums = load_album_page(&pool, query.clone()).await.unwrap();
+                assert_eq!(albums.total, 2);
+                assert_eq!(
+                    albums
+                        .items
+                        .iter()
+                        .map(|album| album.track_count)
+                        .sum::<i64>(),
+                    3
+                );
+                let artists = load_artist_page(&pool, query).await.unwrap();
+                assert_eq!(artists.total, 1);
+                assert_eq!(artists.items[0].name, "Alina Vérdan");
+                assert_eq!(artists.items[0].track_count, 3);
+            }
+        });
+    }
+
+    #[test]
     fn aggregate_query_normalizes_bounds_and_search() {
         let normalized = AggregateQuery {
             limit: 1_000,

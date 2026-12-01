@@ -5,6 +5,10 @@ export const FOLDERS_SEARCH_KEY = 'folders'
 export const LIBRARY_SEARCH_DELAY_MS = 120
 export const LIBRARY_SEARCH_MAX_LENGTH = 256
 
+export function normalizeCatalogSearch(value: string): string {
+  return value.trim().replace(/\s+/gu, ' ')
+}
+
 interface SearchScope {
   key: string
   placeholder: string

@@ -28,6 +28,7 @@ type DesktopFixtureOptions = {
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
+  searchMetadata?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -141,6 +142,35 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       favorRating: ratings[`local-${index}`] || 0,
       path: '/music/fixture/synthetic.wav',
     })
+    const searchArtist = 'Alina Verdan'
+    const searchAlbums = [
+      { name: 'First Light', artist: searchArtist, trackCount: 2 },
+      { name: 'Night Sky', artist: searchArtist, trackCount: 1 },
+      { name: 'Ocean', artist: 'Alina Reed', trackCount: 1 },
+      { name: 'Shore', artist: 'Noor Verdan', trackCount: 1 },
+    ]
+    const localSearchTracks = [
+      { title: 'Forest Echo', album: 'First Light', artist: searchArtist },
+      { title: 'Amber Light', album: 'First Light', artist: searchArtist },
+      { title: 'Drift', album: 'Night Sky', artist: searchArtist },
+      { title: 'Parking Lot', album: 'Ocean', artist: 'Alina Reed' },
+      { title: 'River Stones', album: 'Shore', artist: 'Noor Verdan' },
+    ]
+    const remoteSearchTracks = [
+      { name: 'Harbor Light', album: 'Coast', artist: searchArtist },
+      { name: 'Slow Tide', album: 'Coast', artist: searchArtist },
+      { name: 'Alina Verse', album: 'Tribute', artist: 'Guest Ensemble' },
+    ]
+    function matchesMetadata(q: string, ...fields: string[]) {
+      const words = fields.join(' ').toLowerCase().split(/\s+/)
+      return q
+        .toLowerCase()
+        .split(/\s+/)
+        .every((token) => !token || words.some((word) => word.startsWith(token)))
+    }
+    function searchPage<Item>(items: Item[], offset: number, limit: number) {
+      return { total: items.length, items: items.slice(offset, offset + limit), revision: 1 }
+    }
     const savedKey = 'jukebox.fixture-playlist-entries'
     const saved = mixedPlaylists ? localStorage.getItem(savedKey) : null
     function authoredEntry(songId: string, position: number) {
@@ -287,7 +317,30 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           }
           case 'query_tracks': {
             if (!exposeSources) return emptyPage
-            const { q, offset = 0, limit } = args.query as { q: string; offset?: number; limit: number }
+            const {
+              q,
+              offset = 0,
+              limit,
+              artist,
+              album,
+            } = args.query as {
+              q: string
+              offset?: number
+              limit: number
+              artist?: string
+              album?: string
+            }
+            if (options.searchMetadata) {
+              const songs = localSearchTracks
+                .map((item, index) => ({ ...localTrack(index), ...item }))
+                .filter(
+                  (item) =>
+                    (!artist || artist === item.artist) &&
+                    (!album || album === item.album) &&
+                    matchesMetadata(q, item.title, item.album, item.artist)
+                )
+              return searchPage(songs, offset, limit)
+            }
             const total = q === 'no result' ? 0 : q ? 4 : 600
             const items = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) =>
               localTrack(offset + index, q)
@@ -297,6 +350,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'query_artists': {
             if (!exposeSources) return emptyPage
             const { q, offset, limit } = args.query as { q: string; offset: number; limit: number }
+            if (options.searchMetadata) {
+              const artists = [searchArtist, 'Alina Reed', 'Noor Verdan']
+                .filter((name) => matchesMetadata(q, name))
+                .map((name) => ({ name, value: name, trackCount: 1, albumCount: 1 }))
+              return searchPage(artists, offset, limit)
+            }
             const total = q === 'no result' ? 0 : q ? 4 : 100
             return {
               items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => {
@@ -465,7 +524,24 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'query_albums': {
-            const { offset, limit } = args.query as { offset: number; limit: number }
+            const { q, offset, limit, artist } = args.query as {
+              q: string
+              offset: number
+              limit: number
+              artist?: string
+            }
+            if (options.searchMetadata) {
+              const albums = searchAlbums
+                .filter((album) => (!artist || artist === album.artist) && matchesMetadata(q, album.name, album.artist))
+                .map((album) => ({
+                  ...album,
+                  value: album.name,
+                  artistValue: album.artist,
+                  date: '2001',
+                  visualsPath: '/favicon.svg',
+                }))
+              return searchPage(albums, offset, limit)
+            }
             return {
               total: 120,
               revision: 1,
@@ -573,6 +649,32 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               offset: number
               limit: number
               album: string
+            }
+            if (options.searchMetadata) {
+              const row = {
+                kind,
+                artist: searchArtist,
+                album: 'Coast',
+                artwork: '/favicon.svg',
+                artists: [{ id: firstArtistId, name: searchArtist }],
+              }
+              const items =
+                kind === 'tracks'
+                  ? remoteSearchTracks.map((item, index) => ({
+                      ...row,
+                      ...item,
+                      id: jellyfinId(String(index)),
+                      albumId: firstAlbumId,
+                      duration: '2:00',
+                    }))
+                  : kind === 'albums'
+                    ? [{ ...row, name: 'Coast', id: firstAlbumId }]
+                    : [{ ...row, name: searchArtist, id: firstArtistId }]
+              return searchPage(
+                items.filter((item) => matchesMetadata(search, item.name, item.artist)),
+                offset,
+                limit
+              )
             }
             const label = kind === 'albums' ? 'Album' : kind === 'artists' ? 'Artist' : 'Track'
             const total = search === 'no result' ? 0 : search ? 3 : album ? 12 : 8000
