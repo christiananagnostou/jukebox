@@ -33,6 +33,7 @@ export {
 
 const POSITION_OBSERVATION_INTERVAL_MS = 250
 const CONTEXT_LOOKAHEAD_TRACKS = 8
+const SEEK_ERROR_MESSAGE = 'Could not seek in this Jellyfin track. Try again.'
 let queueSequence = 0
 
 type PlaybackClientEvent =
@@ -59,6 +60,13 @@ interface PlaybackInput {
 interface PreparedPlayback extends PlaybackInput {
   remoteGeneration: number
   url: string
+}
+
+interface LoadedMedia {
+  id: string
+  url: string
+  audio?: Song['jellyfinAudio']
+  origin?: number
 }
 
 interface ScheduledTransition {
@@ -151,6 +159,11 @@ function milliseconds(seconds: number): number {
   return Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0
 }
 
+// Jellyfin's final five seconds are served by the proxy as seekable audio.
+function jellyfinTailStart(durationSeconds: number): number {
+  return Math.max(0, durationSeconds - 5)
+}
+
 function recordPlaybackFailure(store: PlaybackStore): void {
   store.playback.error = PLAYBACK_ERROR_MESSAGE
   store.playback.isPaused = true
@@ -190,11 +203,24 @@ export function createPlaybackController(
   let disposed = false
   let transition: TransitionState = { state: 'idle' }
   let intent: AbortController | undefined
-  let loadedMedia: { url: string; id: string } | undefined
+  let loadedMedia: LoadedMedia | undefined
+  let seekRequest = 0
 
-  const loadMedia = (media: NonNullable<typeof loadedMedia>) => {
-    transport.load(media.url, media.id)
-    loadedMedia = media
+  const loadMedia = (media: LoadedMedia, position = 0, forceOffset = false) => {
+    const duration = (media.audio?.durationMs ?? 0) / 1000
+    const origin =
+      duration > 0 && (forceOffset || (media.audio?.transcodes && position > 0))
+        ? Math.max(0, Math.min(position, jellyfinTailStart(duration)))
+        : undefined
+    loadedMedia = { ...media, origin }
+    let url = media.url
+    if (origin !== undefined) {
+      const stream = new URL(media.url)
+      stream.searchParams.set('startMs', String(milliseconds(origin)))
+      url = stream.href
+    }
+    transport.load(url, media.id, { duration, origin })
+    if (position > (origin ?? 0)) transport.currentTime = position
   }
 
   const clearMedia = () => {
@@ -303,6 +329,8 @@ export function createPlaybackController(
       transport.duration > 0
     ) {
       playback.duration = transport.duration
+    } else if (current?.jellyfinAudio?.durationMs && !playback.duration) {
+      playback.duration = current.jellyfinAudio.durationMs / 1000
     }
     commitPlaybackView(store.playback, playback)
     transport.muted = snapshot.muted
@@ -339,8 +367,9 @@ export function createPlaybackController(
       )
       if (mediaChanged) {
         if (previousMedia) {
-          if (loadedMedia !== previousMedia) loadMedia(previousMedia)
-          transport.currentTime = code ? restored.positionMs / 1000 : previousPosition
+          const position = code ? restored.positionMs / 1000 : previousPosition
+          if (loadedMedia !== previousMedia) loadMedia(previousMedia, position, previousMedia.origin !== undefined)
+          else transport.currentTime = position
           if (restored.status === 'playing') void transport.play().catch(() => undefined)
         } else clearMedia()
       }
@@ -388,8 +417,14 @@ export function createPlaybackController(
 
     try {
       mediaChanged = true
-      if (source !== undefined) loadMedia({ url: source, id: song.id })
-      transport.currentTime = snapshot.positionMs / 1000
+      const position = snapshot.positionMs / 1000
+      if (source !== undefined) {
+        loadMedia({ url: source, id: song.id, audio: song.jellyfinAudio }, position)
+      } else if (loadedMedia?.origin !== undefined && position < loadedMedia.origin) {
+        loadMedia(loadedMedia, position)
+      } else {
+        transport.currentTime = position
+      }
       if ((await playMedia(signal)) && !signal.aborted) {
         const committed = await bridge.dispatch(
           snapshot.transitionPending ? { type: 'commitTransition' } : { type: 'play' }
@@ -502,8 +537,63 @@ export function createPlaybackController(
     }
   }
 
+  const seekLoadedMedia = async (seconds: number, playing: boolean, signal: AbortSignal): Promise<boolean> => {
+    const previous = loadedMedia
+    if (!previous) return true
+    const duration = (previous.audio?.durationMs ?? 0) / 1000
+    const supportsRanges =
+      previous.origin === undefined ? !previous.audio?.transcodes : previous.origin === jellyfinTailStart(duration)
+    // WebKit can report a seekable range for progressive MP3 before it can seek into it.
+    if (!duration || (supportsRanges && transport.canSeekTo?.(seconds) !== false)) {
+      transport.currentTime = seconds
+      return true
+    }
+    const previousPosition = transport.currentTime
+    loadMedia(previous, seconds, true)
+    const requested = loadedMedia
+    try {
+      if (playing) {
+        if (await playMedia(signal)) return true
+      } else {
+        await transport.waitForMetadata?.(signal)
+        if (!signal.aborted) return true
+      }
+    } catch {
+      if (!signal.aborted) store.playback.error = SEEK_ERROR_MESSAGE
+    }
+    if (!disposed && loadedMedia === requested) {
+      loadMedia(previous, previousPosition, previous.origin !== undefined)
+      if (playing) void transport.play().catch(() => recordPlaybackFailure(store))
+    }
+    return false
+  }
+
   const executeTransition = async ({ command, selection, signal }: ScheduledTransition): Promise<void> => {
     if (signal.aborted) return
+    if (command.type === 'seek') {
+      const track = mirroredSnapshot?.current
+      const duration =
+        transport.loadedSongId === track?.trackId && Number.isFinite(transport.duration) && transport.duration > 0
+          ? transport.duration
+          : store.playback.duration
+      if (!track || duration <= 0 || !Number.isFinite(duration)) return
+      const seconds = Math.min(command.positionMs / 1000, duration)
+      const moved = await seekLoadedMedia(seconds, mirroredSnapshot?.status === 'playing', signal)
+      if (moved && !signal.aborted) {
+        const position = loadedMedia?.origin !== undefined ? transport.currentTime : seconds
+        const observed = await bridge.observePosition(
+          track.trackId,
+          milliseconds(position),
+          milliseconds(duration),
+          true
+        )
+        if (!signal.aborted) {
+          store.playback.currentTime = observed.positionMs / 1000
+          if (store.playback.error === SEEK_ERROR_MESSAGE) store.playback.error = ''
+        }
+      }
+      return
+    }
     if (command.type === 'play') {
       await resumeCurrent(signal)
       return
@@ -524,7 +614,9 @@ export function createPlaybackController(
     } else {
       mirrorSnapshot(snapshot)
       if (!snapshot.current) transport.pause()
-      else if (command.type === 'previous') transport.currentTime = snapshot.positionMs / 1000
+      else if (command.type === 'previous') {
+        await seekLoadedMedia(snapshot.positionMs / 1000, snapshot.status === 'playing', signal)
+      }
     }
     if (
       command.type === 'replaceContext' &&
@@ -721,8 +813,7 @@ export function createPlaybackController(
       try {
         const url = await waitForIntent(resolveSource(current), signal)
         if (signal.aborted || !url) return
-        loadMedia({ url, id: current.id })
-        transport.currentTime = store.playback.currentTime
+        loadMedia({ url, id: current.id, audio: current.jellyfinAudio }, store.playback.currentTime)
       } catch (error) {
         if (signal.aborted) return
         recordPlaybackClientEvent('source_authorization_failed')
@@ -860,13 +951,24 @@ export function createPlaybackController(
       await dispatchQueueEdit({ type: 'removeQueueEntry', entryId })
     },
     seekSong: async (positionSeconds) => {
+      if (!Number.isFinite(positionSeconds)) return
+      const current = mirroredSnapshot?.current
+      const epoch = mirroredSnapshot?.context.epoch
+      const request = ++seekRequest
       await waitForTransition()
-      transport.currentTime = positionSeconds
-      store.playback.currentTime = positionSeconds
-      const trackId = transport.loadedSongId
-      if (trackId && Number.isFinite(transport.duration) && transport.duration > 0) {
-        await bridge.observePosition(trackId, milliseconds(positionSeconds), milliseconds(transport.duration), true)
-      }
+      const active = mirroredSnapshot?.current
+      if (
+        disposed ||
+        !current ||
+        !active ||
+        request !== seekRequest ||
+        epoch !== mirroredSnapshot?.context.epoch ||
+        current.trackId !== active.trackId ||
+        current.contextIndex !== active.contextIndex ||
+        current.queueEntryId !== active.queueEntryId
+      )
+        return
+      await withIntent((signal) => runTransition({ type: 'seek', positionMs: milliseconds(positionSeconds) }, signal))
     },
     setMuted: async (muted) => {
       await waitForTransition()

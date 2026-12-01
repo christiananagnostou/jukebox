@@ -24,6 +24,8 @@ const AUTH: &str = "MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceI
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const MAX_TRACK_LOOKUP: usize = 32;
 const MAX_CONCURRENT_LOOKUPS: usize = 4;
+const TRANSCODE_TAIL_MS: u64 = 5_000;
+const MAX_TRANSCODE_TAIL_BYTES: usize = 256 * 1024;
 
 #[path = "jellyfin_artwork.rs"]
 mod artwork;
@@ -297,11 +299,26 @@ pub struct MusicItem {
     pub track_number: u32,
     pub codec: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<AudioTimeline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     year: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     artwork: Option<String>,
     #[serde(skip)]
     image_tags: Option<ImageTags>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioTimeline {
+    duration_ms: u64,
+    transcodes: bool,
+}
+
+#[derive(Clone, Copy)]
+enum MediaRequest {
+    Artwork,
+    Audio { start_ms: Option<u64> },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct MusicArtistCredit {
@@ -346,6 +363,14 @@ struct Item {
     image_tags: Option<ImageTags>,
 }
 impl Item {
+    fn streams_original_audio(&self) -> bool {
+        self.container.as_deref().is_some_and(|container| {
+            ["mp3", "m4a", "aac", "flac", "wav"]
+                .iter()
+                .any(|kind| container.eq_ignore_ascii_case(kind))
+        })
+    }
+
     fn parent_or_self_id(&self) -> &str {
         self.parent_id
             .as_deref()
@@ -384,6 +409,10 @@ fn primary_images(request: reqwest::RequestBuilder, enable: bool) -> reqwest::Re
 fn music_item(session: &Session, library: &str, kind: &str, item: Item) -> MusicItem {
     let seconds = item.run_time_ticks.unwrap_or_default() / 10_000_000;
     let is_album = kind == "albums";
+    let audio = (kind == "tracks").then(|| AudioTimeline {
+        duration_ms: item.run_time_ticks.unwrap_or_default() / 10_000,
+        transcodes: !item.streams_original_audio(),
+    });
     let artist_items = if is_album {
         item.album_artists
             .filter(|artists| !artists.is_empty())
@@ -427,6 +456,7 @@ fn music_item(session: &Session, library: &str, kind: &str, item: Item) -> Music
         duration: format!("{}:{:02}", seconds / 60, seconds % 60),
         track_number: item.index_number.unwrap_or_default(),
         codec: item.container.unwrap_or_default().to_ascii_lowercase(),
+        audio,
         year: item.production_year.filter(|year| *year > 0 && is_album),
         artwork: None,
         image_tags: item.image_tags,
@@ -1448,7 +1478,8 @@ impl JellyfinState {
             self.fetch_media(&s, Self::cover_request(&s, item_id, version)?, &headers)
                 .await?
         } else {
-            self.media_for_session(&s, id, true, &headers).await?
+            self.media_for_session(&s, id, MediaRequest::Artwork, &headers)
+                .await?
         };
         let content_type = response
             .headers()
@@ -1504,63 +1535,116 @@ impl JellyfinState {
         mobile: bool,
     ) -> Result<Response, JellyfinError> {
         let s = self.session(mobile).await?;
-        self.media_for_session(&s, id, artwork, headers).await
+        let media = if artwork {
+            MediaRequest::Artwork
+        } else {
+            MediaRequest::Audio { start_ms: None }
+        };
+        self.media_for_session(&s, id, media, headers).await
+    }
+
+    pub(crate) async fn desktop_audio(
+        &self,
+        id: &str,
+        start_ms: Option<u64>,
+        headers: &HeaderMap,
+    ) -> Result<Response, JellyfinError> {
+        let session = self.session(false).await?;
+        self.media_for_session(&session, id, MediaRequest::Audio { start_ms }, headers)
+            .await
     }
 
     async fn media_for_session(
         &self,
         s: &Session,
         id: &str,
-        artwork: bool,
+        media: MediaRequest,
         headers: &HeaderMap,
     ) -> Result<Response, JellyfinError> {
         let (library, item_id) = s.parse_identity(id)?;
         self.finish(s, Self::require_music_root(s, library).await)
             .await?;
-        let item_types = if artwork { "Audio,MusicAlbum" } else { "Audio" };
+        let item_types = match media {
+            MediaRequest::Artwork => "Audio,MusicAlbum",
+            MediaRequest::Audio { .. } => "Audio",
+        };
         let item = self
             .finish(
                 s,
                 Self::media_item(s, library, item_id, item_types, false).await,
             )
             .await?;
-        let direct = matches!(
-            item.container
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .as_str(),
-            "mp3" | "m4a" | "aac" | "flac" | "wav"
-        );
-        let image_item = if artwork {
-            if let Some(album) = item
-                .album_id
-                .as_deref()
-                .filter(|album| item.kind == "Audio" && valid_id(album))
-            {
-                self.finish(
-                    s,
-                    Self::media_item(s, library, album, "MusicAlbum", false).await,
-                )
-                .await?;
-                album
-            } else {
-                item_id
+        match media {
+            MediaRequest::Artwork => {
+                let image_item = if let Some(album) = item
+                    .album_id
+                    .as_deref()
+                    .filter(|album| item.kind == "Audio" && valid_id(album))
+                {
+                    self.finish(
+                        s,
+                        Self::media_item(s, library, album, "MusicAlbum", false).await,
+                    )
+                    .await?;
+                    album
+                } else {
+                    item_id
+                };
+                self.fetch_media(s, Self::cover_request(s, image_item, None)?, headers)
+                    .await
             }
-        } else {
-            item_id
-        };
-        let request = if artwork {
-            Self::cover_request(s, image_item, None)?
-        } else {
-            let stream = if direct { "stream" } else { "stream.mp3" };
-            s.request(&format!("Audio/{item_id}/{stream}"))?.query(&[
-                ("UserId", s.user.as_str()),
-                ("AudioCodec", "mp3"),
-                ("AudioBitRate", "320000"),
-                ("Static", if direct { "true" } else { "false" }),
-            ])
-        };
-        self.fetch_media(s, request, headers).await
+            MediaRequest::Audio { start_ms } => {
+                let direct = start_ms.is_none() && item.streams_original_audio();
+                let stream = if direct { "stream" } else { "stream.mp3" };
+                let mut request = s.request(&format!("Audio/{item_id}/{stream}"))?.query(&[
+                    ("UserId", s.user.as_str()),
+                    ("AudioCodec", "mp3"),
+                    ("AudioBitRate", "320000"),
+                    ("Static", if direct { "true" } else { "false" }),
+                ]);
+                if let Some(start_ms) = start_ms {
+                    let duration_ms = item
+                        .run_time_ticks
+                        .map(|ticks| ticks / 10_000)
+                        .filter(|duration| start_ms < *duration)
+                        .ok_or_else(|| {
+                            JellyfinError::new(
+                                "invalid_query",
+                                "That position is outside this track.",
+                            )
+                        })?;
+                    // Jellyfin's encoder always leaves a five-second tail for the muxer.
+                    let tail_start = duration_ms.saturating_sub(TRANSCODE_TAIL_MS);
+                    let buffered = start_ms >= tail_start;
+                    let ticks = start_ms.min(tail_start) * 10_000;
+                    // Jellyfin keys the transcode by playback session rather than by seek time.
+                    let play_session = format!("jukebox-seek-{ticks}");
+                    request = request.query(&[
+                        ("StartTimeTicks", ticks.to_string().as_str()),
+                        ("PlaySessionId", play_session.as_str()),
+                        ("EnableAutoStreamCopy", "false"),
+                    ]);
+                    // Ranges in the new encoding are resolved here when the tail is buffered.
+                    let response = self.fetch_media(s, request, &HeaderMap::new()).await?;
+                    if !buffered {
+                        return Ok(response);
+                    }
+                    let body = to_bytes(response.into_body(), MAX_TRANSCODE_TAIL_BYTES)
+                        .await
+                        .map_err(|_| JellyfinError::unavailable())?;
+                    if body.is_empty() || s.cancel.is_cancelled() {
+                        return Err(JellyfinError::unavailable());
+                    }
+                    return Ok(crate::remote_access::stream_buffer(
+                        body,
+                        "audio/mpeg",
+                        headers.get("range"),
+                    )
+                    .unwrap_or_else(IntoResponse::into_response));
+                }
+                self.fetch_media(s, request, headers).await
+            }
+        }
     }
 
     async fn fetch_media(

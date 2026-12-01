@@ -789,39 +789,63 @@ pub(crate) async fn stream_file(
         .await
         .map_err(|_| ApiError::not_found())?
         .len();
-    let range = match range_header {
-        Some(value) => Some(parse_range(
-            value.to_str().map_err(|_| range_not_satisfiable(total))?,
-            total,
-        )?),
-        None => None,
-    };
-    let (status, start, end) = range
-        .map(|range| (StatusCode::PARTIAL_CONTENT, range.start, range.end))
-        .unwrap_or((StatusCode::OK, 0, total.saturating_sub(1)));
-    let length = if total == 0 { 0 } else { end - start + 1 };
-
+    let range = media_range(range_header, total)?;
+    let start = range.as_ref().map_or(0, |range| range.start);
+    let length = range
+        .as_ref()
+        .map_or(total, |range| range.end - range.start + 1);
     file.seek(std::io::SeekFrom::Start(start))
         .await
         .map_err(|_| ApiError::internal())?;
     let stream = ReaderStream::new(file.take(length));
+    media_response(Body::from_stream(stream), content_type(path), total, range)
+}
+
+pub(crate) fn stream_buffer(
+    bytes: axum::body::Bytes,
+    content_type: &'static str,
+    range_header: Option<&HeaderValue>,
+) -> Result<Response, ApiError> {
+    let total = bytes.len() as u64;
+    let range = media_range(range_header, total)?;
+    let bytes = if let Some(range) = &range {
+        bytes.slice(range.start as usize..=range.end as usize)
+    } else {
+        bytes
+    };
+    media_response(Body::from(bytes), content_type, total, range)
+}
+
+fn media_range(range: Option<&HeaderValue>, total: u64) -> Result<Option<ByteRange>, ApiError> {
+    range
+        .map(|value| {
+            parse_range(
+                value.to_str().map_err(|_| range_not_satisfiable(total))?,
+                total,
+            )
+        })
+        .transpose()
+}
+
+fn media_response(
+    body: Body,
+    content_type: &'static str,
+    total: u64,
+    range: Option<ByteRange>,
+) -> Result<Response, ApiError> {
     let mut response = Response::builder()
-        .status(status)
         .header(ACCEPT_RANGES, "bytes")
         .header(CACHE_CONTROL, "private, no-store")
-        .header(CONTENT_LENGTH, length)
-        .header(CONTENT_TYPE, content_type(path))
-        .body(Body::from_stream(stream))
-        .map_err(|_| ApiError::internal())?;
-
-    if status == StatusCode::PARTIAL_CONTENT {
-        response.headers_mut().insert(
-            CONTENT_RANGE,
-            HeaderValue::from_str(&format!("bytes {start}-{end}/{total}"))
-                .map_err(|_| ApiError::internal())?,
-        );
+        .header(CONTENT_TYPE, content_type);
+    if let Some(ByteRange { start, end }) = range {
+        response = response
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_LENGTH, end - start + 1)
+            .header(CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+    } else {
+        response = response.header(CONTENT_LENGTH, total);
     }
-    Ok(response)
+    response.body(body).map_err(|_| ApiError::internal())
 }
 
 async fn approved_track_path(root: &str, track: &str) -> Result<PathBuf, ApiError> {
