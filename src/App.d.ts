@@ -1,4 +1,7 @@
+import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
+
 export interface Store {
+  musicSources: MusicSourcesState
   libraryCatalog: LibraryCatalogState
   playback: PlaybackViewState
   searchTerms: Record<string, string>
@@ -234,6 +237,8 @@ export type ListItemStyle = {
 }
 
 export interface StoreActions {
+  refreshMusicSources: QRL<() => Promise<void>>
+  selectMusicScope: QRL<(scope: MusicScope) => void>
   clearUpcoming: QRL<() => Promise<void>>
   clearPlayback: QRL<() => Promise<void>>
   enqueueSong: QRL<(song: Song) => Promise<void>>

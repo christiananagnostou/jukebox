@@ -25,8 +25,11 @@ import AudioSidebar from '~/components/audio-sidebar'
 import { ArtistPageState } from '~/hooks/useArtistPage'
 import { LibraryStore } from '~/hooks/useLibraryPage'
 import { useAudioPlayer } from '~/hooks/useAudioPlayer'
+import { useMusicSources } from '~/hooks/useMusicSources'
+import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
 import { useLibraryCatalog } from '~/services/library-client'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
+import { createMusicSources } from '~/services/music-sources'
 import { createPlaybackViewState } from '~/services/playback-view'
 
 export const StoreContext = createContextId<Store>('store-context')
@@ -44,6 +47,7 @@ export default component$(() => {
         status: 'loading',
         total: 0,
       },
+      musicSources: createMusicSources(),
       playback: createPlaybackViewState(),
       sorting: 'default',
       searchTerms: {},
@@ -71,8 +75,18 @@ export default component$(() => {
     { deep: true }
   )
   useContextProvider(StoreContext, store)
+  const jellyfinConnection = useStore<JellyfinWorkspaceState['connection']>({
+    checked: false,
+    connected: false,
+    library: '',
+    roots: [],
+    tab: 'albums',
+    scroll: {},
+  })
+  useContextProvider(JellyfinWorkspaceContext, { connection: jellyfinConnection })
 
   const audioActions = useAudioPlayer(store)
+  const sourceActions = useMusicSources(store)
   const location = useLocation()
   const navigate = useNavigate()
   useVisibleTask$(
@@ -87,7 +101,7 @@ export default component$(() => {
   )
   const songsPage = useComputed$(() => /^\/songs\/?$/.test(location.url.pathname))
   const libraryActions = useLibraryCatalog(store, songsPage)
-  const storeActions: StoreActions = { ...audioActions, ...libraryActions }
+  const storeActions: StoreActions = { ...audioActions, ...libraryActions, ...sourceActions }
   useContextProvider(StoreActionsContext, storeActions)
 
   useKeyboardShortcuts(store, storeActions)

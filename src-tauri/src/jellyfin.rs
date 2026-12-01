@@ -1,7 +1,7 @@
 //! Music-only Jellyfin boundary. Credentials never leave Rust or enter the local catalog.
 use crate::music_source::{
-    jellyfin_account_key, valid_legacy_session_key, valid_provider_id as valid_id, JellyfinBinding,
-    JellyfinItemRef,
+    jellyfin_account_key, valid_legacy_session_key, valid_provider_id as valid_id, JellyfinAliases,
+    JellyfinBinding, JellyfinItemRef,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -11,7 +11,12 @@ use axum::{
 use futures_util::StreamExt;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -29,11 +34,18 @@ use credentials::MemoryCredentials;
 use credentials::{access, CredentialStore, OsCredentials};
 
 #[derive(Clone)]
-pub struct JellyfinState(Arc<RwLock<Connection>>, Arc<dyn CredentialStore>);
+pub struct JellyfinState {
+    connection: Arc<RwLock<Connection>>,
+    credentials: Arc<dyn CredentialStore>,
+    aliases: JellyfinAliases,
+}
 #[cfg(test)]
 impl Default for JellyfinState {
     fn default() -> Self {
-        Self(Arc::default(), Arc::new(MemoryCredentials::default()))
+        Self::with_credentials(
+            Arc::new(MemoryCredentials::default()),
+            JellyfinAliases::empty(),
+        )
     }
 }
 #[derive(Default)]
@@ -71,6 +83,7 @@ enum LegacyVerification {
 struct VerifiedAccount {
     server_id: String,
     key: String,
+    legacy_namespaces: Arc<HashSet<String>>,
 }
 
 impl VerifiedAccount {
@@ -78,11 +91,42 @@ impl VerifiedAccount {
         valid_id(server_id).then(|| Self {
             server_id: server_id.to_owned(),
             key: jellyfin_account_key(base, server_id, user),
+            legacy_namespaces: Arc::default(),
         })
+    }
+
+    async fn load_aliases(
+        &mut self,
+        aliases: &JellyfinAliases,
+        verified_namespace: Option<&str>,
+    ) -> Result<(), JellyfinError> {
+        self.legacy_namespaces = Arc::new(
+            aliases
+                .load(&self.key, verified_namespace)
+                .await
+                .map_err(|_| {
+                    JellyfinError::new(
+                        "source_storage",
+                        "Jukebox could not read its saved Jellyfin source bindings.",
+                    )
+                })?,
+        );
+        Ok(())
     }
 }
 
 impl AccountIdentity {
+    async fn load_aliases(
+        &mut self,
+        aliases: &JellyfinAliases,
+        verified_namespace: Option<&str>,
+    ) -> Result<(), JellyfinError> {
+        if let Self::Verified(account) = self {
+            account.load_aliases(aliases, verified_namespace).await?;
+        }
+        Ok(())
+    }
+
     fn from_server(server_id: Option<&str>, base: &Url, user: &str) -> Self {
         match server_id.and_then(|id| VerifiedAccount::new(id, base, user)) {
             Some(account) => Self::Verified(account),
@@ -205,15 +249,21 @@ struct Views {
     items: Vec<View>,
 }
 #[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MusicLibrary {
     pub id: String,
     pub name: String,
+    pub source_id: String,
 }
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MusicQuery {
     pub library: String,
     pub kind: String,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub descending: bool,
     #[serde(default)]
     pub search: String,
     #[serde(default)]
@@ -400,18 +450,25 @@ impl Session {
             .get(self.url(path)?)
             .header("Authorization", self.authorization_header()))
     }
-    fn identity(&self, library: &str, item: &str) -> String {
+    fn source_id(&self, library: &str) -> String {
         let key = match &self.identity {
             AccountIdentity::Verified(account) => &account.key,
             AccountIdentity::Legacy(_) => &self.namespace,
         };
-        format!("jf_{key}_{library}_{item}")
+        format!("jf_{key}_{library}")
+    }
+
+    fn identity(&self, library: &str, item: &str) -> String {
+        format!("{}_{item}", self.source_id(library))
     }
 
     fn parse_identity<'a>(&self, id: &'a str) -> Result<(&'a str, &'a str), JellyfinError> {
         let reference = JellyfinItemRef::parse(id).ok_or_else(JellyfinError::missing)?;
         let matches = match reference.binding {
-            JellyfinBinding::LegacySession(key) => key == self.namespace,
+            JellyfinBinding::LegacySession(key) => {
+                key == self.namespace
+                    || matches!(&self.identity, AccountIdentity::Verified(account) if account.legacy_namespaces.contains(key))
+            }
             JellyfinBinding::VerifiedAccount(key) => {
                 matches!(&self.identity, AccountIdentity::Verified(account) if account.key == key)
             }
@@ -506,18 +563,27 @@ async fn json<T: serde::de::DeserializeOwned>(
 }
 
 impl JellyfinState {
-    pub fn persistent(app_identifier: &str) -> Self {
-        Self(
-            Arc::default(),
+    fn with_credentials(credentials: Arc<dyn CredentialStore>, aliases: JellyfinAliases) -> Self {
+        Self {
+            connection: Arc::default(),
+            credentials,
+            aliases,
+        }
+    }
+
+    pub fn persistent(app_identifier: &str, pool: sqlx::SqlitePool) -> Self {
+        Self::with_credentials(
             Arc::new(OsCredentials(format!("{app_identifier}.jellyfin"))),
+            JellyfinAliases::persistent(pool),
         )
     }
 
     pub fn restore(&self) -> impl Future<Output = Result<(), JellyfinError>> + Send + 'static {
         // Claim startup before scheduling the lookup. Jellyfin commands then observe its result
         // instead of racing the empty initial connection.
-        let connection = self.0.clone().try_write_owned();
-        let credentials = self.1.clone();
+        let connection = self.connection.clone().try_write_owned();
+        let credentials = self.credentials.clone();
+        let aliases = self.aliases.clone();
         async move {
             let mut inner = connection.map_err(|_| JellyfinError::unavailable())?;
             let result = async {
@@ -538,8 +604,11 @@ impl JellyfinState {
                 }
                 let authorization =
                     AUTH.replace("jukebox-music", &format!("jukebox-{}", saved.namespace));
-                let identity =
+                let mut identity =
                     AccountIdentity::from_server(saved.server_id.as_deref(), &base, &saved.user);
+                identity
+                    .load_aliases(&aliases, Some(&saved.namespace))
+                    .await?;
                 Ok(Some(Session {
                     identity,
                     base,
@@ -572,7 +641,7 @@ impl JellyfinState {
         session: &Session,
         result: Result<T, JellyfinError>,
     ) -> Result<T, JellyfinError> {
-        let mut inner = self.0.write().await;
+        let mut inner = self.connection.write().await;
         if inner
             .session
             .as_ref()
@@ -583,7 +652,7 @@ impl JellyfinState {
         if result.as_ref().is_err_and(|error| error.code == "expired") {
             session.cancel.cancel();
             inner.session = None;
-            inner.warning = access(self.1.clone(), |store| store.clear())
+            inner.warning = access(self.credentials.clone(), |store| store.clear())
                 .await
                 .err()
                 .map(|error| error.message);
@@ -591,7 +660,7 @@ impl JellyfinState {
         result
     }
     pub async fn status(&self) -> ConnectionStatus {
-        let inner = self.0.read().await;
+        let inner = self.connection.read().await;
         ConnectionStatus {
             connected: inner.session.is_some(),
             mobile_enabled: inner.session.as_ref().is_some_and(|s| s.mobile),
@@ -600,7 +669,7 @@ impl JellyfinState {
     }
     async fn session(&self, mobile: bool) -> Result<Session, JellyfinError> {
         let mut session = self
-            .0
+            .connection
             .read()
             .await
             .session
@@ -625,12 +694,12 @@ impl JellyfinState {
         &self,
         session: &Session,
     ) -> Result<LegacyVerification, JellyfinError> {
-        let result = self
+        let mut result = self
             .finish(session, session.verify_legacy_account().await)
             .await?;
-        if let LegacyVerification::Verified(account) = &result {
+        if let LegacyVerification::Verified(account) = &mut result {
             let saved = session.saved_session(Some(&account.server_id))?;
-            let mut inner = self.0.write().await;
+            let mut inner = self.connection.write().await;
             let Some(current) = inner
                 .session
                 .as_mut()
@@ -638,8 +707,13 @@ impl JellyfinState {
             else {
                 return Err(JellyfinError::disconnected());
             };
+            account
+                .load_aliases(&self.aliases, Some(&session.namespace))
+                .await?;
             current.identity = AccountIdentity::Verified(account.clone());
-            if let Err(error) = access(self.1.clone(), move |store| store.save(&saved)).await {
+            if let Err(error) =
+                access(self.credentials.clone(), move |store| store.save(&saved)).await
+            {
                 // Keep the authorized session usable and report the failed credential upgrade.
                 inner.warning = Some(error.message);
             }
@@ -663,8 +737,8 @@ impl JellyfinState {
             ));
         }
         let generation = {
-            let mut inner = self.0.write().await;
-            access(self.1.clone(), |store| store.clear()).await?;
+            let mut inner = self.connection.write().await;
+            access(self.credentials.clone(), |store| store.clear()).await?;
             inner.warning = None;
             inner.generation += 1;
             if let Some(old) = inner.session.take() {
@@ -700,11 +774,12 @@ impl JellyfinState {
         if !valid_id(&auth.user.id) || !valid_token(&auth.access_token) {
             return Err(JellyfinError::invalid());
         }
-        let identity = AccountIdentity::from_server(
+        let mut identity = AccountIdentity::from_server(
             auth.server_id.as_deref().or(auth.user.server_id.as_deref()),
             &base,
             &auth.user.id,
         );
+        identity.load_aliases(&self.aliases, None).await?;
         let session = Session {
             identity,
             base,
@@ -717,7 +792,7 @@ impl JellyfinState {
             authorization,
             artwork: Arc::default(),
         };
-        let mut inner = self.0.write().await;
+        let mut inner = self.connection.write().await;
         if inner.generation != generation {
             return Err(JellyfinError::disconnected());
         }
@@ -725,7 +800,7 @@ impl JellyfinState {
             AccountIdentity::Legacy(_) => None,
             AccountIdentity::Verified(account) => Some(&account.server_id),
         })?;
-        access(self.1.clone(), move |store| store.save(&saved)).await?;
+        access(self.credentials.clone(), move |store| store.save(&saved)).await?;
         inner.session = Some(session);
         Ok(ConnectionStatus {
             connected: true,
@@ -735,9 +810,9 @@ impl JellyfinState {
     }
     pub async fn disconnect(&self) -> Result<(), JellyfinError> {
         let session = {
-            let mut inner = self.0.write().await;
+            let mut inner = self.connection.write().await;
             // Do not claim sign-out while a saved token could still restore it.
-            if let Err(error) = access(self.1.clone(), |store| store.clear()).await {
+            if let Err(error) = access(self.credentials.clone(), |store| store.clear()).await {
                 inner.warning = Some(error.message);
                 return Err(error);
             }
@@ -794,9 +869,10 @@ impl JellyfinState {
             .items
             .into_iter()
             .filter(|i| roots.contains(&i.id))
-            .map(|i| MusicLibrary {
-                id: i.id,
-                name: i.name,
+            .map(|item| MusicLibrary {
+                source_id: s.source_id(&item.id),
+                id: item.id,
+                name: item.name,
             })
             .collect())
     }
@@ -893,6 +969,13 @@ impl JellyfinState {
                 "Invalid music-library query.",
             ));
         }
+        if query
+            .source_id
+            .as_deref()
+            .is_some_and(|id| id != s.source_id(&query.library))
+        {
+            return Err(JellyfinError::disconnected());
+        }
         Self::require_music_root(s, &query.library).await?;
         let (path, item_types) = if item_type == "MusicArtist" {
             ("Artists", "Audio")
@@ -913,7 +996,14 @@ impl JellyfinState {
                     "ParentIndexNumber,IndexNumber,SortName"
                 },
             ),
-            ("SortOrder", "Ascending"),
+            (
+                "SortOrder",
+                if query.descending && query.album.is_empty() {
+                    "Descending"
+                } else {
+                    "Ascending"
+                },
+            ),
         ])
         .query(&[("StartIndex", query.offset), ("Limit", query.limit)]);
         if !query.album.is_empty() {

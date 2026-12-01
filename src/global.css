@@ -1148,6 +1148,7 @@ select.app-form-control {
 }
 
 .nav-index-header {
+  position: relative;
   display: flex;
   min-height: 82px;
   align-items: center;
@@ -1189,6 +1190,124 @@ select.app-form-control {
   position: absolute;
   width: 3px;
   height: 3px;
+}
+
+.nav-source-trigger {
+  display: flex;
+  max-width: 100%;
+  min-height: 26px;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.3125rem;
+  margin-inline-start: -0.3125rem;
+  border-radius: 4px;
+  color: var(--nav-text);
+  font-size: 11px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.nav-source-trigger::-webkit-details-marker {
+  display: none;
+}
+
+.nav-source-trigger > svg {
+  flex: 0 0 auto;
+  color: var(--nav-accent);
+}
+
+.nav-source-trigger:hover,
+.nav-source-picker[open] .nav-source-trigger,
+.nav-source-row:hover,
+.nav-source-all[aria-pressed='true'] {
+  background: var(--nav-active-surface);
+  color: var(--nav-accent-strong);
+}
+
+.nav-source-popover {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% - 0.25rem);
+  left: 0.625rem;
+  width: min(15rem, calc(100vw - 1.25rem));
+  max-height: min(20rem, calc(100vh - 8rem));
+  overflow: auto;
+  padding: 0.375rem;
+  border: 1px solid var(--nav-border);
+  border-radius: 5px;
+  background: var(--nav-surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+}
+
+.nav-source-options {
+  min-width: 0;
+  margin-block: 0.375rem;
+  padding-block: 0.375rem 0;
+  border-top: 1px solid var(--nav-border);
+}
+
+.nav-source-row {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.313rem 0.5rem;
+  border-radius: 4px;
+  text-align: left;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.nav-source-row > :is(svg, img) {
+  flex: 0 0 auto;
+}
+
+.nav-source-checkbox {
+  display: grid;
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  place-items: center;
+  appearance: none;
+  border: 1px solid var(--app-border);
+  border-radius: 3px;
+  background: var(--nav-surface);
+  cursor: inherit;
+}
+
+.nav-source-checkbox:checked {
+  border-color: var(--nav-accent);
+  background: var(--nav-active-surface);
+}
+
+.nav-source-checkbox:checked::after {
+  content: '';
+  width: 7px;
+  height: 4px;
+  transform: translateY(-1px) rotate(-45deg);
+  border-bottom: 1.5px solid var(--nav-accent-strong);
+  border-left: 1.5px solid var(--nav-accent-strong);
+}
+
+.nav-source-picker :is(summary, button, input, a):focus-visible {
+  outline: 2px solid var(--nav-focus-ring);
+  outline-offset: 1px;
+}
+
+.nav-source-status {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.375rem 0.5rem;
+  color: var(--nav-text);
+  font-size: 11px;
+}
+
+.nav-source-status :is(a, button) {
+  justify-self: start;
+  color: var(--nav-accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
 }
 
 .nav-index-scroll {
@@ -2857,4 +2976,75 @@ html,
     animation: none;
     transition: none;
   }
+}
+
+.source-album-grid {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.source-album-sections {
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.source-album-preview + .source-album-preview {
+  border-top: 1px solid var(--app-border);
+}
+
+.source-album-heading {
+  display: flex;
+  min-height: 2.625rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1rem;
+}
+
+.source-album-heading h2 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.source-album-heading button {
+  margin-inline-start: auto;
+}
+
+:is(.source-album-heading, .source-album-message) .page-utility-button {
+  padding: 0.3rem 0.5rem;
+  border-radius: 4px;
+  color: var(--app-accent);
+  font-size: 0.75rem;
+}
+
+:is(.source-album-heading, .source-album-message) .page-utility-button:hover {
+  background: color-mix(in srgb, var(--app-accent) 12%, transparent);
+}
+
+:is(.source-album-heading, .source-album-message) .page-utility-button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 1px;
+}
+
+.source-album-preview-cards {
+  display: grid;
+  grid-template-columns: repeat(var(--source-album-columns, 5), minmax(0, 1fr));
+  gap: 1rem;
+  padding: 0 1rem 1rem;
+}
+
+.source-album-message {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.75rem 1rem;
+  color: var(--app-text-muted);
+  font-size: 0.8125rem;
 }

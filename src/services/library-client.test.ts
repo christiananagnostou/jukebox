@@ -284,6 +284,24 @@ describe('LibraryPager', () => {
 })
 
 describe('AggregatePager', () => {
+  it('rejects overlapping live offset pages even when the total is unchanged', async () => {
+    for (const overlap of [0, 20, 50, 99]) {
+      const catalog: AggregateCatalogState<number> = { error: '', pages: {}, revision: 0, status: 'loading', total: 0 }
+      const pager = new AggregatePager(catalog, async ({ offset, limit }) => {
+        const items = Array.from({ length: limit }, (_, index) => offset + index)
+        if (offset === 100) items[overlap] = 7
+        return { kind: 'live', items, itemIds: items.map(String), total: 200 }
+      })
+      await pager.reset({ q: '', direction: 'asc' })
+      expect(catalog.status).toBe('ready')
+      await pager.ensureRange(100, 101)
+      expect(catalog.status).toBe('error')
+      expect(catalog.pages['0']).toHaveLength(100)
+      expect(catalog.pages['1']).toBeUndefined()
+      expect(catalog.error).toContain('library changed')
+    }
+  })
+
   const aggregateState = (): AggregateCatalogState<number> => ({
     error: '',
     pages: {},

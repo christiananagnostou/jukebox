@@ -17,7 +17,7 @@ export function librarySearchScope(url: URL): SearchScope | undefined {
 
   for (const kind of ['album', 'artist'] as const) {
     const placeholder = kind === 'album' ? 'Search this album' : 'Search this artist'
-    if (path === `/jellyfin/${kind}`) {
+    if (path === `/jellyfin/${kind}` || path === `/${kind}s/view`) {
       const entity = parseJellyfinDestination(url, kind)
       if (entity) return { key: `jellyfin:${kind}:${entity.id}`, placeholder }
     }
