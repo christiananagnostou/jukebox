@@ -35,7 +35,6 @@ export const NAVIGATION_COMMANDS: readonly NavigationCommand[] = [
   { group: 'library', href: '/artists/', icon: 'artist', id: 'artists', label: 'Artists', shortcut: 'A' },
   { group: 'library', href: '/playlists/', icon: 'playlist', id: 'playlists', label: 'Playlists', shortcut: 'P' },
   { group: 'library', href: '/storage/', icon: 'folder', id: 'folders', label: 'Folders', shortcut: 'F' },
-  { group: 'library', href: '/jellyfin/', icon: 'jellyfin', id: 'jellyfin', label: 'Jellyfin' },
   { group: 'tools', href: '/import/', icon: 'import', id: 'import', label: 'Import music', shortcut: 'I' },
   {
     group: 'tools',

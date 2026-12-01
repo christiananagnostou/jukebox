@@ -47,7 +47,15 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - The native alias test upgraded an old credential and reopened that connection through a fresh credential-store instance. The original server and account could still read the saved track. Two other server or account bindings were rejected before the app queried their libraries.
 - All 26 desktop browser cases passed across Chromium and WebKit. Each engine rendered local albums during a held Jellyfin request using one local album read. A source change during fixture audio playback left the same track playing. The custom scope persisted after reload and the bottom search issued the same term to both catalogs.
 - The in-app synthetic preview measured one row of five covers per source at 1280 × 720. The Jellyfin section began at 366 px. Escape closed the picker without changing the selection, and keyboard selection retained the same page.
-- The next stack layer extends the picker to Songs, Artists, and Folders. Shared route links already preserve exact local and Jellyfin collection identity.
+- Shared route links preserve exact local and Jellyfin collection identity.
+
+## Verified shared desktop browse
+
+- Albums, Songs, and Artists use one committed search and show bounded sections when several sources are selected. Songs and Artists initially render at most six results per source. The local-only Artists view keeps its keyboard-driven three-pane layout. Folders preserves local expansion preferences and explains where to browse when the scope contains only Jellyfin.
+- Both fixture browsers rendered local Albums using one album query and zero song queries before a held Jellyfin read settled. A newer search reached both sources before the older Jellyfin response was released. The 8,000-song fixture used fewer than 60 rendered song rows, including when navigating to track 541. Back restored the scope, scroll, focus, and search. Scope changes left the active track playing.
+- Source refresh retains confirmed rows until replacement. Tests exercise six refresh and search interleavings, independent cache invalidation, offset overlap at an unchanged total, and expiry while an exact Jellyfin collection is open. The legacy Jellyfin URLs still resolve.
+- The desktop suite passed 32 Chromium and WebKit cases. Computer Use confirmed matching column positions at 1280 × 720 and focus restoration after returning from an exact artist. The 100,000-track native reference reported 0.61 ms p95 for the first Songs page, 0.84 ms for search, and 80.15 ms for the first Albums page. These are local fixture results.
+- Desktop result continuation beyond the seed page, mixed Jukebox-owned collections, and iPhone source parity remain open.
 
 ## Delivery sequence
 

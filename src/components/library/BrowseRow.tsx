@@ -9,7 +9,7 @@ interface BrowseRowProps {
   label: string
   ariaLabel?: string
   count?: number
-  style: ListItemStyle
+  style?: ListItemStyle
   selected?: boolean
   cursor?: boolean
   href?: string
@@ -23,6 +23,7 @@ export const BrowseRow = component$<BrowseRowProps>((props) => {
     return (
       <Link class="library-browse-row" href={props.href} aria-label={props.ariaLabel} style={style}>
         <span class="truncate">{props.label}</span>
+        {props.count !== undefined && <span class="library-browse-count">{props.count}</span>}
       </Link>
     )
   }

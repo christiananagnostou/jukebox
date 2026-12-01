@@ -310,6 +310,68 @@ describe('AggregatePager', () => {
     total: 0,
   })
 
+  it.each(['success', 'failure'])('commits a new query before a held %s', async (outcome) => {
+    const catalog = aggregateState()
+    let resolveStale!: () => void
+    const stale = new Promise<void>((resolve) => (resolveStale = resolve))
+    const pager = new AggregatePager(catalog, async ({ q }) => {
+      if (q === 'old') {
+        await stale
+        if (outcome === 'failure') throw new Error('Obsolete request')
+      }
+      const item = q === 'old' ? 1 : 2
+      return { kind: 'live', items: [item], itemIds: [String(item)], total: 1 }
+    })
+    const old = pager.reset({ q: 'old', direction: 'asc' })
+    await Promise.resolve()
+    await pager.reset({ q: 'new', direction: 'asc' })
+    expect(aggregateItemAt(catalog, 0)).toBe(2)
+    resolveStale()
+    await old
+    expect(catalog).toMatchObject({ status: 'ready', error: '', pages: { '0': [2] } })
+  })
+
+  it('keeps confirmed rows during refresh and discards superseded refresh results', async () => {
+    for (const outcome of ['ready', 'empty', 'error'] as const) {
+      for (const changeQuery of [false, true]) {
+        const catalog = aggregateState()
+        let resolveRefresh!: () => void
+        const refreshGate = new Promise<void>((resolve) => (resolveRefresh = resolve))
+        let callCount = 0
+        const pager = new AggregatePager(catalog, async ({ q }) => {
+          callCount += 1
+          if (q === 'new') return { items: [3], revision: 3, total: 1 }
+          if (callCount === 1) return { items: [1], revision: 1, total: 1 }
+          await refreshGate
+          if (outcome === 'error') throw new Error('Refresh failed')
+          const items = outcome === 'empty' ? [] : [2]
+          return { items, revision: 2, total: items.length }
+        })
+        await pager.reset({ q: '', direction: 'asc' })
+        const refresh = pager.refresh(0, 0)
+        await Promise.resolve()
+        expect(catalog.status).toBe('refreshing')
+        expect(aggregateItemAt(catalog, 0)).toBe(1)
+        if (changeQuery) {
+          await pager.reset({ q: 'new', direction: 'asc' })
+          expect(aggregateItemAt(catalog, 0)).toBe(3)
+        }
+        resolveRefresh()
+        await refresh
+        if (changeQuery) {
+          expect(catalog.status).toBe('ready')
+          expect(aggregateItemAt(catalog, 0)).toBe(3)
+        } else if (outcome === 'error') {
+          expect(catalog.status).toBe('error')
+          expect(aggregateItemAt(catalog, 0)).toBe(1)
+        } else {
+          expect(catalog.status).toBe('ready')
+          expect(aggregateItemAt(catalog, 0)).toBe(outcome === 'empty' ? undefined : 2)
+        }
+      }
+    }
+  })
+
   it('loads direct bounded pages and caps retained memory', async () => {
     const requests: number[] = []
     const catalog = aggregateState()

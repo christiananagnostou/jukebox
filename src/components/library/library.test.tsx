@@ -3,7 +3,7 @@ import { createDOM } from '@builder.io/qwik/testing'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { Song, Store, StoreActions } from '~/App'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import Library from './index'
+import { LocalSongs } from './index'
 
 vi.mock('@builder.io/qwik-city', () => ({ Link: (props: { children?: unknown }) => props.children ?? null }))
 vi.mock('@tauri-apps/api/core', () => ({ convertFileSrc: (path: string) => path, invoke: vi.fn() }))
@@ -55,7 +55,7 @@ const Harness = component$(() => {
   } as unknown as Store)
   useContextProvider(StoreContext, store)
   useContextProvider(StoreActionsContext, { requestLibraryRange: $(() => {}) } as unknown as StoreActions)
-  return <Library />
+  return <LocalSongs preview={false} />
 })
 
 describe('Songs list', () => {

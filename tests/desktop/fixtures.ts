@@ -7,7 +7,8 @@ type FixtureWindow = Window & {
   finishRouteCheck?: () => void
   finishCollectionCheck?: () => void
   finishPlaybackLookup?: () => void
-  finishSourceAlbums?: () => void
+  finishSourceQuery?: () => void
+  expireJellyfinOnNextRead?: () => void
 }
 type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
@@ -15,7 +16,7 @@ type DesktopFixtureOptions = {
   pausedJellyfin?: boolean
   holdPlaybackLookup?: boolean
   exposeSources?: boolean
-  holdSourceAlbums?: boolean
+  holdFirstSourceQuery?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -49,7 +50,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
   })
   await page.addInitScript((options) => {
     const { pausedJellyfin, exposeSources } = options
-    let { holdFirstRouteCheck, holdFirstCollection, holdPlaybackLookup, holdSourceAlbums } = options
+    let { holdFirstRouteCheck, holdFirstCollection, holdPlaybackLookup, holdFirstSourceQuery } = options
+    let connected = true
+    let expireJellyfinOnNextRead = false
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
@@ -136,8 +139,35 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             playback.revision += 1
             return { ...playback }
           }
-          case 'query_tracks':
-          case 'query_artists':
+          case 'query_tracks': {
+            if (!exposeSources) return emptyPage
+            const { q, offset = 0, limit } = args.query as { q: string; offset?: number; limit: number }
+            const total = q === 'no result' ? 0 : q ? 4 : 600
+            const items = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => ({
+              id: `local-${offset + index}`,
+              title: `${q ? q + ' ' : ''}Local Song ${offset + index + 1}`,
+              album: 'Local Album 1',
+              artist: 'Local Artist 1',
+              duration: '0:03:24.000',
+              trackNumber: offset + index + 1,
+              favorRating: 0,
+              path: '/music/fixture/synthetic.wav',
+            }))
+            return { items, total, revision: 1 }
+          }
+          case 'query_artists': {
+            if (!exposeSources) return emptyPage
+            const { q, offset, limit } = args.query as { q: string; offset: number; limit: number }
+            const total = q === 'no result' ? 0 : q ? 4 : 100
+            return {
+              items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => {
+                const name = `${q ? q + ' ' : ''}Local Artist ${offset + index + 1}`
+                return { name, value: name, trackCount: 6, albumCount: 2 }
+              }),
+              total,
+              revision: 1,
+            }
+          }
           case 'list_playlists':
           case 'query_built_in_collection':
             return emptyPage
@@ -200,7 +230,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'jellyfin_status':
-            return { connected: true, mobileEnabled: false }
+            return { connected, mobileEnabled: false }
           case 'jellyfin_libraries':
             return [{ id: 'a1', name: 'Fixture music', ...(exposeSources && { sourceId: 'jf_aa10aa10aa10aa10_a1' }) }]
           case 'jellyfin_collection': {
@@ -224,10 +254,15 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'jellyfin_query': {
-            if (holdSourceAlbums && (args.query as { sourceId?: string }).sourceId) {
-              holdSourceAlbums = false
+            if (expireJellyfinOnNextRead) {
+              expireJellyfinOnNextRead = false
+              connected = false
+              throw { code: 'expired', message: 'Sign in to Jellyfin again.' }
+            }
+            if (holdFirstSourceQuery && (args.query as { sourceId?: string }).sourceId) {
+              holdFirstSourceQuery = false
               await new Promise<void>((resolve) => {
-                ;(window as FixtureWindow).finishSourceAlbums = resolve
+                ;(window as FixtureWindow).finishSourceQuery = resolve
               })
             }
             await wait(160)
@@ -289,6 +324,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
 
     Object.assign(window, {
       jukeboxCalls: calls,
+      expireJellyfinOnNextRead: () => {
+        expireJellyfinOnNextRead = true
+      },
       __TAURI_INTERNALS__: {
         metadata: { currentWebview: { label: 'main' } },
         invoke,
@@ -316,6 +354,10 @@ export async function finishPlaybackLookup(page: Page) {
   await page.evaluate(() => (window as FixtureWindow).finishPlaybackLookup?.())
 }
 
-export async function finishSourceAlbums(page: Page) {
-  await page.evaluate(() => (window as FixtureWindow).finishSourceAlbums?.())
+export async function finishSourceQuery(page: Page) {
+  await page.evaluate(() => (window as FixtureWindow).finishSourceQuery?.())
+}
+
+export async function expireJellyfinOnNextRead(page: Page) {
+  await page.evaluate(() => (window as FixtureWindow).expireJellyfinOnNextRead?.())
 }

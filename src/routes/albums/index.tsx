@@ -1,33 +1,24 @@
 import { component$, useComputed$, useContext } from '@builder.io/qwik'
-import { Link } from '@builder.io/qwik-city'
 
+import { LibraryScopeNotice } from '~/components/library/LibraryScopeNotice'
 import { SourceAlbumGrid } from '~/components/library/SourceAlbumGrid'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { useBrowseHistory } from '~/hooks/useBrowseHistory'
+import { StoreContext } from '~/routes/layout'
 import { resolveMusicScope } from '~/services/music-sources'
 
 export default component$(() => {
+  const root = useBrowseHistory('/albums/')
   const store = useContext(StoreContext)
-  const actions = useContext(StoreActionsContext)
-  const scope = useComputed$(() => resolveMusicScope(store.musicSources))
-  const grouped = useComputed$(() => scope.value.sources.length > 1)
+  const sources = useComputed$(() => resolveMusicScope(store.musicSources).sources)
+  const grouped = useComputed$(() => sources.value.length > 1)
 
   return (
-    <section class="desktop-page">
+    <section class="desktop-page" ref={root}>
       <PageToolbar title="Albums" />
-      {!!scope.value.unavailableIds.length && (
-        <div class="source-album-message">
-          <p>A selected Jellyfin library is unavailable.</p>
-          <Link class="page-utility-button" href="/settings/library/#jellyfin-heading">
-            Jellyfin settings
-          </Link>
-          <button type="button" class="page-utility-button" onClick$={() => actions.selectMusicScope({ kind: 'all' })}>
-            Browse all sources
-          </button>
-        </div>
-      )}
-      <div class={grouped.value ? 'source-album-sections' : 'source-album-grid'}>
-        {scope.value.sources.map((source) => (
+      <LibraryScopeNotice />
+      <div class={grouped.value ? 'source-browse-sections' : 'source-browse-full'}>
+        {sources.value.map((source) => (
           <SourceAlbumGrid source={source} preview={grouped.value} key={source.id} />
         ))}
       </div>

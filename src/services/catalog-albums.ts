@@ -2,7 +2,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { AlbumSummary } from '~/App'
 import type { JellyfinItem } from '~/jellyfin/model'
-import { jellyfinBrowseCache } from '~/services/jellyfin'
+import { queryJellyfinCatalog } from '~/services/catalog-browse'
 import {
   albumSummaryDestination,
   albumSummaryTrackQuery,
@@ -75,21 +75,5 @@ export async function querySourceAlbums(
     const page = await queryAlbums(query)
     return { ...page, items: page.items.map(localAlbum) }
   }
-  const page = await jellyfinBrowseCache.load({
-    library: source.libraryId,
-    sourceId: source.id,
-    kind: 'albums',
-    descending: query.direction === 'desc',
-    search: query.q,
-    album: '',
-    artist: '',
-    offset: query.offset,
-    limit: query.limit,
-  })
-  return {
-    kind: 'live',
-    total: page.total,
-    items: page.items.map((item) => jellyfinAlbum(source, item)),
-    itemIds: page.items.map((item) => item.id),
-  }
+  return queryJellyfinCatalog(source, 'albums', query, (item) => jellyfinAlbum(source, item))
 }

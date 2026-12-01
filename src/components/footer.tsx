@@ -3,6 +3,7 @@ import { useLocation } from '@builder.io/qwik-city'
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import { StoreContext } from '~/routes/layout'
 import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
+import { resolveMusicScope, scopeIncludesLocal } from '~/services/music-sources'
 import { shouldFocusLibrarySearch } from '~/services/search-shortcut'
 
 export default component$(() => {
@@ -10,12 +11,18 @@ export default component$(() => {
   const { scope, setTerm, term } = useLibrarySearch()
   const searchInput = useSignal<HTMLInputElement>()
   const location = useLocation()
+  const canSearch = useComputed$(
+    () =>
+      Boolean(scope.value) &&
+      (location.url.pathname.replace(/\/$/, '') !== '/storage' ||
+        (store.musicSources.preference.state === 'ready' && scopeIncludesLocal(store.musicSources)))
+  )
 
   useOnWindow(
     'keydown',
     $((e: Event) => {
       if (
-        scope.value &&
+        canSearch.value &&
         !e.defaultPrevented &&
         !store.showKeyShortcuts &&
         shouldFocusLibrarySearch(e as KeyboardEvent)
@@ -27,8 +34,8 @@ export default component$(() => {
   )
 
   const footerStatus = useComputed$(() => {
-    if (scope.value?.key.startsWith('jellyfin')) {
-      return store.searchSummary?.key === scope.value.key ? store.searchSummary.text : ''
+    if (scope.value?.key.startsWith('jellyfin:') || location.url.pathname.replace(/\/$/, '') === '/jellyfin') {
+      return store.searchSummary && store.searchSummary.key === scope.value?.key ? store.searchSummary.text : ''
     }
     const progress = store.sync.total ? ` ${store.sync.processed}/${store.sync.total}` : ''
     const syncStatus =
@@ -41,13 +48,17 @@ export default component$(() => {
       syncStatus ||
       store.bootstrap.libraryError ||
       store.bootstrap.settingsWarning ||
-      (/^\/songs\/?$/.test(location.url.pathname) ? `${store.libraryCatalog.total} songs` : '')
+      (/^\/songs\/?$/.test(location.url.pathname) &&
+      resolveMusicScope(store.musicSources).sources.length === 1 &&
+      scopeIncludesLocal(store.musicSources)
+        ? `${store.libraryCatalog.total} songs`
+        : '')
     )
   })
 
   return (
-    <footer class="library-search-footer" data-searchable={scope.value ? 'true' : 'false'}>
-      {scope.value && (
+    <footer class="library-search-footer" data-searchable={canSearch.value ? 'true' : 'false'}>
+      {scope.value && canSearch.value && (
         <div class="library-search-field">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="11" cy="11" r="6.5" />

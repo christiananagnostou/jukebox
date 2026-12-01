@@ -112,6 +112,11 @@ export function musicScope(state: MusicSourcesState): MusicScope {
   return state.preference.state === 'ready' ? state.preference.scope : { kind: 'all' }
 }
 
+export function scopeIncludesLocal(state: MusicSourcesState): boolean {
+  const scope = musicScope(state)
+  return scope.kind === 'all' || scope.sourceIds.includes(LOCAL_SOURCE.id)
+}
+
 export function availableMusicSources(state: MusicSourcesState): MusicSource[] {
   return [LOCAL_SOURCE, ...(state.jellyfin.state === 'ready' ? state.jellyfin.sources : [])]
 }

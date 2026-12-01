@@ -1,0 +1,112 @@
+import { useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { CATALOG_SEARCH_KEY } from '~/services/library-search'
+import { musicScope, type MusicScope } from '~/services/music-sources'
+
+const HISTORY_KEY = 'jukeboxCatalog'
+const VIEWPORTS = '.source-browse-sections, .scroll'
+const COLLECTION_PATH = /^\/(albums|artists)\/view\/?$/
+
+type BrowsePage = '/songs/' | '/albums/' | '/artists/'
+type FocusAnchor = { href: string; item: string; label: string | null; inPage: boolean }
+interface BrowseCheckpoint {
+  page: BrowsePage
+  scope: MusicScope
+  search: string
+  scroll: number[]
+  focus: FocusAnchor
+}
+
+function anchorOf(link: HTMLAnchorElement, root: HTMLElement): FocusAnchor {
+  return {
+    href: link.getAttribute('href') || '',
+    item: link.closest<HTMLElement>('[data-catalog-item]')?.dataset.catalogItem ?? '',
+    label: link.getAttribute('aria-label'),
+    inPage: root.contains(link),
+  }
+}
+
+export function useBrowseHistory(page: BrowsePage) {
+  const store = useContext(StoreContext)
+  const actions = useContext(StoreActionsContext)
+  const root = useSignal<HTMLElement>()
+
+  useVisibleTask$(
+    ({ cleanup }) => {
+      const element = root.value
+      if (!element) return
+      const viewports = () => [...element.querySelectorAll<HTMLElement>(VIEWPORTS)]
+      const remember = (event: MouseEvent) => {
+        if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[href]')
+        if (!link || link.origin !== location.origin || !COLLECTION_PATH.test(link.pathname)) return
+        const scope = musicScope(store.musicSources)
+        const checkpoint: BrowseCheckpoint = {
+          page,
+          scope: scope.kind === 'selected' ? { kind: 'selected', sourceIds: [...scope.sourceIds] } : { kind: 'all' },
+          search: store.searchTerms[CATALOG_SEARCH_KEY] ?? '',
+          scroll: viewports().map((viewport) => viewport.scrollTop),
+          focus: anchorOf(link, element),
+        }
+        history.replaceState({ ...history.state, [HISTORY_KEY]: checkpoint }, '')
+      }
+      document.addEventListener('click', remember, true)
+      cleanup(() => document.removeEventListener('click', remember, true))
+
+      const checkpoint = history.state?.[HISTORY_KEY] as BrowseCheckpoint | undefined
+      if (checkpoint?.page !== page) return
+      const state = { ...history.state }
+      delete state[HISTORY_KEY]
+      history.replaceState(state, '')
+
+      store.searchTerms[CATALOG_SEARCH_KEY] = checkpoint.search
+      store.catalogSearch = checkpoint.search.trim()
+      if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) {
+        void actions.selectMusicScope(checkpoint.scope)
+      }
+
+      const stop = () => {
+        observer.disconnect()
+        document.removeEventListener('pointerdown', stop, true)
+        document.removeEventListener('keydown', stop, true)
+        document.removeEventListener('wheel', stop, true)
+      }
+      const restore = () => {
+        if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) return
+        const regions = viewports()
+        if (regions.length !== checkpoint.scroll.length) return
+        for (const [index, region] of regions.entries()) {
+          const top = checkpoint.scroll[index]
+          if (top > 0 && region.scrollHeight <= region.clientHeight) return
+          if (region.scrollTop !== top) region.scrollTop = top
+        }
+
+        const target = checkpoint.focus
+        const linkRoot = target.inPage ? element : document
+        const anchor = [...linkRoot.querySelectorAll<HTMLAnchorElement>('a[href]')].find((link) => {
+          const candidate = anchorOf(link, element)
+          return (
+            candidate.inPage === target.inPage &&
+            candidate.href === target.href &&
+            candidate.item === target.item &&
+            candidate.label === target.label
+          )
+        })
+        if (!anchor) return
+        anchor.focus({ preventScroll: true })
+        stop()
+      }
+      const observer = new MutationObserver(restore)
+      observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
+      document.addEventListener('pointerdown', stop, true)
+      document.addEventListener('keydown', stop, true)
+      document.addEventListener('wheel', stop, true)
+      restore()
+      cleanup(stop)
+    },
+    { strategy: 'document-ready' }
+  )
+
+  return root
+}

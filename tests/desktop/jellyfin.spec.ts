@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test'
-import { mockDesktop, recordedCalls } from './fixtures'
+import { expireJellyfinOnNextRead, mockDesktop, recordedCalls } from './fixtures'
 
 function albumGridGeometry(grid: Locator) {
   return grid.evaluate((element) => {
@@ -18,9 +18,10 @@ function albumGridGeometry(grid: Locator) {
 }
 
 test('uses the same edge-to-edge virtual album grid and restores covers on scroll return', async ({ page }) => {
-  await mockDesktop(page)
+  await mockDesktop(page, { exposeSources: true })
   await page.route('**/favicon.svg?art=jf_aa10aa10aa10aa10_a1_ab01', (route) => route.fulfill({ status: 404 }))
   await page.goto('/albums/')
+  await page.getByRole('button', { name: 'Browse all from On this device', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
   const grid = page.locator('.album-grid')
   const { rowGap: localRowGap, rowSpacing: localRowSpacing, ...local } = await albumGridGeometry(grid)
@@ -28,7 +29,10 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
   expect(local.columns).toBeGreaterThan(1)
   expect(localRowGap).toBeGreaterThanOrEqual(-1)
 
-  await page.getByRole('link', { name: 'Jellyfin', exact: true }).click()
+  await page.getByLabel('Sources, On this device', { exact: true }).press('Enter')
+  await page.getByRole('checkbox', { name: 'Fixture music' }).press('Space')
+  await page.getByRole('checkbox', { name: 'On this device' }).press('Space')
+  await page.getByRole('checkbox', { name: 'Fixture music' }).press('Escape')
   const firstCover = page.getByRole('link', { name: 'Open album Album 1', exact: true })
   const firstImage = firstCover.locator('img')
   await expect.poll(() => firstImage.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
@@ -92,16 +96,11 @@ test('shared Jellyfin rows provide metadata links, album playback, queue actions
   await expect(artist).toBeVisible()
 })
 
-test('the bottom search follows the active source and restores its filter after a detail visit', async ({ page }) => {
+test('the bottom search shares a browse term and restores it after an exact detail visit', async ({ page }) => {
   await mockDesktop(page)
-  await page.goto('/albums/')
+  await page.goto('/jellyfin/')
   const search = page.getByRole('searchbox', { name: 'Search your music library' })
   const nav = page.getByRole('navigation', { name: 'Primary navigation' })
-  await page.keyboard.press('/')
-  await expect(search).toBeFocused()
-  await search.fill('local term')
-  await search.press('Enter')
-  await nav.getByRole('link', { name: 'Jellyfin', exact: true }).click()
   await expect(search).toHaveValue('')
   await page.keyboard.press('/')
   await expect(search).toBeFocused()
@@ -126,7 +125,7 @@ test('the bottom search follows the active source and restores its filter after 
   await expect(search).toHaveValue('Live')
   await expect(cover).toBeVisible()
   await nav.getByRole('link', { name: 'Albums', exact: true }).click()
-  await expect(search).toHaveValue('local term')
+  await expect(search).toHaveValue('Live')
   await nav.getByRole('link', { name: 'Settings', exact: true }).click()
   await expect(search).toHaveCount(0)
 })
@@ -146,4 +145,17 @@ test('an album artist link opens the exact artist page on navigation and reload'
     call.command === 'jellyfin_query' && (call.args.query as { artist: string; kind: string }).artist === 'ac00' &&
     (call.args.query as { artist: string; kind: string }).kind === 'tracks'
   )).toBe(true)
+})
+
+
+test('an expired Jellyfin session drops the open collection and leaves local browsing usable', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true })
+  await page.goto('/albums/view/#id=jf_aa10aa10aa10aa10_a1_ab00')
+  await expect(page.getByRole('table', { name: 'Album 1 tracks' })).toBeVisible()
+  await expireJellyfinOnNextRead(page)
+  await page.getByRole('button', { name: 'Refresh music', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Connect Jellyfin', exact: true })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Album 1 tracks' })).toHaveCount(0)
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Songs', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
 })

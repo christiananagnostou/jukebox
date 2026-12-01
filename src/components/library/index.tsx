@@ -3,7 +3,9 @@ import { invoke } from '@tauri-apps/api/core'
 import type { Song, Store } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { SongRow } from '~/components/library/SongRow'
-import { SongTable, SONG_ROW_HEIGHT } from '~/components/library/SongTable'
+import { SourceBrowseFeedback } from '~/components/library/SourceBrowseFeedback'
+import { SourceBrowseHeading } from '~/components/library/SourceBrowseHeading'
+import { SongTable, SONG_ROW_HEIGHT, BROWSE_SONG_COLUMNS, SongColumnLabels } from '~/components/library/SongTable'
 import { ArrowDown } from '~/components/svg/ArrowDown'
 import { ArrowUp } from '~/components/svg/ArrowUp'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
@@ -11,8 +13,9 @@ import { libraryPlaybackAt, librarySongAt } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
 import { bindColumnResize } from './column-resize'
 import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, columnPreferences } from './columns'
+import { LOCAL_SOURCE } from '~/services/music-sources'
 
-export default component$(() => {
+export const LocalSongs = component$<{ preview: boolean }>((view) => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const preferences = useStore(columnPreferences())
@@ -73,117 +76,149 @@ export default component$(() => {
     }
   })
 
+  const count = useComputed$(() =>
+    view.preview ? Math.min(6, store.libraryCatalog.total) : store.libraryCatalog.total
+  )
+
   return (
-    <section class="songs-library" ref={root} style={columnLayout(preferences)} aria-label="Songs">
-      <PageToolbar title="Songs">
-        <details class="songs-column-menu">
-          <summary>Columns</summary>
-          <div class="songs-column-options">
-            {SONG_COLUMNS.map((column) => (
-              <label key={column.id}>
-                <input
-                  type="checkbox"
-                  checked={preferences[column.id].visible}
-                  disabled={column.id === 'title'}
-                  onChange$={(_, element) => {
-                    preferences[column.id].visible = element.checked
-                    if (!element.checked && store.sorting.startsWith(`${column.id}-`)) store.sorting = 'default'
-                    void save()
-                  }}
-                />
-                {column.label}
-              </label>
-            ))}
-            <button
-              type="button"
-              onClick$={() => {
-                Object.assign(preferences, columnPreferences())
-                if (!SONG_COLUMNS.some((column) => column.visible && store.sorting.startsWith(`${column.id}-`)))
-                  store.sorting = 'default'
-                void save()
-              }}
-            >
-              Reset columns
-            </button>
-          </div>
-        </details>
-      </PageToolbar>
+    <section
+      class={['songs-library', view.preview && 'source-browse-preview']}
+      ref={root}
+      style={columnLayout(preferences)}
+      aria-label={LOCAL_SOURCE.label}
+    >
+      {view.preview ? (
+        <SourceBrowseHeading source={LOCAL_SOURCE} hasMore={store.libraryCatalog.total > count.value} />
+      ) : (
+        <PageToolbar title="Songs">
+          <details class="songs-column-menu">
+            <summary>Columns</summary>
+            <div class="songs-column-options">
+              {SONG_COLUMNS.map((column) => (
+                <label key={column.id}>
+                  <input
+                    type="checkbox"
+                    checked={preferences[column.id].visible}
+                    disabled={column.id === 'title'}
+                    onChange$={(_, element) => {
+                      preferences[column.id].visible = element.checked
+                      if (!element.checked && store.sorting.startsWith(`${column.id}-`)) store.sorting = 'default'
+                      void save()
+                    }}
+                  />
+                  {column.label}
+                </label>
+              ))}
+              <button
+                type="button"
+                onClick$={() => {
+                  Object.assign(preferences, columnPreferences())
+                  if (!SONG_COLUMNS.some((column) => column.visible && store.sorting.startsWith(`${column.id}-`)))
+                    store.sorting = 'default'
+                  void save()
+                }}
+              >
+                Reset columns
+              </button>
+            </div>
+          </details>
+        </PageToolbar>
+      )}
       {preferenceError.value && (
         <p role="status" class="songs-preference-error">
           {preferenceError.value}
         </p>
       )}
-      <SongTable
-        label="Music library"
-        count={store.libraryCatalog.total}
-        onRangeChange={storeActions.requestLibraryRange}
-        scrollToRow={store.libraryView.cursorIdx}
-        renderItem={component$(({ index, style }) => {
-          const song = librarySongAt(store.libraryCatalog, index)
-          if (!song) return <div class="songs-grid" style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
-          return (
-            <SongRow
-              key={song.id}
-              index={index}
-              song={song}
-              style={style}
-              columns={columns.value.ids}
-              selected={store.libraryView.cursorIdx === index}
-              playing={store.playback.current?.id === song.id}
-              onPlay$={$(() => playTrack(song, index))}
-              onRate$={$((rating) => rateTrack(song, rating))}
-            />
-          )
-        })}
-        renderHeader={component$(() =>
-          columns.value.headings.map((column) => (
-            <div
-              key={column.id}
-              class="songs-column-heading"
-              role="columnheader"
-              aria-sort={
-                store.sorting === `${column.id}-asc`
-                  ? 'ascending'
-                  : store.sorting === `${column.id}-desc`
-                    ? 'descending'
-                    : 'none'
-              }
-            >
-              {column.id === 'duration' ? (
-                <span class="songs-column-label">{column.label}</span>
-              ) : (
-                <button
-                  type="button"
-                  class="songs-column-label"
-                  onClick$={() => {
-                    const ascending = `${column.id}-asc` as Store['sorting']
-                    store.sorting = store.sorting === ascending ? (`${column.id}-desc` as Store['sorting']) : ascending
-                  }}
-                >
-                  <span>{column.label}</span>
-                  {store.sorting === `${column.id}-desc` && <ArrowDown />}
-                  {store.sorting === `${column.id}-asc` && <ArrowUp />}
-                </button>
-              )}
-              <span
-                role="separator"
-                tabIndex={0}
-                aria-orientation="vertical"
-                aria-label={`Resize ${column.label} column`}
-                aria-valuemin={column.min}
-                aria-valuemax={MAX_COLUMN_WIDTH}
-                aria-valuenow={preferences[column.id].width}
-                data-column-resize={column.id}
-                class="songs-column-resize"
-                title="Drag to resize. Arrow keys adjust width. Double-click to reset."
+      {view.preview && (
+        <SourceBrowseFeedback
+          noun="songs"
+          search={store.catalogSearch}
+          status={store.libraryCatalog.status}
+          total={store.libraryCatalog.total}
+          error={store.libraryCatalog.error}
+          onRetry$={storeActions.reloadLibrary}
+        />
+      )}
+      {(!view.preview || count.value > 0) && (
+        <SongTable
+          label={`Music library · ${LOCAL_SOURCE.label}`}
+          count={count.value}
+          preview={view.preview}
+          onRangeChange={storeActions.requestLibraryRange}
+          scrollToRow={store.libraryView.cursorIdx}
+          renderItem={component$(({ index, style }) => {
+            const song = librarySongAt(store.libraryCatalog, index)
+            if (!song) return <div class="songs-grid" style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
+            return (
+              <SongRow
+                key={song.id}
+                index={index}
+                song={song}
+                style={style}
+                columns={view.preview ? BROWSE_SONG_COLUMNS : columns.value.ids}
+                selected={!view.preview && store.libraryView.cursorIdx === index}
+                playing={store.playback.current?.id === song.id}
+                onPlay$={$(() => playTrack(song, index))}
+                onQueue$={$(() => storeActions.enqueueSong(song))}
+                onRate$={$((rating) => rateTrack(song, rating))}
               />
-            </div>
-          ))
-        )}
-      />
-      {store.libraryCatalog.total === 0 && store.libraryCatalog.status === 'ready' && (
+            )
+          })}
+          renderHeader={component$(() =>
+            view.preview ? (
+              <SongColumnLabels columns={BROWSE_SONG_COLUMNS} />
+            ) : (
+              columns.value.headings.map((column) => (
+                <div
+                  key={column.id}
+                  class="songs-column-heading"
+                  role="columnheader"
+                  aria-sort={
+                    store.sorting === `${column.id}-asc`
+                      ? 'ascending'
+                      : store.sorting === `${column.id}-desc`
+                        ? 'descending'
+                        : 'none'
+                  }
+                >
+                  {column.id === 'duration' ? (
+                    <span class="songs-column-label">{column.label}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      class="songs-column-label"
+                      onClick$={() => {
+                        const ascending = `${column.id}-asc` as Store['sorting']
+                        store.sorting =
+                          store.sorting === ascending ? (`${column.id}-desc` as Store['sorting']) : ascending
+                      }}
+                    >
+                      <span>{column.label}</span>
+                      {store.sorting === `${column.id}-desc` && <ArrowDown />}
+                      {store.sorting === `${column.id}-asc` && <ArrowUp />}
+                    </button>
+                  )}
+                  <span
+                    role="separator"
+                    tabIndex={0}
+                    aria-orientation="vertical"
+                    aria-label={`Resize ${column.label} column`}
+                    aria-valuemin={column.min}
+                    aria-valuemax={MAX_COLUMN_WIDTH}
+                    aria-valuenow={preferences[column.id].width}
+                    data-column-resize={column.id}
+                    class="songs-column-resize"
+                    title="Drag to resize. Arrow keys adjust width. Double-click to reset."
+                  />
+                </div>
+              ))
+            )
+          )}
+        />
+      )}
+      {!view.preview && store.libraryCatalog.total === 0 && store.libraryCatalog.status === 'ready' && (
         <p class="songs-empty">
-          {store.searchTerms.local ? 'No songs match your search.' : 'Import music to start your library.'}
+          {store.catalogSearch ? 'No songs match your search.' : 'Import music to start your library.'}
         </p>
       )}
     </section>

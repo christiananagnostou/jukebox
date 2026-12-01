@@ -4,6 +4,7 @@ export interface Store {
   musicSources: MusicSourcesState
   libraryCatalog: LibraryCatalogState
   playback: PlaybackViewState
+  catalogSearch: string
   searchTerms: Record<string, string>
   searchSummary?: { key: string; text: string }
   settings: Settings
@@ -132,7 +133,7 @@ export interface AggregateCatalogState<Item> {
   error: string
   pages: Record<string, Item[]>
   revision: number
-  status: 'loading' | 'ready' | 'error'
+  status: 'loading' | 'refreshing' | 'ready' | 'error'
   total: number
 }
 
@@ -231,7 +232,7 @@ export interface AlbumArt {
 }
 
 export type ListItemStyle = {
-  position: 'absolute'
+  position: 'absolute' | 'relative'
   top: string
   width: '100%'
 }

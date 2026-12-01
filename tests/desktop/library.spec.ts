@@ -58,7 +58,7 @@ test('library pages share a recessed canvas and built-in playlist rows fill thei
   await page.getByText('Built-in playlists', { exact: true }).click()
   await expect(row).not.toBeVisible()
 
-  for (const name of ['Songs', 'Albums', 'Artists', 'Folders', 'Jellyfin', 'Import music']) {
+  for (const name of ['Songs', 'Albums', 'Artists', 'Folders', 'Import music']) {
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name, exact: true }).click()
     await expect(page.getByRole('heading', { name, exact: true, level: 1 })).toBeVisible()
     await expect(page.locator('.app-main')).toHaveCSS('background-color', 'rgb(17, 17, 25)')

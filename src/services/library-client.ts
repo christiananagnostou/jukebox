@@ -289,7 +289,9 @@ interface OffsetQuery {
   offset: number
 }
 
-export type AggregateCatalogSnapshot<Item> = Pick<AggregateCatalogState<Item>, 'pages' | 'total' | 'revision'>
+export type AggregateCatalogSnapshot<Item> = Pick<AggregateCatalogState<Item>, 'pages' | 'total' | 'revision'> & {
+  liveIdsByPage?: Record<string, string[]>
+}
 
 type OffsetPageFetcher<Item, Query extends OffsetQuery> = (
   query: Query
@@ -320,12 +322,48 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.query = query
     this.queryKey = JSON.stringify(query)
     this.queue = Promise.resolve()
+    this.replaceSnapshot(snapshot)
+    this.state.error = ''
+    this.state.status = 'ready'
+  }
+
+  snapshot(): AggregateCatalogSnapshot<Item> {
+    return {
+      pages: { ...this.state.pages },
+      revision: this.state.revision,
+      total: this.state.total,
+      liveIdsByPage: Object.fromEntries(this.liveIdsByPage),
+    }
+  }
+
+  private replaceSnapshot(snapshot: AggregateCatalogSnapshot<Item>): void {
     this.liveIdsByPage.clear()
+    for (const [key, ids] of Object.entries(snapshot.liveIdsByPage ?? {})) this.liveIdsByPage.set(key, ids)
     this.state.pages = { ...snapshot.pages }
     this.state.revision = snapshot.revision
     this.state.total = snapshot.total
+  }
+
+  refresh(start: number, end: number): Promise<void> {
+    if (!this.query || !this.state.total) return this.reload()
+    const query = this.query
+    const generation = ++this.generation
+    const fresh: AggregateCatalogState<Item> = { pages: {}, status: 'loading', error: '', revision: 0, total: 0 }
+    const reader = new OffsetPager(fresh, this.fetchPage)
+    this.state.status = 'refreshing'
     this.state.error = ''
-    this.state.status = 'ready'
+    this.queue = (async () => {
+      await reader.reset(query)
+      if (generation !== this.generation) return
+      if (fresh.status === 'ready' && fresh.total > 0) {
+        await reader.ensureRange(Math.min(start, fresh.total - 1), Math.min(end, fresh.total - 1))
+      }
+      if (generation !== this.generation) return
+      if (fresh.status === 'ready') this.replaceSnapshot(reader.snapshot())
+      this.state.error = fresh.error
+      this.state.status = fresh.status
+    })()
+    return this.queue
   }
 
   reload(): Promise<void> {
@@ -335,6 +373,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
   }
 
   clear(): void {
+    this.query = undefined
     this.queryKey = ''
     this.beginQuery()
   }
@@ -356,7 +395,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
   }
 
   private async loadRange(startPage: number, endPage: number, generation: number): Promise<void> {
-    if (!this.query) return
+    if (!this.query || this.state.status === 'error') return
     try {
       for (let pageIndex = startPage; pageIndex <= endPage; pageIndex += 1) {
         if (generation !== this.generation) return
@@ -372,8 +411,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
           this.validateLivePage(pageKey, page)
         } else {
           if (this.state.revision && page.revision !== this.state.revision) {
-            await this.loadRange(0, 0, this.beginQuery())
-            return
+            return this.enqueueRange(0, 0, this.beginQuery())
           }
           this.state.revision = page.revision
         }
@@ -406,6 +444,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
 
   private beginQuery(): number {
     this.generation += 1
+    this.queue = Promise.resolve()
     this.liveIdsByPage.clear()
     this.state.error = ''
     this.state.pages = {}
@@ -480,13 +519,13 @@ export class LibraryPager {
     private readonly fetchPage: TrackPageFetcher = queryTracks
   ) {}
 
-  reset(searchTerm: string, sorting: Store['sorting']): Promise<void> {
-    return this.resetQuery(catalogQuery(searchTerm, sorting))
+  reset(searchTerm: string, sorting: Store['sorting'], refresh = false): Promise<void> {
+    return this.resetQuery(catalogQuery(searchTerm, sorting), refresh)
   }
 
-  resetQuery(query: TrackQueryScope): Promise<void> {
+  resetQuery(query: TrackQueryScope, refresh = false): Promise<void> {
     const queryKey = JSON.stringify(query)
-    if (queryKey === this.queryKey && this.state.status !== 'error') return this.queue
+    if (!refresh && queryKey === this.queryKey && this.state.status !== 'error') return this.queue
 
     this.query = query
     this.queryKey = queryKey
@@ -494,8 +533,7 @@ export class LibraryPager {
   }
 
   reload(): Promise<void> {
-    this.queryKey = ''
-    return this.resetQuery(this.query)
+    return this.resetQuery(this.query, true)
   }
 
   clear(): void {
@@ -640,7 +678,7 @@ export function useLibraryCatalog(store: Store, songsPage: Signal<boolean>) {
   useVisibleTask$(({ cleanup }) => {
     const controller = new LibraryPager(store.libraryCatalog)
     pager.value = noSerialize(controller)
-    void controller.reset(songsPage.value ? (store.searchTerms.local ?? '') : '', store.sorting)
+    if (songsPage.value) void controller.reset(store.catalogSearch, store.sorting)
 
     cleanup(() => {
       controller.dispose()
@@ -648,21 +686,15 @@ export function useLibraryCatalog(store: Store, songsPage: Signal<boolean>) {
     })
   })
 
-  useTask$(({ cleanup, track }) => {
-    const searchTerm = track(() => (songsPage.value ? (store.searchTerms.local ?? '') : ''))
-    const sorting = track(() => store.sorting)
-
-    const timeout = setTimeout(() => {
-      void pager.value?.reset(searchTerm, sorting)
-    }, 120)
-    cleanup(() => clearTimeout(timeout))
-  })
-
   useTask$(({ track }) => {
+    if (!track(() => songsPage.value)) return
+    const searchTerm = track(() => store.catalogSearch)
+    const sorting = track(() => store.sorting)
     const refreshKey = track(() => store.libraryCatalog.refreshKey)
-    if (refreshKey === observedRefreshKey.value) return
+    if (!pager.value) return
+    const refresh = refreshKey !== observedRefreshKey.value
     observedRefreshKey.value = refreshKey
-    void pager.value?.reload()
+    void pager.value.reset(searchTerm, sorting, refresh)
   })
 
   return {

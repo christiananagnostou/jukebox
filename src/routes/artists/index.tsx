@@ -12,9 +12,12 @@ import {
 
 import type { ListItemStyle, Song } from '~/App'
 import { BrowseRow, BROWSE_ROW_HEIGHT as ROW_HEIGHT } from '~/components/library/BrowseRow'
+import { LibraryScopeNotice } from '~/components/library/LibraryScopeNotice'
+import { SourceArtists } from '~/components/library/SourceArtists'
 import { SoundBars } from '~/components/Shared/SoundBars'
 import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { useBrowseHistory } from '~/hooks/useBrowseHistory'
 import {
   aggregateItemAt,
   AGGREGATE_PAGE_SIZE,
@@ -29,9 +32,10 @@ import {
   type TrackQueryScope,
 } from '~/services/library-client'
 import { albumSummaryTrackQuery } from '~/services/library-destination'
+import { resolveMusicScope } from '~/services/music-sources'
 import { StoreActionsContext, StoreContext } from '../layout'
 
-export default component$(() => {
+const LocalArtistBrowser = component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const artistPager = useSignal<NoSerialize<AggregatePager<ArtistSummary>>>()
@@ -47,7 +51,7 @@ export default component$(() => {
     artistPager.value = noSerialize(artists)
     albumPager.value = noSerialize(albums)
     trackPager.value = noSerialize(tracks)
-    void artists.reset({ direction, q: store.searchTerms.local ?? '' })
+    void artists.reset({ direction, q: store.catalogSearch })
 
     cleanup(() => {
       artists.dispose()
@@ -59,21 +63,18 @@ export default component$(() => {
     })
   })
 
-  useTask$(({ cleanup, track }) => {
-    const searchTerm = track(() => store.searchTerms.local ?? '')
+  useTask$(({ track }) => {
+    const searchTerm = track(() => store.catalogSearch)
     const sorting = track(() => store.sorting)
     const nextDirection = sorting === 'artist-desc' ? 'desc' : 'asc'
-    const timeout = setTimeout(() => {
-      store.artistView.artistIdx = 0
-      store.artistView.albumIdx = 0
-      store.artistView.trackIdx = 0
-      store.artistView.selectedArtistKey = ''
-      store.artistView.selectedAlbumKey = ''
-      albumPager.value?.clear()
-      trackPager.value?.clear()
-      void artistPager.value?.reset({ direction: nextDirection, q: searchTerm })
-    }, 120)
-    cleanup(() => clearTimeout(timeout))
+    store.artistView.artistIdx = 0
+    store.artistView.albumIdx = 0
+    store.artistView.trackIdx = 0
+    store.artistView.selectedArtistKey = ''
+    store.artistView.selectedAlbumKey = ''
+    albumPager.value?.clear()
+    trackPager.value?.clear()
+    void artistPager.value?.reset({ direction: nextDirection, q: searchTerm })
   })
 
   useTask$(({ track }) => {
@@ -153,14 +154,6 @@ export default component$(() => {
 
   return (
     <section class="min-h-0 w-full flex flex-col flex-1 relative">
-      <PageToolbar title="Artists">
-        <button
-          type="button"
-          onClick$={() => (store.sorting = store.sorting === 'artist-desc' ? 'artist-asc' : 'artist-desc')}
-        >
-          {store.sorting === 'artist-desc' ? 'Sort A to Z' : 'Sort Z to A'}
-        </button>
-      </PageToolbar>
       {error.value && (
         <p class="absolute inset-x-4 top-10 z-10 border border-red-900 bg-gray-950 p-3 text-sm text-red-300">
           {error.value}
@@ -292,6 +285,35 @@ export default component$(() => {
           />
         </div>
       </div>
+    </section>
+  )
+})
+
+export default component$(() => {
+  const root = useBrowseHistory('/artists/')
+  const store = useContext(StoreContext)
+  const sources = useComputed$(() => resolveMusicScope(store.musicSources).sources)
+  const grouped = useComputed$(() => sources.value.length > 1)
+  return (
+    <section class="desktop-page" ref={root}>
+      <PageToolbar title="Artists">
+        <button
+          type="button"
+          onClick$={() => (store.sorting = store.sorting === 'artist-desc' ? 'artist-asc' : 'artist-desc')}
+        >
+          {store.sorting === 'artist-desc' ? 'Sort A to Z' : 'Sort Z to A'}
+        </button>
+      </PageToolbar>
+      <LibraryScopeNotice />
+      {sources.value.length === 1 && sources.value[0].kind === 'local' ? (
+        <LocalArtistBrowser />
+      ) : (
+        <div class={grouped.value ? 'source-browse-sections' : 'source-browse-full'}>
+          {sources.value.map((source) => (
+            <SourceArtists source={source} preview={grouped.value} key={source.id} />
+          ))}
+        </div>
+      )}
     </section>
   )
 })

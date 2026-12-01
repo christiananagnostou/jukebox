@@ -26,7 +26,9 @@ import {
   visibleFolderRows,
 } from '~/services/folder-tree'
 import { queryStorage } from '~/services/library-client'
+import { scopeIncludesLocal } from '~/services/music-sources'
 import { StoreActionsContext, StoreContext } from '../layout'
+import { FOLDERS_SEARCH_KEY } from '~/services/library-search'
 
 const ROW_HEIGHT = 34
 const COLLAPSED_FOLDERS_KEY = 'jukebox.collapsed-folders.v1'
@@ -45,7 +47,7 @@ const keys = {
   Enter: 'activate',
 } as const
 
-export default component$(() => {
+const LocalFolders = component$(() => {
   const store = useContext(StoreContext)
   const playNode = useStoragePlayNode(store, useContext(StoreActionsContext))
   const controller = useSignal<NoSerialize<FolderTree>>()
@@ -80,13 +82,13 @@ export default component$(() => {
     controller.value = noSerialize(folders)
     void folders.reset({
       direction: store.sorting.endsWith('-desc') ? 'desc' : 'asc',
-      q: store.searchTerms.local ?? '',
+      q: store.searchTerms[FOLDERS_SEARCH_KEY] ?? '',
     })
     cleanup(() => folders.dispose())
   })
 
   useVisibleTask$(({ cleanup, track }) => {
-    const q = track(() => store.searchTerms.local ?? '')
+    const q = track(() => store.searchTerms[FOLDERS_SEARCH_KEY] ?? '')
     const sorting = track(() => store.sorting)
     const revision = track(() => store.libraryCatalog.refreshKey)
     const reload = revision !== refreshKey.value
@@ -185,10 +187,10 @@ export default component$(() => {
       >
         {!rows.value.length && (
           <p class="folder-tree-empty" role="status">
-            {store.searchTerms.local
+            {store.searchTerms[FOLDERS_SEARCH_KEY]
               ? 'No files or folders match this search.'
               : 'Add a music folder to browse it here.'}
-            {!store.searchTerms.local && (
+            {!store.searchTerms[FOLDERS_SEARCH_KEY] && (
               <Link class="metadata-link" href="/settings/library/">
                 Manage folders
               </Link>
@@ -273,6 +275,26 @@ export default component$(() => {
           })}
         />
       </div>
+    </section>
+  )
+})
+
+export default component$(() => {
+  const store = useContext(StoreContext)
+  const resolved = store.musicSources.preference.state === 'ready'
+  return resolved && scopeIncludesLocal(store.musicSources) ? (
+    <LocalFolders />
+  ) : (
+    <section class="desktop-page">
+      <PageToolbar title="Folders" />
+      {resolved && (
+        <div class="source-browse-message">
+          <p>Folders shows music on this device.</p>
+          <Link href="/albums/" class="page-utility-button">
+            Browse albums
+          </Link>
+        </div>
+      )}
     </section>
   )
 })

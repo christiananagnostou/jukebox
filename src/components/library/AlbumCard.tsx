@@ -1,6 +1,6 @@
 import { component$, Slot, type QRL } from '@builder.io/qwik'
 
-import type { ArtistCredit, LibraryDestination } from '~/services/library-destination'
+import { libraryDestinationHref, type ArtistCredit, type LibraryDestination } from '~/services/library-destination'
 import { MusicNote } from '~/components/svg/MusicNote'
 import { ArtistCredits } from './ArtistCredits'
 import AlbumPlayButton from './AlbumPlayButton'
@@ -43,7 +43,10 @@ interface AlbumCardProps {
 }
 
 export const AlbumCard = component$<AlbumCardProps>((props) => (
-  <article class="album-card">
+  <article
+    class="album-card"
+    data-catalog-item={props.albumDestination ? libraryDestinationHref(props.albumDestination) : undefined}
+  >
     <AlbumCardTarget
       class="album-card-cover"
       destination={props.albumDestination}
