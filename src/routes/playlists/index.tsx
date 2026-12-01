@@ -14,6 +14,7 @@ import type { DocumentHead } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
+import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
 import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
@@ -649,11 +650,13 @@ export default component$(() => {
                       style={{ ...style, height: `${PLAYLIST_ROW_HEIGHT}px` }}
                       onClick$={() => selectPlaylist(playlist)}
                       disabled={busy.value}
+                      aria-label={playlist.kind === 'smart' ? playlist.name : `${playlist.name} ${playlist.entryCount}`}
                       aria-current={selected ? 'page' : undefined}
                     >
                       <span class="truncate">{playlist.name}</span>
-                      <span class="text-xs tabular-nums text-slate-500">
-                        {playlist.kind === 'smart' ? 'On this device' : playlist.entryCount}
+                      <span class="flex shrink-0 items-center gap-2 text-xs tabular-nums text-slate-500">
+                        {playlist.kind !== 'smart' && playlist.entryCount}
+                        <MusicSourceIcon kind="local" />
                       </span>
                     </button>
                   )
@@ -941,7 +944,10 @@ export default component$(() => {
                         class="grid grid-cols-[48px_minmax(0,1fr)_minmax(0,.8fr)_minmax(0,.8fr)_200px] border-b border-gray-800 text-sm"
                         style={{ ...style, height: `${ENTRY_ROW_HEIGHT}px` }}
                       >
-                        <span class="flex items-center px-2 tabular-nums text-slate-500">{index + 1}</span>
+                        <span class="flex items-center justify-between gap-1 px-2 tabular-nums text-slate-500">
+                          {index + 1}
+                          <MusicSourceIcon kind={jellyfin ? 'jellyfin' : 'local'} />
+                        </span>
                         <button
                           class="flex min-w-0 items-center border-l border-gray-800 px-3 text-left hover:bg-gray-800 disabled:cursor-not-allowed disabled:text-slate-500"
                           onClick$={() => playEntry(entry)}

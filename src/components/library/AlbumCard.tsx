@@ -5,6 +5,7 @@ import { MusicNote } from '~/components/svg/MusicNote'
 import { ArtistCredits } from './ArtistCredits'
 import AlbumPlayButton from './AlbumPlayButton'
 import MetadataLink from './MetadataLink'
+import { MusicSourceIcon } from './MusicSourceIcon'
 
 interface AlbumCardTargetProps {
   class: string
@@ -34,7 +35,6 @@ interface AlbumCardProps {
   credits?: ArtistCredit[]
   artwork?: string
   year?: string
-  trackCount?: number
   priority?: boolean
   busy?: boolean
   albumDestination?: LibraryDestination
@@ -82,11 +82,7 @@ export const AlbumCard = component$<AlbumCardProps>((props) => (
       />
       <div class="album-card-meta">
         <span>{props.year || 'Year unknown'}</span>
-        {props.trackCount !== undefined && (
-          <span>
-            {props.trackCount} {props.trackCount === 1 ? 'track' : 'tracks'}
-          </span>
-        )}
+        <MusicSourceIcon kind={props.albumDestination && 'source' in props.albumDestination ? 'jellyfin' : 'local'} />
       </div>
     </div>
   </article>

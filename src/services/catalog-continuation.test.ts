@@ -4,6 +4,7 @@ import type { Song } from '~/App'
 import type { JellyfinItem } from '~/jellyfin/model'
 import {
   captureCatalogContinuation,
+  captureMixedContinuation,
   MAX_PLAYBACK_CONTEXT_TRACKS,
   readCatalogContinuation,
 } from './catalog-continuation'
@@ -83,5 +84,74 @@ describe('catalog playback continuation', () => {
       reason: 'limit',
     })
     expect(fail).not.toHaveBeenCalled()
+  })
+})
+
+const localTrack = (i: number) => ({ id: `local-${i}` }) as Song
+const remoteTrack = (i: number) => ({ id: `jf_aa10aa10aa10aa10_a1_${i.toString(16)}` }) as Song
+const tracks = (start: number, count: number, make: (index: number) => Song) =>
+  Array.from({ length: count }, (_, index) => make(start + index))
+
+describe('combined catalog playback', () => {
+  it('keeps the exact mixed order across read windows for both balanced and exhausted sources', async () => {
+    for (const [localCount, remoteCount] of [
+      [1, 403],
+      [333, 4],
+      [200, 288],
+      [123, 123],
+    ]) {
+      const expected = Array.from({ length: Math.max(localCount, remoteCount) }, (_, i) => [
+        ...(i < localCount ? [localTrack(i)] : []),
+        ...(i < remoteCount ? [remoteTrack(i)] : []),
+      ]).flat()
+      const sources = [
+        { id: 'local', total: localCount, order: local },
+        { id: 'remote', total: remoteCount, order: jellyfin },
+      ]
+      const readLocal = vi.fn<TrackPageFetcher>(async ({ offset = 0, limit }) => ({
+        total: localCount,
+        revision: 5,
+        items: tracks(offset, limit, localTrack),
+      }))
+      const readJellyfin = vi.fn(async ({ offset, limit }: { offset: number; limit: number }) => ({
+        total: remoteCount,
+        items: tracks(offset, limit, remoteTrack) as unknown as JellyfinItem[],
+      }))
+      for (const start of [0, 1, 114, expected.length - 2]) {
+        const songs = expected.slice(start, start + (start % 5) + 1)
+        let plan = captureMixedContinuation(sources, start, songs)
+        while (plan) {
+          const page = await readCatalogContinuation(plan, songs.length, { readLocal, readJellyfin })
+          if (page.state !== 'page') throw new Error('Expected another page')
+          songs.push(...page.songs)
+          plan = page.next
+        }
+        expect(songs.map(({ id }) => id)).toEqual(expected.slice(start).map(({ id }) => id))
+      }
+      expect([...readLocal.mock.calls, ...readJellyfin.mock.calls].every(([query]) => query.limit <= 100)).toBe(true)
+    }
+  })
+
+  it('checks a boundary on both sources when the other source was the last played row', async () => {
+    const sources = [
+      { id: 'local', total: 2, order: local },
+      { id: 'remote', total: 2, order: jellyfin },
+    ]
+    const readLocal = vi.fn<TrackPageFetcher>(async () => ({
+      total: 2,
+      revision: 5,
+      items: [localTrack(0), localTrack(1)],
+    }))
+    const readJellyfin = vi.fn(async () => ({
+      total: 2,
+      items: [remoteTrack(0), remoteTrack(1)] as unknown as JellyfinItem[],
+    }))
+    for (const caseKind of ['local', 'remote']) {
+      const seed = caseKind === 'local' ? [localTrack(9), remoteTrack(0)] : [localTrack(0), remoteTrack(9)]
+      const plan = captureMixedContinuation(sources, 0, seed)!
+      await expect(readCatalogContinuation(plan, seed.length, { readLocal, readJellyfin })).rejects.toThrow(
+        'library changed'
+      )
+    }
   })
 })

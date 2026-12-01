@@ -12,6 +12,7 @@ import {
 } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
+import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import type { ListItemStyle } from '~/App'
 import VirtualList from '~/components/Shared/VirtualList'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
@@ -147,11 +148,13 @@ export default component$<{
                   key={playlist.id}
                   class="desktop-list-row playlist-index-row"
                   style={{ ...style, height: `${ROW_HEIGHT}px` }}
+                  aria-label={playlist.name}
                   aria-current={playlist.id === props.selectedId ? 'page' : undefined}
                   disabled={props.disabled}
                   onClick$={() => props.onSelect$(playlist)}
                 >
                   <span class="truncate">{playlist.name}</span>
+                  <MusicSourceIcon kind="jellyfin" />
                 </button>
               )
             })}

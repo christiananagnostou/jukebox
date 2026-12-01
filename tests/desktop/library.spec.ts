@@ -85,3 +85,32 @@ test('an exact local album keeps its own search filter and opens directly', asyn
   await page.goto('/albums/view/#artist=Local+artist&album=Local+Album+1')
   await expect(page.getByRole('heading', { name: 'Local Album 1', exact: true })).toBeVisible()
 })
+
+
+test('opens a local artist at albums and keeps the track view and Play all tracks available', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true })
+  await page.goto('/artists/')
+  const artist = page.getByRole('link', { name: 'Open artist Local Artist 1', exact: true })
+  await artist.click()
+  const details = page.getByLabel('Artist details', { exact: true })
+  const albums = details.getByRole('button', { name: 'Albums', exact: true })
+  const tracks = details.getByRole('button', { name: 'Tracks', exact: true })
+  await expect(albums).toHaveAttribute('aria-pressed', 'true')
+  const firstAlbum = page.getByRole('main').getByRole('link', { name: 'Open album Local Album 1', exact: true })
+  await expect(firstAlbum).toBeVisible()
+  await expect.poll(async () => (await recordedCalls(page)).some(({ command, args }) =>
+    command === 'query_albums' && (args.query as { artist?: string }).artist === 'Local Artist 1'
+  )).toBe(true)
+
+  await tracks.click()
+  await expect(tracks).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
+  await details.getByRole('button', { name: 'Play all tracks', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Now playing' })
+    .getByRole('link', { name: 'Local Song 1', exact: true })).toBeVisible()
+
+  await albums.click()
+  await firstAlbum.click()
+  await expect(page.getByLabel('Album details', { exact: true })
+    .getByRole('button', { name: 'Play album', exact: true })).toBeVisible()
+})

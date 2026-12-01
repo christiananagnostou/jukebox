@@ -1,13 +1,23 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 import { finishSourceQuery, mockDesktop, recordedCalls } from './fixtures'
+
+async function selectOnlySource(page: Page, source: 'On this device' | 'Fixture music') {
+  await page.getByLabel('Sources, All sources', { exact: true }).press('Enter')
+  const desired = page.getByRole('checkbox', { name: source, exact: true })
+  await expect(page.getByRole('checkbox', { name: 'Fixture music' })).toBeVisible()
+  await desired.press('Space')
+  await expect(page.getByLabel(`Sources, ${source}`, { exact: true })).toBeVisible()
+  await desired.press('Escape')
+}
 
 test('keeps local albums usable during remote loading and changes scope without changing playback', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true, holdFirstSourceQuery: true })
   await page.goto('/albums/')
-  const local = page.getByRole('region', { name: 'On this device' })
-  const remote = page.getByRole('region', { name: 'Fixture music' })
-  await expect(local.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
+  const grid = page.getByRole('region', { name: 'Music albums' })
+  const local = grid.locator('article').filter({ has: page.getByRole('link', { name: 'Open album Local Album 1', exact: true }) })
+  const remote = grid.locator('article').filter({ has: page.getByRole('link', { name: 'Open album Album 1', exact: true }) })
+  await expect(local.getByRole('img', { name: 'On this device' })).toBeVisible()
 
   const pendingRemote = async () => (await recordedCalls(page)).find((call) =>
     call.command === 'jellyfin_query' && Boolean((call.args.query as { sourceId?: string }).sourceId))
@@ -17,8 +27,8 @@ test('keeps local albums usable during remote loading and changes scope without 
   expect((await recordedCalls(page)).filter((call) => call.command === 'query_tracks')).toHaveLength(0)
 
   await finishSourceQuery(page)
-  await expect(remote.getByRole('link', { name: 'Open album Album 1', exact: true })).toBeVisible()
-  await expect(remote.getByRole('heading', { name: 'Fixture music', exact: true })).toBeInViewport()
+  await expect(remote.getByRole('img', { name: 'Jellyfin' })).toBeInViewport()
+  await expect(grid.locator('.album-grid')).toHaveCount(1)
   await remote.getByRole('button', { name: /Play Album 1 by/ }).click()
   const player = page.getByRole('region', { name: 'Now playing' })
   await expect(player.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
@@ -29,7 +39,7 @@ test('keeps local albums usable during remote loading and changes scope without 
   const onDevice = page.getByRole('checkbox', { name: 'On this device' })
   await expect(jellyfin).toBeVisible()
   await onDevice.press('Space')
-  await expect(local.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
+  await expect(local).toBeVisible()
   await expect(remote).toHaveCount(0)
   await expect(player.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
   await expect(player.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
@@ -44,7 +54,7 @@ test('keeps local albums usable during remote loading and changes scope without 
   const search = page.getByRole('searchbox', { name: 'Search your music library' })
   await expect(search).toBeFocused()
   await search.fill('Live')
-  await expect(remote.getByRole('link', { name: 'Open album Live Album 1', exact: true })).toBeVisible()
+  await expect(grid.getByRole('link', { name: 'Open album Live Album 1', exact: true })).toBeVisible()
   expect(page.url()).toContain('/albums/')
   await expect.poll(async () => (await recordedCalls(page)).some(
     ({ command, args }) => command === 'query_albums' && (args.query as { q: string }).q === 'Live'
@@ -54,32 +64,31 @@ test('keeps local albums usable during remote loading and changes scope without 
   await expect(selected).toBeVisible()
   await expect.poll(async () => Boolean(await pendingRemote())).toBe(true)
   await finishSourceQuery(page)
-  await expect(remote.getByRole('link', { name: 'Open album Album 1', exact: true })).toBeVisible()
+  await expect(remote).toBeVisible()
 })
 
 test('commits the same search to both sources and ignores a late unfiltered result', async ({ page }, testInfo) => {
   await mockDesktop(page, { exposeSources: true, holdFirstSourceQuery: true })
   await page.goto('/songs/')
-  const local = page.getByRole('region', { name: 'On this device', exact: true })
-  const remote = page.getByRole('region', { name: 'Fixture music', exact: true })
+  const table = page.getByRole('table', { name: 'Music library', exact: true })
   const search = page.getByRole('searchbox', { name: 'Search your music library' })
   const unfiltered = async () => (await recordedCalls(page)).find(({ command, args }) =>
     command === 'jellyfin_query' && (args.query as { search: string }).search === '')
-  await expect(local.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
+  await expect(table.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
   await expect.poll(async () => Boolean(await unfiltered())).toBe(true)
   expect((await unfiltered())?.done).toBeUndefined()
 
   await page.keyboard.press('/')
   await expect(search).toBeFocused()
   await search.fill(' Live ')
-  const liveTrack = remote.getByRole('button', { name: 'Play Live Track 1 by Fixture artist', exact: true })
+  const liveTrack = table.getByRole('button', { name: 'Play Live Track 1 by Fixture artist', exact: true })
   await expect(liveTrack).toBeVisible()
-  await expect(local.getByRole('button', { name: 'Play Live Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
+  await expect(table.getByRole('button', { name: 'Play Live Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
   expect((await unfiltered())?.done).toBeUndefined()
   await finishSourceQuery(page)
   await expect.poll(async () => Boolean((await unfiltered())?.done)).toBe(true)
   await expect(liveTrack).toBeVisible()
-  await expect(remote.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toHaveCount(0)
+  await expect(table.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toHaveCount(0)
 
   const reads = (await recordedCalls(page)).filter(({ command, args }) =>
     command === 'query_tracks' || (command === 'jellyfin_query' && Boolean((args.query as { sourceId?: string }).sourceId))
@@ -89,9 +98,11 @@ test('commits the same search to both sources and ignores a late unfiltered resu
 
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Artists', exact: true }).click()
   await expect(search).toHaveValue(' Live ')
-  await expect(remote.getByRole('link', { name: 'Open artist Live Artist 1', exact: true })).toBeVisible()
-  await expect(local.getByRole('link', { name: 'Open artist Live Local Artist 1', exact: true })).toBeVisible()
-  const artist = remote.getByRole('link', { name: 'Open artist Live Artist 1', exact: true })
+  const artists = page.getByRole('region', { name: 'Music artists' })
+  const artist = artists.getByRole('link', { name: 'Open artist Live Artist 1', exact: true })
+  await expect(artist.getByRole('img', { name: 'Jellyfin' })).toBeVisible()
+  await expect(artists.getByRole('link', { name: 'Open artist Live Local Artist 1', exact: true })
+    .getByRole('img', { name: 'On this device' })).toBeVisible()
   await artist.press('Enter')
   await expect(page).toHaveURL(/\/artists\/view\/#id=jf_aa10aa10aa10aa10_a1_ac00/)
   await expect(search).toHaveValue('')
@@ -103,9 +114,8 @@ test('commits the same search to both sources and ignores a late unfiltered resu
 test('pages remote songs without a hidden local cursor and keeps folders local', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true })
   await page.goto('/songs/')
-  await page.getByRole('region', { name: 'Fixture music', exact: true })
-    .getByRole('button', { name: 'Browse all from Fixture music', exact: true }).click()
-  const table = page.getByRole('table', { name: 'Music library · Fixture music', exact: true })
+  await selectOnlySource(page, 'Fixture music')
+  const table = page.getByRole('table', { name: 'Music library', exact: true })
   await expect(table).toHaveAttribute('aria-rowcount', '8001')
   await expect(table.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toBeVisible()
   expect(await table.getByRole('row').count()).toBeLessThan(60)
@@ -148,8 +158,8 @@ for (const kind of ['local', 'Jellyfin'] as const) {
     const source = remote ? 'Fixture music' : 'On this device'
     const title = remote ? 'Track' : 'Local Song'
     const artist = remote ? 'Fixture artist' : 'Local Artist 1'
-    await page.getByRole('button', { name: `Browse all from ${source}`, exact: true }).click()
-    const table = page.getByRole('table', { name: `Music library · ${source}`, exact: true })
+    await selectOnlySource(page, source)
+    const table = page.getByRole('table', { name: 'Music library', exact: true })
     await expect(table).toHaveAttribute('aria-rowcount', remote ? '8001' : '601')
     await table.locator('.scroll').evaluate((element) => { element.scrollTop = 99 * 30 })
     await table.getByRole('button', { name: `Play ${title} 100 by ${artist}`, exact: true }).click()
@@ -170,3 +180,40 @@ for (const kind of ['local', 'Jellyfin'] as const) {
     expect(extendsOrder).toHaveLength(1)
   })
 }
+
+
+test('combines both song catalogs in one full-height virtual table and plays in view order', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true })
+  await page.goto('/songs/')
+  const table = page.getByRole('table', { name: 'Music library', exact: true })
+  const local = page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })
+  const remote = page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })
+  await expect(table.getByRole('columnheader', { name: 'Source' })).toHaveCount(1)
+  await expect(table.getByRole('row').filter({ has: local }).getByRole('img', { name: 'On this device' })).toBeVisible()
+  await expect(table.getByRole('row').filter({ has: remote }).getByRole('img', { name: 'Jellyfin' })).toBeVisible()
+  await expect(table).toHaveAttribute('aria-rowcount', '8601')
+  await expect(page.getByRole('main').getByRole('table')).toHaveCount(1)
+  const scroller = table.locator('.scroll')
+  const bottomGap = await scroller.evaluate((element) => {
+    const footer = document.querySelector('.library-search-footer')!
+    return footer.getBoundingClientRect().top - element.getBoundingClientRect().bottom
+  })
+  expect(bottomGap).toBeLessThanOrEqual(9)
+  expect(await table.getByRole('row').count()).toBeLessThan(60)
+
+  await local.click()
+  const player = page.getByRole('region', { name: 'Now playing', exact: true })
+  await expect(player.getByRole('link', { name: 'Local Song 1', exact: true })).toBeVisible()
+  const next = player.getByRole('button', { name: 'Next track', exact: true })
+  await next.click()
+  await expect(player.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
+  await expect(player.getByRole('img', { name: 'Jellyfin' })).toBeVisible()
+  await next.click()
+  await expect(player.getByRole('link', { name: 'Local Song 2', exact: true })).toBeVisible()
+
+  await page.keyboard.press('G')
+  const selected = table.locator('[data-selected="true"]')
+  await expect(selected.getByRole('button', { name: 'Play Track 8000 by Fixture artist', exact: true })).toBeInViewport()
+  await page.keyboard.press('k')
+  await expect(selected.getByRole('button', { name: 'Play Track 7999 by Fixture artist', exact: true })).toBeInViewport()
+})

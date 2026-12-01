@@ -22,7 +22,6 @@ export const SongColumnLabels = component$<{ columns: readonly SongRowColumn[] }
 
 interface SongTableProps {
   label: string
-  preview?: boolean
   count: number
   renderHeader: Component
   renderItem: Component<{ index: number; style: ListItemStyle }>
@@ -37,24 +36,19 @@ export const SongTable = component$<SongTableProps>((props) => (
     <div class="songs-table" role="table" aria-label={props.label} aria-rowcount={props.count + 1}>
       <div class="songs-grid songs-header" role="row" aria-rowindex={1} stoppropagation:keydown>
         <span role="columnheader" aria-label="Playback" />
+        <span role="columnheader" aria-label="Source" title="Source" />
         {props.renderHeader({}, 'headings', 0)}
       </div>
       <div class="min-h-0 flex-1" role="rowgroup">
-        {props.preview ? (
-          Array.from({ length: props.count }, (_, index) =>
-            props.renderItem({ index, style: { position: 'relative', top: '0', width: '100%' } }, String(index), 0)
-          )
-        ) : (
-          <VirtualList
-            numItems={props.count}
-            itemHeight={SONG_ROW_HEIGHT}
-            onRangeChange={props.onRangeChange}
-            initialScrollTop={props.initialScrollTop}
-            onScrollPositionChange={props.onScrollPositionChange}
-            scrollToRow={props.scrollToRow}
-            renderItem={props.renderItem}
-          />
-        )}
+        <VirtualList
+          numItems={props.count}
+          itemHeight={SONG_ROW_HEIGHT}
+          onRangeChange={props.onRangeChange}
+          initialScrollTop={props.initialScrollTop}
+          onScrollPositionChange={props.onScrollPositionChange}
+          scrollToRow={props.scrollToRow}
+          renderItem={props.renderItem}
+        />
       </div>
     </div>
   </div>

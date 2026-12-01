@@ -5,7 +5,7 @@ import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
 
 export interface Store {
   musicSources: MusicSourcesState
-  libraryCatalog: LibraryCatalogState
+  libraryCatalog: { refreshKey: number }
   playback: PlaybackViewState
   jellyfinRatingsRevision: number
   listeningHistoryRevision: number
@@ -34,23 +34,6 @@ export interface Store {
     | 'date-added-asc'
     | 'date-added-desc'
     | 'default'
-
-  libraryView: {
-    cursorIdx: number
-  }
-
-  artistView: {
-    artistIdx: number
-    albumIdx: number
-    trackIdx: number
-    cursorCol: number
-
-    artists: AggregateCatalogState<ArtistSummary>
-    albums: AggregateCatalogState<AlbumSummary>
-    tracks: LibraryCatalogState
-    selectedArtistKey: string
-    selectedAlbumKey: string
-  }
 
   showKeyShortcuts: boolean
 }
@@ -262,8 +245,6 @@ export interface StoreActions {
   nextSong: QRL<() => Promise<void> | undefined>
   prevSong: QRL<() => Promise<void> | undefined>
   seekSong: QRL<(positionSeconds: number) => Promise<void> | undefined>
-  reloadLibrary: QRL<() => Promise<void>>
-  requestLibraryRange: QRL<(startIndex: number, endIndex: number) => Promise<void>>
   removeQueuedSong: QRL<(entryId: string) => Promise<void>>
   setMuted: QRL<(muted: boolean) => Promise<void>>
   setRepeatMode: QRL<(repeatMode: 'off' | 'one' | 'all') => Promise<void>>

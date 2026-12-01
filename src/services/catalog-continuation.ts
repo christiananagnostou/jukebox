@@ -1,9 +1,16 @@
-import type { LibraryCatalogState, PlaybackRequest, Song } from '~/App'
+import type { Song } from '~/App'
+import { catalogLayout, catalogRanges, catalogSlot, type CatalogSourceCount } from '~/services/combined-catalog'
 import { jellyfinBrowseCache, jellyfinSong, type JellyfinPage, type JellyfinQuery } from '~/services/jellyfin'
-import { libraryPlaybackAt, queryTracks, type TrackPageFetcher, type TrackQueryScope } from '~/services/library-client'
+import { queryTracks, type TrackPageFetcher, type TrackQueryScope } from '~/services/library-client'
 
 type LocalOrder = { kind: 'local'; query: TrackQueryScope; revision: number }
 type JellyfinOrder = { kind: 'jellyfin'; query: Omit<JellyfinQuery, 'offset' | 'limit'> }
+export type SourcePlaybackOrder = LocalOrder | JellyfinOrder
+export type CatalogPlaybackSource = CatalogSourceCount & {
+  order: SourcePlaybackOrder
+  anchor?: { offset: number; id: string }
+}
+type MixedOrder = { kind: 'mixed'; sources: CatalogPlaybackSource[] }
 
 export const MAX_PLAYBACK_CONTEXT_TRACKS = 10_000
 const MAX_PAGE_LIMIT = 100
@@ -15,14 +22,14 @@ export class CatalogOrderChanged extends Error {
 }
 
 export interface CatalogContinuation {
-  order: LocalOrder | JellyfinOrder
+  order: SourcePlaybackOrder | MixedOrder
   total: number
   anchor: string
   offset: number
 }
 
 export function captureCatalogContinuation(
-  order: CatalogContinuation['order'],
+  order: SourcePlaybackOrder,
   total: number,
   offset: number,
   seed: ReadonlyArray<Song>
@@ -30,29 +37,34 @@ export function captureCatalogContinuation(
   const anchor = seed.at(-1)?.id
   const next = offset + seed.length
   if (!anchor || next >= total) return
-  const captured =
-    order.kind === 'local' ? { ...order, query: { ...order.query } } : { ...order, query: { ...order.query } }
-  return { order: captured, total, offset: next, anchor }
+  return { order: { ...order, query: { ...order.query } } as SourcePlaybackOrder, total, offset: next, anchor }
 }
 
-export function localCatalogPlayback(
-  catalog: LibraryCatalogState,
-  index: number
-): Extract<PlaybackRequest, { songs: Song[] }> | undefined {
-  const selection = libraryPlaybackAt(catalog, index)
-  if (!selection) return
+export function captureMixedContinuation(
+  sources: CatalogPlaybackSource[],
+  offset: number,
+  seed: ReadonlyArray<Song>
+): CatalogContinuation | undefined {
+  const layout = catalogLayout(sources)
+  const next = offset + seed.length
+  const anchor = seed.at(-1)?.id
+  if (!anchor || next >= layout.total) return
+  const bySource = new Map<string, NonNullable<CatalogPlaybackSource['anchor']>>()
+  seed.forEach((song, index) => {
+    const slot = catalogSlot(layout, offset + index)
+    if (slot) bySource.set(slot.id, { id: song.id, offset: slot.offset })
+  })
   return {
-    index: selection.playlistIndex,
-    songs: selection.playlist.map((song) => ({ ...song })),
-    source: { kind: 'library', label: 'Library' },
-    continuation: catalog.query
-      ? captureCatalogContinuation(
-          { kind: 'local', query: catalog.query, revision: catalog.revision },
-          catalog.total,
-          index - selection.playlistIndex,
-          selection.playlist
-        )
-      : undefined,
+    order: {
+      kind: 'mixed',
+      sources: sources.map((source) => ({
+        ...source,
+        anchor: bySource.get(source.id) ?? source.anchor,
+      })),
+    },
+    total: layout.total,
+    offset: next,
+    anchor,
   }
 }
 
@@ -75,24 +87,63 @@ export async function readCatalogContinuation(
   const remaining = MAX_PLAYBACK_CONTEXT_TRACKS - contextLength
   if (remaining <= 0) return { state: 'finished', reason: 'limit' }
 
-  // Include the last confirmed ID to catch a moved live offset at an unchanged total.
-  const window = { offset: offset - 1, limit: Math.min(MAX_PAGE_LIMIT, remaining + 1, total - offset + 1) }
-  const page =
-    order.kind === 'local'
-      ? await readLocal({ ...order.query, ...window })
-      : await readJellyfin({ ...order.query, ...window }).then((result) => ({
-          ...result,
-          items: result.items.map((item) => jellyfinSong(item)),
-          revision: undefined,
-        }))
-  if (
-    page.total !== total ||
-    (order.kind === 'local' && page.revision !== order.revision) ||
-    page.items[0]?.id !== anchor ||
-    page.items.length !== window.limit
-  ) {
-    throw new CatalogOrderChanged()
+  const count = Math.min(MAX_PAGE_LIMIT - 1, remaining, total - offset)
+  const read = async (
+    source: SourcePlaybackOrder,
+    sourceTotal: number,
+    start: number,
+    length: number,
+    previous?: string
+  ) => {
+    // Recheck the last known ID when the new window follows an earlier read.
+    const window = { offset: start - Number(Boolean(previous)), limit: length + Number(Boolean(previous)) }
+    const page =
+      source.kind === 'local'
+        ? await readLocal({ ...source.query, ...window })
+        : await readJellyfin({ ...source.query, ...window }).then((result) => ({
+            ...result,
+            items: result.items.map((item) => jellyfinSong(item)),
+            revision: undefined,
+          }))
+    if (
+      page.total !== sourceTotal ||
+      (source.kind === 'local' && page.revision !== source.revision) ||
+      (previous && page.items[0]?.id !== previous) ||
+      page.items.length !== window.limit
+    ) {
+      throw new CatalogOrderChanged()
+    }
+    return previous ? page.items.slice(1) : page.items
   }
-  const songs = page.items.slice(1)
-  return { state: 'page', songs, next: captureCatalogContinuation(order, total, offset, songs) }
+
+  if (order.kind !== 'mixed') {
+    const songs = await read(order, total, offset, count, anchor)
+    return { state: 'page', songs, next: captureCatalogContinuation(order, total, offset, songs) }
+  }
+
+  const layout = catalogLayout(order.sources)
+  const ranges = catalogRanges(layout, offset, offset + count - 1)
+  const pages = new Map(
+    await Promise.all(
+      order.sources.flatMap((source) => {
+        const range = ranges.get(source.id)
+        if (!range) return []
+        const previous = source.anchor?.offset === range.start - 1 ? source.anchor.id : undefined
+        return [
+          read(source.order, source.total, range.start, range.end - range.start + 1, previous).then(
+            (songs) => [source.id, { start: range.start, songs }] as const
+          ),
+        ]
+      })
+    )
+  )
+  const songs = Array.from({ length: count }, (_, index) => {
+    const slot = catalogSlot(layout, offset + index)
+    if (!slot) throw new CatalogOrderChanged()
+    const page = pages.get(slot.id)
+    const song = page && page.songs[slot.offset - page.start]
+    if (!song) throw new CatalogOrderChanged()
+    return song
+  })
+  return { state: 'page', songs, next: captureMixedContinuation(order.sources, offset, songs) }
 }

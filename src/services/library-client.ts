@@ -1,5 +1,4 @@
 import { invoke } from '@tauri-apps/api/core'
-import { $, noSerialize, useSignal, useTask$, useVisibleTask$, type NoSerialize, type Signal } from '@builder.io/qwik'
 
 import type {
   AggregateCatalogState,
@@ -673,13 +672,6 @@ export function libraryPlaybackAt(
   return song ? { playlist, playlistIndex, song } : undefined
 }
 
-export function lastLoadedLibraryIndex(state: LibraryCatalogState): number {
-  return Object.entries(state.pages).reduce((lastIndex, [pageIndex, items]) => {
-    if (!items.length) return lastIndex
-    return Math.max(lastIndex, Number(pageIndex) * LIBRARY_PAGE_SIZE + items.length - 1)
-  }, 0)
-}
-
 export async function loadTrackSelection(
   query: TrackQueryScope,
   { fetchPage = queryTracks, signal }: { fetchPage?: TrackPageFetcher; signal?: AbortSignal } = {}
@@ -696,47 +688,4 @@ export async function loadTrackSelection(
   } while (cursor)
 
   return songs
-}
-
-export function useLibraryCatalog(store: Store, songsPage: Signal<boolean>) {
-  const pager = useSignal<NoSerialize<LibraryPager>>()
-  const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
-
-  useTask$(({ track }) => {
-    const status = track(() => store.libraryCatalog.status)
-    const error = track(() => store.libraryCatalog.error)
-    store.bootstrap.libraryStatus = status
-    store.bootstrap.libraryError = error
-  })
-
-  useVisibleTask$(({ cleanup }) => {
-    const controller = new LibraryPager(store.libraryCatalog)
-    pager.value = noSerialize(controller)
-    if (songsPage.value) void controller.reset(store.catalogSearch, store.sorting)
-
-    cleanup(() => {
-      controller.dispose()
-      pager.value = undefined
-    })
-  })
-
-  useTask$(({ track }) => {
-    if (!track(() => songsPage.value)) return
-    const searchTerm = track(() => store.catalogSearch)
-    const sorting = track(() => store.sorting)
-    const refreshKey = track(() => store.libraryCatalog.refreshKey)
-    if (!pager.value) return
-    const refresh = refreshKey !== observedRefreshKey.value
-    observedRefreshKey.value = refreshKey
-    void pager.value.reset(searchTerm, sorting, refresh)
-  })
-
-  return {
-    reloadLibrary: $(async () => {
-      await pager.value?.reload()
-    }),
-    requestLibraryRange: $(async (startIndex: number, endIndex: number) => {
-      await pager.value?.ensureRange(startIndex, endIndex)
-    }),
-  }
 }

@@ -1,12 +1,4 @@
-import {
-  component$,
-  createContextId,
-  Slot,
-  useComputed$,
-  useContextProvider,
-  useStore,
-  useVisibleTask$,
-} from '@builder.io/qwik'
+import { component$, createContextId, Slot, useContextProvider, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -23,15 +15,12 @@ import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
 import Nav from '~/components/nav'
 import Footer from '~/components/footer'
 import AudioSidebar from '~/components/audio-sidebar'
-import { ArtistPageState } from '~/hooks/useArtistPage'
-import { LibraryStore } from '~/hooks/useLibraryPage'
 import { useAudioPlayer } from '~/hooks/useAudioPlayer'
 import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
 import { useMusicSources } from '~/hooks/useMusicSources'
 import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
-import { useLibraryCatalog } from '~/services/library-client'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
-import { createMusicSources, scopeIncludesLocal } from '~/services/music-sources'
+import { createMusicSources } from '~/services/music-sources'
 import { createPlaybackViewState } from '~/services/playback-view'
 
 export const StoreContext = createContextId<Store>('store-context')
@@ -40,15 +29,7 @@ export const StoreActionsContext = createContextId<StoreActions>('store-actions-
 export default component$(() => {
   const store = useStore<Store>(
     {
-      libraryCatalog: {
-        error: '',
-        loadedSongCount: 0,
-        pages: {},
-        refreshKey: 0,
-        revision: 0,
-        status: 'loading',
-        total: 0,
-      },
+      libraryCatalog: { refreshKey: 0 },
       musicSources: createMusicSources(),
       playback: createPlaybackViewState(),
       jellyfinRatingsRevision: 0,
@@ -73,8 +54,6 @@ export default component$(() => {
         lastRunAt: '',
         message: '',
       },
-      ...LibraryStore,
-      ...ArtistPageState,
       showKeyShortcuts: false,
     },
     { deep: true }
@@ -115,14 +94,7 @@ export default component$(() => {
     },
     { strategy: 'document-ready' }
   )
-  const songsPage = useComputed$(
-    () =>
-      /^\/songs\/?$/.test(location.url.pathname) &&
-      store.musicSources.preference.state === 'ready' &&
-      scopeIncludesLocal(store.musicSources)
-  )
-  const libraryActions = useLibraryCatalog(store, songsPage)
-  const storeActions: StoreActions = { ...audioActions, ...libraryActions, ...sourceActions }
+  const storeActions: StoreActions = { ...audioActions, ...sourceActions }
   useContextProvider(StoreActionsContext, storeActions)
 
   useKeyboardShortcuts(store, storeActions)

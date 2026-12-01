@@ -11,7 +11,6 @@ const ALBUM_SONGS = ['track', ...BROWSE_SONG_COLUMNS] as const
 export const JellyfinSongTable = component$<{
   label: string
   catalog: AggregateCatalogState<JellyfinItem>
-  previewCount?: number
   album?: boolean
   selectedIndex?: number
   initialScrollTop?: number
@@ -26,8 +25,7 @@ export const JellyfinSongTable = component$<{
     <div class="jellyfin-songs" data-album={view.album ? 'true' : undefined}>
       <SongTable
         label={view.label}
-        count={view.previewCount ?? view.catalog.total}
-        preview={view.previewCount !== undefined}
+        count={view.catalog.total}
         scrollToRow={view.selectedIndex}
         initialScrollTop={view.initialScrollTop}
         onScrollPositionChange={view.onScrollPositionChange$}

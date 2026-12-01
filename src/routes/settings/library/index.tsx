@@ -159,11 +159,7 @@ export default component$(() => {
       state.roots = state.roots.map((root) => disabledById.get(root.id) || root)
       await clearLibrarySongs()
       await storeActions.clearPlayback()
-      store.libraryCatalog.pages = {}
-      store.libraryCatalog.total = 0
-      store.libraryCatalog.loadedSongCount = 0
       store.libraryCatalog.refreshKey += 1
-      store.libraryView.cursorIdx = 0
       store.sync.status = 'idle'
       store.sync.message = ''
       state.confirmClear = false
