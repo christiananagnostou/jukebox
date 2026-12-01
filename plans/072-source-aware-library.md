@@ -40,7 +40,14 @@ The Jellyfin survey used upstream API sources and Jukebox's current integration.
 - The loopback Jellyfin suite verifies stable identity for the same authenticated server and account, a fresh authorization generation after each sign-in, and independent handling of expired credentials and denied access. An old credential upgrades with one authenticated identity lookup. Resolving four requested occurrences from one library made two upstream calls, one for authorized roots and one for track metadata.
 - In 24 renderer traces, a newly chosen local track started before an earlier remote lookup was released. The queue retained the same occurrence order and stale results did not reset the playback position. A 1,000-entry remote queue retained every entry and requested just 32 distinct track records at startup.
 - The desktop suite passed all 24 Chromium and WebKit cases. Both engines showed the local Albums grid before the deliberately blocked remote lookup resolved, preserved duplicate queue rows, and played fixture audio through the normal desktop controls. The local gate passed 327 frontend tests, 217 Rust unit tests, three native decoder tests, and Clippy.
-- Account keys include the configured endpoint, authenticated server ID, and user ID. Changing the endpoint requires confirming the original source. Legacy references can still use their exact saved namespace. The follow-up identity migration will retain verified legacy aliases across a fresh sign-in. The shared browse work will also replace the visible-page playback seed with an explicit result context.
+- Account keys include the configured endpoint, authenticated server ID, and user ID. Changing the endpoint requires confirming the original source. Legacy references can still use their exact saved namespace. Migration 0016 retains verified legacy aliases across a fresh sign-in. The shared browse work will also replace the visible-page playback seed with an explicit result context.
+
+## Verified Albums pilot
+
+- The native alias test upgraded an old credential and reopened that connection through a fresh credential-store instance. The original server and account could still read the saved track. Two other server or account bindings were rejected before the app queried their libraries.
+- All 26 desktop browser cases passed across Chromium and WebKit. Each engine rendered local albums during a held Jellyfin request using one local album read. A source change during fixture audio playback left the same track playing. The custom scope persisted after reload and the bottom search issued the same term to both catalogs.
+- The in-app synthetic preview measured one row of five covers per source at 1280 × 720. The Jellyfin section began at 366 px. Escape closed the picker without changing the selection, and keyboard selection retained the same page.
+- The next stack layer extends the picker to Songs, Artists, and Folders. Shared route links already preserve exact local and Jellyfin collection identity.
 
 ## Delivery sequence
 

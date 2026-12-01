@@ -136,6 +136,8 @@ fn tracks(library: &str) -> MusicQuery {
     MusicQuery {
         library: library.into(),
         kind: "tracks".into(),
+        source_id: None,
+        descending: false,
         search: String::new(),
         album: String::new(),
         artist: String::new(),
@@ -190,8 +192,12 @@ fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
         let current = state.session(false).await.unwrap();
         let legacy = format!("jf_{}_a1_aa", current.namespace);
         let stable = current.identity("a1", "aa");
-        state.1.save(&current.saved_session(None).unwrap()).unwrap();
-        let restored = JellyfinState(Arc::default(), state.1.clone());
+        state
+            .credentials
+            .save(&current.saved_session(None).unwrap())
+            .unwrap();
+        let restored =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         fixture.calls.lock().unwrap().clear();
         restored.restore().await.unwrap();
         assert!(
@@ -209,10 +215,85 @@ fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
         assert_eq!(tracks[0].id, legacy);
         assert_eq!(tracks[0].album_id, Some(current.identity("a1", "ab")));
         let saved: SavedSession =
-            serde_json::from_str(&restored.1.load().unwrap().unwrap()).unwrap();
+            serde_json::from_str(&restored.credentials.load().unwrap().unwrap()).unwrap();
         assert_eq!(saved.server_id.as_deref(), Some("abcd"));
         let calls = fixture.calls.lock().unwrap();
         assert_eq!(calls.iter().filter(|path| *path == "/Users/Me").count(), 1);
+        task.abort();
+    });
+}
+
+#[test]
+fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
+    tauri::async_runtime::block_on(async {
+        let (fixture_state, fixture, task) = fixture(true).await;
+        let old_session = fixture_state.session(false).await.unwrap();
+        let old_id = format!("jf_{}_a1_aa", old_session.namespace);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+        let aliases = JellyfinAliases::persistent(pool.clone());
+        let credentials = Arc::new(MemoryCredentials::default());
+        credentials
+            .save(&old_session.saved_session(None).unwrap())
+            .unwrap();
+        let upgraded = JellyfinState::with_credentials(credentials.clone(), aliases.clone());
+        upgraded.restore().await.unwrap();
+        let original_source = upgraded.libraries(false).await.unwrap()[0]
+            .source_id
+            .clone();
+        assert_eq!(
+            upgraded
+                .session(false)
+                .await
+                .unwrap()
+                .parse_identity(&old_id)
+                .unwrap(),
+            ("a1", "aa")
+        );
+        upgraded.disconnect().await.unwrap();
+        assert!(credentials.load().unwrap().is_none());
+
+        for (scope, allowed) in [(1, false), (2, false), (0, true)] {
+            fixture.scope.store(scope, Ordering::SeqCst);
+            let reconnected = JellyfinState::with_credentials(credentials.clone(), aliases.clone());
+            reconnected
+                .connect(
+                    old_session.base.to_string(),
+                    "user".into(),
+                    "password".into(),
+                    true,
+                    true,
+                )
+                .await
+                .unwrap();
+            let current = reconnected.libraries(false).await.unwrap();
+            assert_eq!(current[0].source_id == original_source, allowed);
+            let mut scoped_query = tracks("a1");
+            scoped_query.source_id = Some(original_source.clone());
+            let reads = fixture.calls.lock().unwrap().len();
+            let page = reconnected.query(scoped_query, false).await;
+            assert_eq!(page.is_ok(), allowed);
+            if !allowed {
+                assert_eq!(fixture.calls.lock().unwrap().len(), reads);
+            }
+            let resolved = reconnected
+                .desktop_tracks(std::slice::from_ref(&old_id), |id, _| id.to_owned())
+                .await;
+            assert_eq!(resolved.is_ok(), allowed);
+            if let Ok(tracks) = resolved {
+                assert_eq!(tracks[0].id, old_id);
+            }
+        }
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jellyfin_source_aliases")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
         task.abort();
     });
 }
@@ -258,7 +339,7 @@ fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() 
             .unwrap_err();
         assert_eq!(forbidden.code, "access_denied");
         assert!(state.status().await.connected);
-        assert!(state.1.load().unwrap().is_some());
+        assert!(state.credentials.load().unwrap().is_some());
         task.abort();
     });
 }
@@ -270,9 +351,10 @@ fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
         let id = state.query(tracks("a1"), false).await.unwrap().items[0]
             .id
             .clone();
-        let saved = state.1.load().unwrap().unwrap();
+        let saved = state.credentials.load().unwrap().unwrap();
         assert!(!saved.contains("synthetic-password"));
-        let restored = JellyfinState(Arc::default(), state.1.clone());
+        let restored =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         assert!(restored.status().await.connected);
         assert!(restored.status().await.mobile_enabled);
@@ -281,8 +363,9 @@ fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
             id
         );
         restored.disconnect().await.unwrap();
-        assert!(state.1.load().unwrap().is_none());
-        let restarted = JellyfinState(Arc::default(), state.1.clone());
+        assert!(state.credentials.load().unwrap().is_none());
+        let restarted =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restarted.restore().await.unwrap();
         assert!(!restarted.status().await.connected);
         task.abort();
@@ -293,7 +376,8 @@ fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
 fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
     tauri::async_runtime::block_on(async {
         let (state, f, task) = fixture(false).await;
-        let restored = JellyfinState(Arc::default(), state.1.clone());
+        let restored =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         assert!(!restored.status().await.mobile_enabled);
         f.expired.store(true, Ordering::SeqCst);
@@ -306,13 +390,14 @@ fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
                 .code,
             "expired"
         );
-        assert!(state.1.load().unwrap().is_none());
+        assert!(state.credentials.load().unwrap().is_none());
         task.abort();
 
         let (state, _, task) = fixture(false).await;
         task.abort();
         let _ = task.await;
-        let restored = JellyfinState(Arc::default(), state.1.clone());
+        let restored =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         assert_eq!(
             restored
@@ -324,7 +409,7 @@ fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
             "unavailable"
         );
         assert!(restored.status().await.connected);
-        assert!(restored.1.load().unwrap().is_some());
+        assert!(restored.credentials.load().unwrap().is_some());
         restored.disconnect().await.unwrap();
     });
 }
@@ -333,7 +418,7 @@ fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
 fn malformed_saved_sessions_report_a_warning_without_connecting() {
     tauri::async_runtime::block_on(async {
         let state = JellyfinState::default();
-        state.1.save("{invalid").unwrap();
+        state.credentials.save("{invalid").unwrap();
         assert!(state.restore().await.is_err());
         let status = state.status().await;
         assert!(!status.connected);
@@ -392,17 +477,17 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
         ] {
             let (entered, loading) = tokio::sync::oneshot::channel();
             let (release, waiting) = std::sync::mpsc::channel();
-            let state = JellyfinState(
-                Arc::default(),
+            let state = JellyfinState::with_credentials(
                 Arc::new(DelayedCredentials {
                     entered: std::sync::Mutex::new(Some(entered)),
                     release: std::sync::Mutex::new(waiting),
                     result: read,
                 }),
+                JellyfinAliases::empty(),
             );
             let restore = state.restore();
             assert!(
-                state.0.try_read().is_err(),
+                state.connection.try_read().is_err(),
                 "Jellyfin must reserve the connection before spawning"
             );
             let restore = tokio::spawn(restore);
@@ -483,8 +568,10 @@ fn failed_credential_deletion_keeps_sign_out_retryable_and_truthful() {
             inner: MemoryCredentials::default(),
             locked: AtomicBool::new(true),
         });
-        store.save(&original.1.load().unwrap().unwrap()).unwrap();
-        let state = JellyfinState(Arc::default(), store.clone());
+        store
+            .save(&original.credentials.load().unwrap().unwrap())
+            .unwrap();
+        let state = JellyfinState::with_credentials(store.clone(), JellyfinAliases::empty());
         state.restore().await.unwrap();
         assert_eq!(
             state.disconnect().await.err().unwrap().code,
@@ -505,7 +592,8 @@ fn secure_save_failure_does_not_claim_persistent_sign_in() {
     tauri::async_runtime::block_on(async {
         let (fixture_state, _, task) = fixture(false).await;
         let server = fixture_state.session(false).await.unwrap().base.to_string();
-        let state = JellyfinState(Arc::default(), Arc::new(FailingCredentials));
+        let state =
+            JellyfinState::with_credentials(Arc::new(FailingCredentials), JellyfinAliases::empty());
         let error = state
             .connect(
                 server,

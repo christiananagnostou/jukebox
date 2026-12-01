@@ -72,6 +72,13 @@ export interface AggregatePage<Item> {
   total: number
 }
 
+export interface LiveOffsetPage<Item> {
+  kind: 'live'
+  items: Item[]
+  itemIds: string[]
+  total: number
+}
+
 export interface StorageQuery {
   direction: 'asc' | 'desc'
   limit: number
@@ -284,9 +291,12 @@ interface OffsetQuery {
 
 export type AggregateCatalogSnapshot<Item> = Pick<AggregateCatalogState<Item>, 'pages' | 'total' | 'revision'>
 
-type OffsetPageFetcher<Item, Query extends OffsetQuery> = (query: Query) => Promise<AggregatePage<Item>>
+type OffsetPageFetcher<Item, Query extends OffsetQuery> = (
+  query: Query
+) => Promise<AggregatePage<Item> | LiveOffsetPage<Item>>
 
 export class OffsetPager<Item, Query extends OffsetQuery> {
+  private readonly liveIdsByPage = new Map<string, string[]>()
   private generation = 0
   private query?: Omit<Query, 'limit' | 'offset'>
   private queryKey = ''
@@ -310,6 +320,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.query = query
     this.queryKey = JSON.stringify(query)
     this.queue = Promise.resolve()
+    this.liveIdsByPage.clear()
     this.state.pages = { ...snapshot.pages }
     this.state.revision = snapshot.revision
     this.state.total = snapshot.total
@@ -356,13 +367,18 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
           offset: pageIndex * AGGREGATE_PAGE_SIZE,
         } as Query)
         if (generation !== this.generation) return
-        if (this.state.revision && page.revision !== this.state.revision) {
-          await this.loadRange(0, 0, this.beginQuery())
-          return
+        const pageKey = String(pageIndex)
+        if ('kind' in page) {
+          this.validateLivePage(pageKey, page)
+        } else {
+          if (this.state.revision && page.revision !== this.state.revision) {
+            await this.loadRange(0, 0, this.beginQuery())
+            return
+          }
+          this.state.revision = page.revision
         }
 
-        this.state.pages[String(pageIndex)] = page.items
-        this.state.revision = page.revision
+        this.state.pages[pageKey] = page.items
         this.state.total = page.total
       }
       if (generation !== this.generation) return
@@ -376,8 +392,21 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     }
   }
 
+  private validateLivePage(key: string, page: LiveOffsetPage<Item>): void {
+    const seen = new Set([...this.liveIdsByPage.values()].flat())
+    for (const id of page.itemIds) {
+      if (seen.has(id)) throw new Error('This library changed while browsing. Refresh to continue.')
+      seen.add(id)
+    }
+    if (page.itemIds.length !== page.items.length || (this.liveIdsByPage.size && page.total !== this.state.total)) {
+      throw new Error('This library changed while browsing. Refresh to continue.')
+    }
+    this.liveIdsByPage.set(key, page.itemIds)
+  }
+
   private beginQuery(): number {
     this.generation += 1
+    this.liveIdsByPage.clear()
     this.state.error = ''
     this.state.pages = {}
     this.state.revision = 0
@@ -394,7 +423,10 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
       .slice(0, MAX_RETAINED_AGGREGATE_PAGES)
     const keep = new Set(retained.map(String))
     for (const pageIndex of Object.keys(this.state.pages)) {
-      if (!keep.has(pageIndex)) delete this.state.pages[pageIndex]
+      if (!keep.has(pageIndex)) {
+        delete this.state.pages[pageIndex]
+        this.liveIdsByPage.delete(pageIndex)
+      }
     }
   }
 }

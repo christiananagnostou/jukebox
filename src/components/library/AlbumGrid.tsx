@@ -2,10 +2,14 @@ import { $, component$, useSignal, useStore, useVisibleTask$, type Component, ty
 
 import VirtualList from '~/components/Shared/VirtualList'
 
-const GAP = 16
+export const ALBUM_GRID_GAP = 16
 const MIN_CARD_WIDTH = 180
 // Card height is its width plus the title, artist and metadata block.
 const CARD_DETAILS_HEIGHT = 84
+
+export function albumGridColumns(available: number): number {
+  return Math.max(1, Math.floor((available + ALBUM_GRID_GAP) / (MIN_CARD_WIDTH + ALBUM_GRID_GAP)))
+}
 
 export type AlbumGridItemProps = { index: number; priority: boolean }
 
@@ -25,10 +29,10 @@ export const AlbumGrid = component$<AlbumGridProps>((props) => {
     const element = track(() => viewport.value)
     if (!element) return
     const measure = () => {
-      const available = element.clientWidth - GAP
-      if (available <= GAP) return
-      grid.columns = Math.max(1, Math.floor(available / (MIN_CARD_WIDTH + GAP)))
-      grid.rowHeight = available / grid.columns - GAP + CARD_DETAILS_HEIGHT
+      const available = element.clientWidth - ALBUM_GRID_GAP
+      if (available <= 0) return
+      grid.columns = albumGridColumns(available - ALBUM_GRID_GAP)
+      grid.rowHeight = available / grid.columns - ALBUM_GRID_GAP + CARD_DETAILS_HEIGHT
     }
     measure()
     const observer = new ResizeObserver(measure)
@@ -37,7 +41,7 @@ export const AlbumGrid = component$<AlbumGridProps>((props) => {
   })
 
   return (
-    <div class="album-grid" style={{ '--album-grid-gap': `${GAP}px` }}>
+    <div class="album-grid" style={{ '--album-grid-gap': `${ALBUM_GRID_GAP}px` }}>
       <VirtualList
         viewportRef={viewport}
         numItems={Math.ceil(props.count / grid.columns)}

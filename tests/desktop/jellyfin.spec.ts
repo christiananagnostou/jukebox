@@ -61,16 +61,16 @@ test('shared Jellyfin rows provide metadata links, album playback, queue actions
   const artist = page.getByRole('link', { name: 'Open artist Artist 1', exact: true })
   await artist.press('Enter')
   await expect(page.getByRole('heading', { name: 'Artist 1', exact: true })).toBeVisible()
-  await expect(page).toHaveURL(/\/jellyfin\/artist\/#id=jf_aa10aa10aa10aa10_a1_ac00/)
+  await expect(page).toHaveURL(/\/artists\/view\/#id=jf_aa10aa10aa10aa10_a1_ac00/)
   await page.getByRole('link', { name: 'Open album Album 1', exact: true }).click()
-  await expect(page).toHaveURL(/\/jellyfin\/album\/#id=jf_aa10aa10aa10aa10_a1_ab00/)
+  await expect(page).toHaveURL(/\/albums\/view\/#id=jf_aa10aa10aa10aa10_a1_ab00/)
 
   const table = page.getByRole('table', { name: 'Album 1 tracks' })
   await expect(table.getByRole('columnheader', { name: 'Track', exact: true })).toBeVisible()
   const track = page.getByRole('button', { name: 'Play Track 2 by Fixture artist', exact: true })
   const row = table.getByRole('row').filter({ has: track })
-  await expect(row.getByRole('link', { name: 'Fixture artist', exact: true })).toHaveAttribute('href', '/jellyfin/artist/#id=jf_aa10aa10aa10aa10_a1_ac00')
-  await expect(row.getByRole('link', { name: 'Album 1', exact: true })).toHaveAttribute('href', '/jellyfin/album/#id=jf_aa10aa10aa10aa10_a1_ab00')
+  await expect(row.getByRole('link', { name: 'Fixture artist', exact: true })).toHaveAttribute('href', '/artists/view/#id=jf_aa10aa10aa10aa10_a1_ac00')
+  await expect(row.getByRole('link', { name: 'Album 1', exact: true })).toHaveAttribute('href', '/albums/view/#id=jf_aa10aa10aa10aa10_a1_ab00')
   await track.click()
   const commands = async () =>
     (await recordedCalls(page))
@@ -115,7 +115,7 @@ test('the bottom search follows the active source and restores its filter after 
   await expect(search).toHaveAttribute('placeholder', 'Search this album')
   await search.fill('no result')
   await expect(page.getByRole('heading', { name: 'No matching music' })).toBeVisible()
-  await expect(page).toHaveURL(/\/jellyfin\/album\/#id=/)
+  await expect(page).toHaveURL(/\/albums\/view\/#id=/)
   await expect.poll(async () => (await recordedCalls(page)).some((call) =>
     call.command === 'jellyfin_query' &&
     (call.args.query as { album: string; search: string }).album === 'ab00' &&
