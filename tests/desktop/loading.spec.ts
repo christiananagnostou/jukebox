@@ -144,7 +144,7 @@ test('starts a cold Jellyfin album track request while exact metadata is still p
   await finishCollectionCheck(page)
   await expect(page.getByRole('table', { name: 'Album 1 tracks', exact: true })).toBeVisible()
   await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
-  expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_libraries')).toHaveLength(0)
+  expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_libraries')).toHaveLength(1)
 })
 
 test('restores duplicate Jellyfin queue entries without blocking the local Albums page', async ({ page }) => {

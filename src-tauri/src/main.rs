@@ -109,7 +109,8 @@ fn main() {
             })?;
             app.manage(library.clone());
             app.manage(M3uState::default());
-            let jellyfin = jellyfin::JellyfinState::persistent(&app.config().identifier);
+            let jellyfin =
+                jellyfin::JellyfinState::persistent(&app.config().identifier, library.pool());
             let restore_jellyfin = jellyfin.restore();
             app.manage(jellyfin.clone());
             let jellyfin_diagnostics = diagnostics.clone();

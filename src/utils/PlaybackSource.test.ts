@@ -40,12 +40,10 @@ describe('playbackSourceCopy', () => {
         jellyfinArtists: [{ name: 'Miles Davis', id: artistId }],
       },
     ]
-    expect(playbackSourceCopy({ kind: 'album', label: 'Kind of Blue' }, songs).href).toBe(
-      `/jellyfin/album/#id=${albumId}`
-    )
-    expect(playbackSourceCopy(undefined, songs).href).toBe(`/jellyfin/album/#id=${albumId}`)
+    expect(playbackSourceCopy({ kind: 'album', label: 'Kind of Blue' }, songs).href).toBe(`/albums/view/#id=${albumId}`)
+    expect(playbackSourceCopy(undefined, songs).href).toBe(`/albums/view/#id=${albumId}`)
     expect(playbackSourceCopy({ kind: 'artist', label: 'Miles Davis' }, songs).href).toBe(
-      `/jellyfin/artist/#id=${artistId}`
+      `/artists/view/#id=${artistId}`
     )
     expect(playbackSourceCopy({ kind: 'library', label: 'Library' }, songs).href).toBe('/jellyfin/#view=tracks')
     expect(playbackSourceCopy({ kind: 'album', label: 'Kind of Blue' }, [...songs, song('local')]).href).toBe(

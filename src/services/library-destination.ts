@@ -106,11 +106,12 @@ export function jellyfinBrowseHref(view: 'albums' | 'artists' | 'tracks') {
 }
 
 export function libraryDestinationHref(destination: LibraryDestination): string {
-  if ('source' in destination) return `/jellyfin/${destination.kind}/#${new URLSearchParams({ id: destination.id })}`
+  const route = destination.kind === 'album' ? 'albums' : 'artists'
+  if ('source' in destination) return `/${route}/view/#${new URLSearchParams({ id: destination.id })}`
   const parameters = new URLSearchParams()
   if (destination.artist) parameters.set('artist', destination.artist)
   if (destination.kind === 'album') parameters.set('album', destination.album)
-  return `/${destination.kind === 'album' ? 'albums' : 'artists'}/view/#${parameters.toString()}`
+  return `/${route}/view/#${parameters.toString()}`
 }
 
 export function libraryDestinationParameters(url: URL): URLSearchParams {

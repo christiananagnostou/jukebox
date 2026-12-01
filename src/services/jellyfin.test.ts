@@ -32,9 +32,9 @@ describe('Jellyfin playback identity', () => {
     expect(streamUrl({ ...song, id: 'local-1' })).toBe('/api/tracks/local-1/stream')
     const destination = trackMetadataDestinations(song).album!
     const href = libraryDestinationHref(destination)
-    expect(href).toBe(`/jellyfin/album/#id=${albumId}`)
+    expect(href).toBe(`/albums/view/#id=${albumId}`)
     expect(parseJellyfinDestination(new URL(href, 'https://jukebox.invalid'), 'album')).toEqual(destination)
-    expect(libraryDestinationHref(trackMetadataDestinations(song).artist!)).toBe(`/jellyfin/artist/#id=${artistId}`)
+    expect(libraryDestinationHref(trackMetadataDestinations(song).artist!)).toBe(`/artists/view/#id=${artistId}`)
   })
   it('links each credited performer and keeps unlinked metadata readable', () => {
     const credits = artistCredits({

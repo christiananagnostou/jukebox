@@ -337,7 +337,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     !state.loading && connection.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
   const showLoading = state.loading && (!props.collectionKind || detailLoading.value)
   const trackColumns = state.album ? ALBUM_SONGS : SONGS
-  const backHref = jellyfinBrowseHref(props.collectionKind === 'artist' ? 'artists' : 'albums')
+  const backHref = props.collectionKind === 'artist' ? '/artists/' : '/albums/'
   const invalidDestination = props.collectionKind && state.initialized && !state.destination
   const browseTabs =
     props.collectionKind === 'artist' ? (['albums', 'tracks'] as const) : (['albums', 'artists', 'tracks'] as const)

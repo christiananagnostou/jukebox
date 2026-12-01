@@ -7,12 +7,15 @@ type FixtureWindow = Window & {
   finishRouteCheck?: () => void
   finishCollectionCheck?: () => void
   finishPlaybackLookup?: () => void
+  finishSourceAlbums?: () => void
 }
 type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
   holdPlaybackLookup?: boolean
+  exposeSources?: boolean
+  holdSourceAlbums?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -44,7 +47,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       body: audio.subarray(start, end + 1),
     })
   })
-  await page.addInitScript(({ holdFirstRouteCheck, holdFirstCollection, pausedJellyfin, holdPlaybackLookup }) => {
+  await page.addInitScript((options) => {
+    const { pausedJellyfin, exposeSources } = options
+    let { holdFirstRouteCheck, holdFirstCollection, holdPlaybackLookup, holdSourceAlbums } = options
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
@@ -71,6 +76,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       schemaVersion: 1,
       shuffle: { enabled: false, seed: 0 },
       status: pausedJellyfin ? 'paused' : 'stopped',
+      transitionPending: false,
       volumePercent: 100,
     }
     const invoke = async (command: string, args: Record<string, unknown> = {}) => {
@@ -196,7 +202,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'jellyfin_status':
             return { connected: true, mobileEnabled: false }
           case 'jellyfin_libraries':
-            return [{ id: 'a1', name: 'Fixture music' }]
+            return [{ id: 'a1', name: 'Fixture music', ...(exposeSources && { sourceId: 'jf_aa10aa10aa10aa10_a1' }) }]
           case 'jellyfin_collection': {
             const { kind, id } = args as { kind: 'album' | 'artist'; id: string }
             if (holdFirstCollection) {
@@ -218,6 +224,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'jellyfin_query': {
+            if (holdSourceAlbums && (args.query as { sourceId?: string }).sourceId) {
+              holdSourceAlbums = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishSourceAlbums = resolve
+              })
+            }
             await wait(160)
             const { kind, search, offset, limit, album } = args.query as {
               kind: string
@@ -302,4 +314,8 @@ export function finishCollectionCheck(page: Page) {
 
 export async function finishPlaybackLookup(page: Page) {
   await page.evaluate(() => (window as FixtureWindow).finishPlaybackLookup?.())
+}
+
+export async function finishSourceAlbums(page: Page) {
+  await page.evaluate(() => (window as FixtureWindow).finishSourceAlbums?.())
 }

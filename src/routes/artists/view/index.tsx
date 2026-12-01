@@ -1,11 +1,17 @@
 import { component$ } from '@builder.io/qwik'
 import { Link, type DocumentHead, useLocation } from '@builder.io/qwik-city'
 
+import JellyfinWorkspace from '~/jellyfin/JellyfinWorkspace'
 import FocusedCollectionView from '~/components/library/FocusedCollectionView'
-import { libraryDestinationParameters, parseLibraryDestination } from '~/services/library-destination'
+import {
+  libraryDestinationParameters,
+  parseJellyfinDestination,
+  parseLibraryDestination,
+} from '~/services/library-destination'
 
 export default component$(() => {
   const location = useLocation()
+  if (parseJellyfinDestination(location.url, 'artist')) return <JellyfinWorkspace collectionKind="artist" />
   const destination = parseLibraryDestination(libraryDestinationParameters(location.url), 'artist')
 
   if (!destination) {
@@ -23,5 +29,5 @@ export default component$(() => {
 
 export const head: DocumentHead = {
   title: 'Artist · Jukebox',
-  meta: [{ name: 'description', content: 'Browse and play an artist from your local Jukebox library.' }],
+  meta: [{ name: 'description', content: 'Browse and play an artist from your Jukebox library.' }],
 }

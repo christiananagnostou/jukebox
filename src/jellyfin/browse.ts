@@ -16,8 +16,8 @@ const MAX_CACHED_COLLECTIONS = 36
 const MAX_PREFETCHES = 2
 const CACHE_LIFETIME_MS = 5 * 60_000
 
-function queryScope({ library, kind, search, album, artist }: BrowseScope): BrowseScope {
-  return { library, kind, search: search.trim(), album, artist }
+function queryScope({ library, sourceId, descending, kind, search, album, artist }: BrowseScope): BrowseScope {
+  return { library, sourceId, descending, kind, search: search.trim(), album, artist }
 }
 
 export function jellyfinScopeKey(scope: BrowseScope): string {

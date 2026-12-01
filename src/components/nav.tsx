@@ -3,6 +3,7 @@ import { Link, useLocation } from '@builder.io/qwik-city'
 
 import { StoreContext } from '~/routes/layout'
 import { isNavigationRouteActive, NAVIGATION_COMMANDS, type NavigationCommand } from '~/services/app-commands'
+import { MusicSourcePicker } from './MusicSourcePicker'
 import { ShortcutsModal } from './Shared/ShortcutsModal'
 import { NavigationIcon } from './svg/NavigationIcon'
 
@@ -59,12 +60,10 @@ export default component$(() => {
           <span class="nav-index-brand-mark" aria-hidden="true">
             <span />
           </span>
-          <span class="min-w-0">
+          <div class="min-w-0 flex-1">
             <strong class="block truncate text-[13px] font-semibold tracking-wide text-slate-100">Jukebox</strong>
-            <span class="mt-1 block font-mono text-[10px] tabular-nums text-slate-500">
-              {store.libraryCatalog.total.toLocaleString()} {store.libraryCatalog.total === 1 ? 'track' : 'tracks'}
-            </span>
-          </span>
+            <MusicSourcePicker />
+          </div>
         </header>
 
         <div class="nav-index-scroll">

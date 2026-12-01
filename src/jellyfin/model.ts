@@ -3,6 +3,7 @@ import type { JellyfinArtistCredit, Song } from '~/App'
 export interface JellyfinLibrary {
   id: string
   name: string
+  sourceId: string
 }
 export interface JellyfinStatus {
   connected: boolean
@@ -25,6 +26,8 @@ export interface JellyfinItem {
 }
 export interface JellyfinQuery {
   library: string
+  sourceId?: string
+  descending?: boolean
   kind: JellyfinItem['kind']
   search: string
   album: string
