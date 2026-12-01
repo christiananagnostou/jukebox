@@ -9,6 +9,7 @@ import {
 } from '@builder.io/qwik'
 import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
 
 import type { SettingsSnapshot, Store, StoreActions } from '~/App'
@@ -50,6 +51,8 @@ export default component$(() => {
       },
       musicSources: createMusicSources(),
       playback: createPlaybackViewState(),
+      jellyfinRatingsRevision: 0,
+      listeningHistoryRevision: 0,
       sorting: 'default',
       catalogSearch: '',
       searchTerms: {},
@@ -77,6 +80,16 @@ export default component$(() => {
     { deep: true }
   )
   useContextProvider(StoreContext, store)
+  useVisibleTask$(({ cleanup }) => {
+    let active = true
+    const subscription = listen('play-history://changed', () => {
+      if (active) store.listeningHistoryRevision += 1
+    }).catch((error) => console.error('Could not subscribe to listening history changes.', error))
+    cleanup(() => {
+      active = false
+      void subscription.then((unlisten) => unlisten?.())
+    })
+  })
   const jellyfinConnection = useStore<JellyfinWorkspaceState['connection']>({
     checked: false,
     connected: false,

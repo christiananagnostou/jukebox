@@ -1,7 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use crate::catalog_mutations::{
-    clear_library_songs, delete_songs, update_favorite_rating, upsert_songs,
+    clear_library_songs, delete_songs, get_jellyfin_favorite_rating, update_favorite_rating,
+    update_jellyfin_favorite_rating, upsert_songs,
 };
 use crate::diagnostics::{
     copy_diagnostics_summary, get_diagnostics_summary, open_diagnostics_directory,
@@ -127,7 +128,10 @@ fn main() {
             ))
             .map_err(std::io::Error::other)?;
             app.manage(playback_server);
-            app.manage(PlaybackState::new(library.pool()));
+            app.manage(PlaybackState::new(
+                library.pool(),
+                Some(app.handle().clone()),
+            ));
             let watcher_app = app.handle().clone();
             let watcher_diagnostics = diagnostics.clone();
             tauri::async_runtime::spawn(async move {
@@ -222,6 +226,8 @@ fn main() {
             delete_songs,
             clear_library_songs,
             update_favorite_rating,
+            get_jellyfin_favorite_rating,
+            update_jellyfin_favorite_rating,
             query_tracks,
             query_built_in_collection,
             query_facets,

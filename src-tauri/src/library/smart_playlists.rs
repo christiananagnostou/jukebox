@@ -1,4 +1,4 @@
-use super::collections::BuiltInCollectionItem;
+use super::collections::{collection_item_from_row, BuiltInCollectionItem};
 use super::playlists::{
     generated_playlist_id, normalize_name, playlist_conflict, summary_by_id, validate_playlist_id,
     PlaylistMutation, PlaylistSummary,
@@ -643,24 +643,11 @@ pub(crate) async fn query_smart_playlist(
 }
 
 fn smart_item_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<SmartPlaylistItem, LibraryError> {
-    let play_count = row
-        .try_get::<i64, _>("play_count")
-        .map_err(|_| LibraryError::database())?;
-    let listened_ms = row
-        .try_get::<i64, _>("listened_ms")
-        .map_err(|_| LibraryError::database())?;
     Ok(SmartPlaylistItem {
         availability: row
             .try_get("availability")
             .map_err(|_| LibraryError::database())?,
-        collection: BuiltInCollectionItem {
-            last_played_at: row
-                .try_get("last_played_at")
-                .map_err(|_| LibraryError::database())?,
-            listened_ms: u64::try_from(listened_ms).map_err(|_| LibraryError::database())?,
-            play_count: u64::try_from(play_count).map_err(|_| LibraryError::database())?,
-            track: track_from_row(row)?,
-        },
+        collection: collection_item_from_row(row, track_from_row(row)?, None)?,
     })
 }
 

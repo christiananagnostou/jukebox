@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
+import type { Song } from '~/App'
 import { JellyfinBrowseCache } from '~/jellyfin/browse'
 import type { JellyfinItem, JellyfinLibrary, JellyfinStatus, JellyfinQuery, JellyfinPage } from '~/jellyfin/model'
 import type { JellyfinDestination } from './library-destination'
@@ -48,6 +49,10 @@ async function readSession<Result>(read: () => Promise<Result>): Promise<Result>
 export const jellyfinLibraries = () => readSession(() => invoke<JellyfinLibrary[]>('jellyfin_libraries'))
 export const jellyfinResolveTracks = (trackIds: string[]) =>
   readSession(() => invoke<JellyfinItem[]>('jellyfin_resolve_tracks', { trackIds }))
+export const jellyfinFavoriteRating = (id: string) =>
+  readSession(() => invoke<Song['favorRating']>('get_jellyfin_favorite_rating', { id }))
+export const setJellyfinFavoriteRating = (id: string, rating: Song['favorRating']) =>
+  readSession(() => invoke<void>('update_jellyfin_favorite_rating', { id, rating }))
 export const jellyfinQuery = (query: JellyfinQuery) =>
   readSession(() => invoke<JellyfinPage>('jellyfin_query', { query }))
 export const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>

@@ -1,5 +1,7 @@
+use crate::music_source::JellyfinItemRef;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
+use tauri::Emitter;
 use tokio::sync::{mpsc, oneshot, Mutex, OnceCell};
 
 const COMPLETION_CAP_MS: u64 = 4 * 60 * 1_000;
@@ -62,6 +64,7 @@ pub struct PlayHistoryItem {
     pub id: i64,
     pub listened_ms: u64,
     pub position_ms: u64,
+    pub catalog_source_id: String,
     pub source_kind: String,
     pub started_at: String,
     pub title: String,
@@ -136,6 +139,21 @@ impl PlayHistoryRepository {
         track_id: &str,
         source: HistorySource,
     ) -> Result<Option<i64>, PlayHistoryError> {
+        if let Some(reference) = JellyfinItemRef::parse(track_id) {
+            let catalog_source_id = &track_id[..track_id.len() - reference.item.len() - 1];
+            return sqlx::query_scalar(
+                "INSERT INTO play_history (
+                   track_id, title_snapshot, artist_snapshot, album_snapshot,
+                   source_kind, catalog_source_id
+                 ) VALUES (?, '', '', '', ?, ?) RETURNING id",
+            )
+            .bind(track_id)
+            .bind(source.as_str())
+            .bind(catalog_source_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|_| PlayHistoryError::unavailable());
+        }
         let id = sqlx::query_scalar(
             "INSERT INTO play_history (
                track_id, title_snapshot, artist_snapshot, album_snapshot, source_kind
@@ -225,16 +243,18 @@ impl PlayHistoryRepository {
             .await
             .map_err(|_| PlayHistoryError::unavailable())?;
         let rows = sqlx::query(
-            "SELECT history.id, history.track_id,
+            "SELECT history.id, history.collection_track_id AS track_id,
+                    history.collection_source_id AS catalog_source_id,
                     COALESCE(songs.title, history.title_snapshot) AS title,
                     COALESCE(songs.artist, history.artist_snapshot) AS artist,
                     COALESCE(songs.album, history.album_snapshot) AS album,
-                    CASE WHEN songs.id IS NULL THEN 'missing' ELSE songs.availability END AS availability,
+                    CASE WHEN history.catalog_source_id <> 'local' THEN 'unverified'
+                         WHEN songs.id IS NULL THEN 'missing' ELSE songs.availability END AS availability,
                     history.source_kind, history.started_at, history.ended_at,
                     history.listened_ms, history.position_ms, history.duration_ms,
                     history.completed
-             FROM play_history AS history
-             LEFT JOIN songs ON songs.id = history.track_id
+             FROM source_play_history AS history
+             LEFT JOIN songs ON history.catalog_source_id = 'local' AND songs.id = history.track_id
              ORDER BY history.started_at DESC, history.id DESC
              LIMIT ? OFFSET ?",
         )
@@ -292,6 +312,9 @@ fn history_item_from_row(
             .map_err(|_| PlayHistoryError::unavailable())?,
         listened_ms: as_u64(row, "listened_ms")?,
         position_ms: as_u64(row, "position_ms")?,
+        catalog_source_id: row
+            .try_get("catalog_source_id")
+            .map_err(|_| PlayHistoryError::unavailable())?,
         source_kind: row
             .try_get("source_kind")
             .map_err(|_| PlayHistoryError::unavailable())?,
@@ -371,27 +394,36 @@ pub(super) struct PlayHistoryRecorder {
 }
 
 impl PlayHistoryRecorder {
-    pub(super) fn new(pool: SqlitePool) -> Self {
+    pub(super) fn new(pool: SqlitePool, app: Option<tauri::AppHandle>) -> Self {
         let (sender, mut receiver) = mpsc::channel(MAX_PENDING_EVENTS);
         let service = PlayHistoryService::new(pool);
         tauri::async_runtime::spawn(async move {
             while let Some(event) = receiver.recv().await {
-                match event {
-                    HistoryEvent::Started(sample) => {
-                        let _ = service.started(sample).await;
-                    }
+                let changed = match event {
+                    HistoryEvent::Started(sample) => service.started(sample).await,
                     HistoryEvent::Observed(sample, persist) => {
-                        let _ = service.observe(sample, persist).await;
+                        service.observe(sample, persist).await
                     }
-                    HistoryEvent::Finished(sample) => {
-                        let _ = service.finish(sample).await;
-                    }
+                    HistoryEvent::Finished(sample) => service.finish(sample).await,
                     HistoryEvent::Page(query, reply) => {
                         let _ = reply.send(service.page(query).await);
+                        continue;
                     }
                     HistoryEvent::Clear(reply) => {
-                        let _ = reply.send(service.clear().await);
+                        let result = service.clear().await;
+                        let changed = result.as_ref().is_ok_and(|mutation| mutation.affected > 0);
+                        let _ = reply.send(result);
+                        Ok(changed)
                     }
+                };
+                match changed {
+                    Ok(true) => {
+                        if let Some(app) = &app {
+                            let _ = app.emit("play-history://changed", ());
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => eprintln!("{}", error.message),
                 }
             }
         });
@@ -454,7 +486,7 @@ impl PlayHistoryService {
             .clone()
     }
 
-    pub(super) async fn started(&self, sample: ListeningSample) -> Result<(), PlayHistoryError> {
+    pub(super) async fn started(&self, sample: ListeningSample) -> Result<bool, PlayHistoryError> {
         self.ensure_ready().await?;
         let mut active = self.active.lock().await;
         if active
@@ -465,17 +497,18 @@ impl PlayHistoryService {
                 current.position_ms = sample.position_ms.min(sample.duration_ms);
                 current.duration_ms = current.duration_ms.max(sample.duration_ms);
             }
-            return Ok(());
+            return Ok(false);
         }
-        if let Some(previous) = active.take() {
-            self.repository.finish(&previous).await?;
+        let previous = active.take();
+        if let Some(previous) = &previous {
+            self.repository.finish(previous).await?;
         }
         let Some(row_id) = self
             .repository
             .start(&sample.track_id, sample.source)
             .await?
         else {
-            return Ok(());
+            return Ok(previous.is_some());
         };
         *active = Some(ActiveListening {
             duration_ms: sample.duration_ms,
@@ -485,44 +518,45 @@ impl PlayHistoryService {
             row_id,
             track_id: sample.track_id,
         });
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn observe(
         &self,
         sample: ListeningSample,
         persist: bool,
-    ) -> Result<(), PlayHistoryError> {
+    ) -> Result<bool, PlayHistoryError> {
         self.ensure_ready().await?;
         let mut active = self.active.lock().await;
         let Some(current) = active.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         if current.instance_key != sample.instance_key {
             let previous = active.take().expect("active history row exists");
             self.repository.finish(&previous).await?;
-            return Ok(());
+            return Ok(true);
         }
         current.observe(&sample);
         if persist {
             self.repository.checkpoint(current).await?;
         }
-        Ok(())
+        Ok(false)
     }
 
     pub(super) async fn finish(
         &self,
         sample: Option<ListeningSample>,
-    ) -> Result<(), PlayHistoryError> {
+    ) -> Result<bool, PlayHistoryError> {
         self.ensure_ready().await?;
         let mut active = self.active.lock().await;
         let Some(mut current) = active.take() else {
-            return Ok(());
+            return Ok(false);
         };
         if let Some(sample) = sample.as_ref() {
             current.observe(sample);
         }
-        self.repository.finish(&current).await
+        self.repository.finish(&current).await?;
+        Ok(true)
     }
 
     pub(super) async fn page(

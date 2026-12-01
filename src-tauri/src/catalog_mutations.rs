@@ -1,4 +1,6 @@
+use crate::jellyfin::{JellyfinError, JellyfinState};
 use crate::library::LibraryState;
+use crate::music_source::JellyfinItemRef;
 use serde::Deserialize;
 #[cfg(test)]
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -106,6 +108,110 @@ pub async fn update_favorite_rating(
     rating: i64,
 ) -> Result<(), String> {
     library.set_favorite_rating(&id, rating).await
+}
+
+#[tauri::command]
+pub async fn update_jellyfin_favorite_rating(
+    library: tauri::State<'_, LibraryState>,
+    jellyfin: tauri::State<'_, JellyfinState>,
+    id: String,
+    rating: i64,
+) -> Result<(), JellyfinError> {
+    let Some(reference) = JellyfinItemRef::parse(&id) else {
+        return Err(JellyfinError::new(
+            "invalid_query",
+            "Choose a Jellyfin track.",
+        ));
+    };
+    if !(0..=2).contains(&rating) {
+        return Err(JellyfinError::new(
+            "invalid_query",
+            "Favorite rating must be between 0 and 2.",
+        ));
+    }
+    let canonical_id = jellyfin.favorite_track_id(&id).await?;
+    let tracks = jellyfin.playlist_tracks(std::slice::from_ref(&id)).await?;
+    let Some((source_id, _)) = tracks.get(&id) else {
+        return Err(JellyfinError::new(
+            "missing",
+            "The selected track is no longer available in Jellyfin.",
+        ));
+    };
+    let expected_id = format!("{source_id}_{}", reference.item);
+    if canonical_id != expected_id {
+        return Err(JellyfinError::new(
+            "disconnected",
+            "The Jellyfin account changed. Try rating the track again.",
+        ));
+    }
+    let pool = library
+        .catalog_mutation_pool()
+        .await
+        .map_err(|_| favorite_ratings_unavailable())?;
+    update_jellyfin_rating(&pool, &canonical_id, source_id, rating)
+        .await
+        .map_err(|_| favorite_ratings_unavailable())
+}
+
+#[tauri::command]
+pub async fn get_jellyfin_favorite_rating(
+    library: tauri::State<'_, LibraryState>,
+    jellyfin: tauri::State<'_, JellyfinState>,
+    id: String,
+) -> Result<i64, JellyfinError> {
+    let canonical_id = jellyfin.favorite_track_id(&id).await?;
+    let pool = library
+        .catalog_mutation_pool()
+        .await
+        .map_err(|_| favorite_ratings_unavailable())?;
+    sqlx::query_scalar("SELECT rating FROM jellyfin_track_ratings WHERE track_id = ?")
+        .bind(canonical_id)
+        .fetch_optional(&pool)
+        .await
+        .map(|rating| rating.unwrap_or(0))
+        .map_err(|_| favorite_ratings_unavailable())
+}
+
+fn favorite_ratings_unavailable() -> JellyfinError {
+    JellyfinError::new(
+        "database_unavailable",
+        "Jukebox favorite ratings are temporarily unavailable.",
+    )
+}
+
+async fn update_jellyfin_rating(
+    pool: &SqlitePool,
+    track_id: &str,
+    source_id: &str,
+    rating: i64,
+) -> Result<(), sqlx::Error> {
+    let mut transaction = pool.begin().await?;
+    let updated = if rating == 0 {
+        sqlx::query("DELETE FROM jellyfin_track_ratings WHERE track_id = ?")
+            .bind(track_id)
+            .execute(&mut *transaction)
+            .await?
+    } else {
+        sqlx::query(
+            "INSERT INTO jellyfin_track_ratings (track_id, source_id, rating) VALUES (?, ?, ?)
+             ON CONFLICT(track_id) DO UPDATE SET rating = excluded.rating
+             WHERE rating <> excluded.rating",
+        )
+        .bind(track_id)
+        .bind(source_id)
+        .bind(rating)
+        .execute(&mut *transaction)
+        .await?
+    };
+    if updated.rows_affected() > 0 {
+        sqlx::query(
+            "UPDATE catalog_meta SET jellyfin_ratings_revision = jellyfin_ratings_revision + 1
+             WHERE id = 1",
+        )
+        .execute(&mut *transaction)
+        .await?;
+    }
+    transaction.commit().await
 }
 
 #[cfg(test)]
@@ -466,6 +572,51 @@ mod tests {
                 .expect_err("missing song should fail")
                 .contains("no longer in the library"));
 
+            close_test_pool(pool, root).await;
+        });
+    }
+
+    #[test]
+    fn jellyfin_rating_changes_are_atomic_and_do_not_revise_the_music_index() {
+        run_async(async {
+            let (pool, root) = test_pool("jellyfin-favorites").await;
+            let source = "jf_11111111111111111111111111111111_a1";
+            let track = format!("{source}_0");
+            let mut previous = 0;
+            let mut expected_revision = 0;
+            for rating in [0, 1, 1, 2, 1, 0, 0, 2, 0] {
+                update_jellyfin_rating(&pool, &track, source, rating)
+                    .await
+                    .unwrap();
+                if rating != previous {
+                    expected_revision += 1;
+                }
+                previous = rating;
+                let ratings = sqlx::query_as::<_, (String, i64)>(
+                    "SELECT source_id, rating FROM jellyfin_track_ratings WHERE track_id = ?",
+                )
+                .bind(&track)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+                assert_eq!(ratings, (rating > 0).then(|| (source.to_owned(), rating)));
+                let revisions: (i64, i64) = sqlx::query_as(
+                    "SELECT revision, jellyfin_ratings_revision FROM catalog_meta WHERE id = 1",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert_eq!(revisions, (0, expected_revision));
+            }
+            let invalid = update_jellyfin_rating(&pool, &track, source, 3).await;
+            assert!(invalid.is_err());
+            let revisions: (i64, i64) = sqlx::query_as(
+                "SELECT revision, jellyfin_ratings_revision FROM catalog_meta WHERE id = 1",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(revisions, (0, expected_revision));
             close_test_pool(pool, root).await;
         });
     }

@@ -1,11 +1,20 @@
-import { $, component$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import MetadataLink from '~/components/library/MetadataLink'
+import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
+import { BUILT_IN_COLLECTIONS } from '~/components/playlists/built-in-collections'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
 import type { BuiltInCollectionItem, BuiltInCollectionKind } from '~/services/library-client'
-import { queryBuiltInCollection } from '~/services/library-client'
+import {
+  collectionPlayback,
+  collectionSong,
+  jellyfinCollectionTrackIds,
+  queryBuiltInCollection,
+} from '~/services/library-client'
 import { trackMetadataDestinations } from '~/services/library-destination'
+import { musicScope, scopeIncludesLocal } from '~/services/music-sources'
 import { StoreActionsContext, StoreContext } from './layout'
 
 interface CollectionPreview {
@@ -15,27 +24,10 @@ interface CollectionPreview {
   total: number
 }
 
-const COLLECTIONS: ReadonlyArray<{
-  emptyMessage: string
-  kind: BuiltInCollectionKind
-  label: string
-}> = [
-  {
-    emptyMessage: 'Play a track to begin building your listening history.',
-    kind: 'recently_played',
-    label: 'Recently played',
-  },
-  {
-    emptyMessage: 'Completed plays will surface your most-played tracks.',
-    kind: 'most_played',
-    label: 'Most played',
-  },
-  {
-    emptyMessage: 'Every available track has been played.',
-    kind: 'never_played',
-    label: 'Unplayed',
-  },
-] as const
+type PreviewKind = Exclude<BuiltInCollectionKind, 'favorites'>
+const COLLECTIONS = BUILT_IN_COLLECTIONS.filter(
+  (definition): definition is typeof definition & { kind: PreviewKind } => definition.kind !== 'favorites'
+)
 
 const emptyPreview = (): CollectionPreview => ({ error: '', items: [], status: 'loading', total: 0 })
 
@@ -44,15 +36,28 @@ export default component$(() => {
   const storeActions = useContext(StoreActionsContext)
   const state = useStore({
     error: '',
+    scope: '',
     collections: {
       recently_played: emptyPreview(),
       most_played: emptyPreview(),
       never_played: emptyPreview(),
-    } satisfies Record<BuiltInCollectionKind, CollectionPreview>,
+    } satisfies Record<PreviewKind, CollectionPreview>,
   })
+  const remoteIds = useComputed$(() =>
+    jellyfinCollectionTrackIds(Object.values(state.collections).flatMap((preview) => preview.items))
+  )
+  const remote = useJellyfinTrackMetadata(remoteIds)
 
   useVisibleTask$(async ({ cleanup, track }) => {
+    const preference = track(() => store.musicSources.preference.state)
+    const scope = track(() => musicScope(store.musicSources))
     track(() => store.libraryCatalog.refreshKey)
+    track(() => store.listeningHistoryRevision)
+    track(() => store.musicSources.jellyfin.generation)
+    if (preference !== 'ready') return
+    const scopeKey = JSON.stringify(scope)
+    const scopeChanged = state.scope !== scopeKey
+    state.scope = scopeKey
     let active = true
     cleanup(() => {
       active = false
@@ -62,9 +67,14 @@ export default component$(() => {
       COLLECTIONS.map(async ({ kind }) => {
         const preview = state.collections[kind]
         preview.error = ''
-        preview.status = 'loading'
+        if (scopeChanged || preview.status === 'error') Object.assign(preview, emptyPreview())
         try {
-          const page = await queryBuiltInCollection({ kind, limit: 5, offset: 0 })
+          const page = await queryBuiltInCollection({
+            kind,
+            limit: 5,
+            offset: 0,
+            sourceIds: scope.kind === 'selected' ? scope.sourceIds : undefined,
+          })
           if (!active) return
           preview.items = page.items
           preview.total = page.total
@@ -78,18 +88,15 @@ export default component$(() => {
     )
   })
 
-  const playPreview = $(async (kind: BuiltInCollectionKind, index: number) => {
+  const playPreview = $(async (kind: PreviewKind, index: number) => {
     const definition = COLLECTIONS.find((collection) => collection.kind === kind)
-    const items = state.collections[kind].items
-    const item = items[index]
-    if (!definition || !item) return
+    const playback = collectionPlayback(state.collections[kind].items, index, remote.tracks.value)
+    if (!definition || !playback) return
 
     state.error = ''
     try {
-      await storeActions.playTracks(
-        items.map(({ track }) => track),
-        index,
-        { kind: 'collection', label: definition.label }
+      await storeActions.playSelection(
+        $(() => ({ ...playback, source: { kind: 'collection', label: definition.label } }))
       )
     } catch {
       state.error = 'Jukebox could not play that track.'
@@ -122,7 +129,11 @@ export default component$(() => {
                 <header>
                   <div>
                     <h2 id={`${definition.kind}-heading`}>{definition.label}</h2>
-                    <p>{preview.total ? `${preview.total.toLocaleString()} tracks` : 'Local collection'}</p>
+                    {preview.total > 0 && (
+                      <p>
+                        {preview.total.toLocaleString()} {preview.total === 1 ? 'track' : 'tracks'}
+                      </p>
+                    )}
                   </div>
                 </header>
 
@@ -135,7 +146,14 @@ export default component$(() => {
                 ) : preview.items.length ? (
                   <ol>
                     {preview.items.map((item, index) => {
-                      const artistDestination = trackMetadataDestinations(item.track).artist
+                      const song = collectionSong(item.track, remote.tracks.value)
+                      const track = remote.tracks.value[item.track.id]
+                      const artistDestination = song && trackMetadataDestinations(song).artist
+                      const title = song
+                        ? song.title || song.file || 'Untitled track'
+                        : track?.state === 'unavailable'
+                          ? 'Unavailable track'
+                          : 'Loading track…'
                       return (
                         <li key={`${definition.kind}:${item.track.id}`}>
                           <div class="workspace-track-row">
@@ -145,21 +163,25 @@ export default component$(() => {
                                 type="button"
                                 class="workspace-track-play block w-full truncate text-left"
                                 onClick$={() => playPreview(definition.kind, index)}
-                                title={`Play ${item.track.title}`}
+                                disabled={!song}
+                                title={song ? `Play ${title}` : title}
                               >
-                                {item.track.title}
+                                {title}
                               </button>
                               {artistDestination ? (
                                 <MetadataLink
                                   destination={artistDestination}
                                   class="workspace-track-artist mt-1 block truncate"
                                 >
-                                  {item.track.artist}
+                                  {song?.artist}
                                 </MetadataLink>
                               ) : (
-                                <span class="workspace-track-artist mt-1 block truncate">Unknown artist</span>
+                                song && <span class="workspace-track-artist mt-1 block truncate">Unknown artist</span>
                               )}
                             </span>
+                            {'sourceId' in item.track && (
+                              <JellyfinTrackAvailability track={track} onRetry$={() => remote.retry(item.track.id)} />
+                            )}
                             {definition.kind === 'most_played' && (
                               <span class="workspace-row-meta">{item.playCount} plays</span>
                             )}
@@ -169,7 +191,11 @@ export default component$(() => {
                     })}
                   </ol>
                 ) : (
-                  <p class="workspace-collection-empty">{definition.emptyMessage}</p>
+                  <p class="workspace-collection-empty">
+                    {definition.kind === 'never_played' && !scopeIncludesLocal(store.musicSources)
+                      ? 'Select On this device in Sources to see unplayed tracks.'
+                      : definition.emptyMessage}
+                  </p>
                 )}
               </section>
             )
@@ -182,5 +208,5 @@ export default component$(() => {
 
 export const head: DocumentHead = {
   title: 'Listen · Jukebox',
-  meta: [{ name: 'description', content: 'Resume playback and browse useful views of your local music.' }],
+  meta: [{ name: 'description', content: 'Browse your Jukebox listening history.' }],
 }

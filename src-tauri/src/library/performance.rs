@@ -84,6 +84,7 @@ fn reference_100k_library_performance() {
                 .await,
             measure_collection_query(&library, "never_played", BuiltInCollectionKind::Unplayed)
                 .await,
+            measure_collection_query(&library, "favorites", BuiltInCollectionKind::Favorites).await,
         ];
         for budget in &query_budgets {
             assert!(
@@ -277,7 +278,7 @@ async fn measure_collection_query(
     let query = BuiltInCollectionQuery {
         kind,
         limit: 100,
-        offset: 0,
+        ..Default::default()
     };
     library
         .query_built_in_collection(query.clone())

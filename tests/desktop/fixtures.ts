@@ -8,6 +8,7 @@ type FixtureWindow = Window & {
   finishCollectionCheck?: () => void
   finishPlaybackLookup?: () => void
   finishSourceQuery?: () => void
+  finishFavoriteRating?: () => void
   expireJellyfinOnNextRead?: () => void
 }
 type DesktopFixtureOptions = {
@@ -19,6 +20,8 @@ type DesktopFixtureOptions = {
   holdFirstSourceQuery?: boolean
   mixedPlaylists?: boolean
   holdPlaylistTracks?: boolean
+  mixedCollections?: boolean
+  holdFavoriteRating?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -51,10 +54,17 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     })
   })
   await page.addInitScript((options) => {
-    const { pausedJellyfin, exposeSources, mixedPlaylists } = options
-    let { holdFirstRouteCheck, holdFirstCollection, holdPlaybackLookup, holdFirstSourceQuery, holdPlaylistTracks } =
-      options
-    let connected = !mixedPlaylists || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
+    const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections } = options
+    let {
+      holdFirstRouteCheck,
+      holdFirstCollection,
+      holdPlaybackLookup,
+      holdFirstSourceQuery,
+      holdPlaylistTracks,
+      holdFavoriteRating,
+    } = options
+    let connected =
+      !(mixedPlaylists || mixedCollections) || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
     let expireJellyfinOnNextRead = false
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -66,6 +76,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const fixturePlaylistId = 'playlist_0123456789abcdef0123456789abcdef'
     const fixtureSourceId = 'jf_aa10aa10aa10aa10_a1'
     const now = '2026-08-31T00:00:00Z'
+    const ratingsKey = 'jukebox.fixture-ratings'
+    const ratings: Record<string, number> = JSON.parse(
+      localStorage.getItem(ratingsKey) ||
+        JSON.stringify({
+          'local-0': mixedCollections ? 1 : 0,
+          [firstTrackId]: holdFavoriteRating ? 2 : 0,
+        })
+    )
     const localTrack = (index: number, q = '') => ({
       id: `local-${index}`,
       title: `${q ? q + ' ' : ''}Local Song ${index + 1}`,
@@ -73,7 +91,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       artist: 'Local Artist 1',
       duration: '0:03:24.000',
       trackNumber: index + 1,
-      favorRating: 0,
+      favorRating: ratings[`local-${index}`] || 0,
       path: '/music/fixture/synthetic.wav',
     })
     const savedKey = 'jukebox.fixture-playlist-entries'
@@ -135,11 +153,27 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'list_library_refreshes':
             return []
           case 'resolve_playback_tracks':
-            return mixedPlaylists
+            return mixedPlaylists || mixedCollections
               ? (args.trackIds as string[]).map((id) => localTrack(Number(id.split('-').at(-1))))
               : []
           case 'authorize_playback_asset':
             return new URL('/synthetic-playback.wav', window.location.href).href
+          case 'get_jellyfin_favorite_rating': {
+            if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
+            const rating = ratings[args.id as string] || 0
+            if (holdFavoriteRating) {
+              holdFavoriteRating = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishFavoriteRating = resolve
+              })
+            }
+            return rating
+          }
+          case 'update_jellyfin_favorite_rating':
+          case 'update_favorite_rating':
+            ratings[args.id as string] = args.rating as number
+            localStorage.setItem(ratingsKey, JSON.stringify(ratings))
+            return
           case 'jellyfin_resolve_tracks': {
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
             if (holdPlaybackLookup || holdPlaylistTracks) {
@@ -297,8 +331,36 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               exportedEntries: authored.filter((entry) => entry.sourceId === 'local').length,
               skippedUnavailableEntries: authored.filter((entry) => entry.sourceId !== 'local').length,
             }
-          case 'query_built_in_collection':
-            return emptyPage
+          case 'query_built_in_collection': {
+            if (!mixedCollections) return emptyPage
+            const { kind, sourceIds, offset, limit } = args.query as {
+              kind: string
+              sourceIds?: string[]
+              offset: number
+              limit: number
+            }
+            const ids = kind === 'never_played' ? ['local-1'] : [firstTrackId, 'local-0']
+            const entries = ids.flatMap((id) => {
+              const remote = id === firstTrackId
+              const sourceId = remote ? fixtureSourceId : 'local'
+              const favoriteRating = ratings[id] || 0
+              if ((sourceIds && !sourceIds.includes(sourceId)) || (kind === 'favorites' && !favoriteRating)) return []
+              return [
+                {
+                  track: remote ? { id, sourceId } : localTrack(Number(id.split('-').at(-1))),
+                  lastPlayedAt: kind === 'never_played' ? null : now,
+                  listenedMs: 60_000,
+                  playCount: kind === 'never_played' ? 0 : 1,
+                  favoriteRating: kind === 'favorites' ? favoriteRating : undefined,
+                },
+              ]
+            })
+            return {
+              items: entries.slice(offset, offset + limit),
+              total: entries.length,
+              revision: JSON.stringify(ratings),
+            }
+          }
           case 'query_albums': {
             const { offset, limit } = args.query as { offset: number; limit: number }
             return {
@@ -492,6 +554,10 @@ export async function finishPlaybackLookup(page: Page) {
 
 export async function finishSourceQuery(page: Page) {
   await page.evaluate(() => (window as FixtureWindow).finishSourceQuery?.())
+}
+
+export async function finishFavoriteRating(page: Page) {
+  await page.evaluate(() => (window as FixtureWindow).finishFavoriteRating?.())
 }
 
 export async function expireJellyfinOnNextRead(page: Page) {
