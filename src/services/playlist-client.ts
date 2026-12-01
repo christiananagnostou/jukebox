@@ -33,7 +33,7 @@ export interface PlaylistMutation {
 
 export type PlaylistMoveDirection = 'up' | 'down'
 
-export function isManualPlaylistKind(kind: PlaylistSummary['kind'] | ''): kind is 'manual' {
+export function isManualPlaylistKind(kind: string): kind is 'manual' {
   return kind === 'manual'
 }
 

@@ -39,6 +39,21 @@ export interface JellyfinPage {
   items: JellyfinItem[]
   total: number
 }
+
+export interface JellyfinPlaylistSummary {
+  id: string
+  name: string
+  kind: 'jellyfin'
+}
+
+export type JellyfinPlaylistEntry =
+  { state: 'playable'; trackId: string } | { state: 'unsupported_media' } | { state: 'unavailable_track' }
+
+export interface JellyfinPlaylistDetail {
+  entries: JellyfinPlaylistEntry[]
+  revision: string
+  tracks: Record<string, JellyfinItem>
+}
 export function parseJellyfinId(id: string | undefined) {
   const match = /^jf_([a-f0-9]{16}(?:[a-f0-9]{16})?)_([a-fA-F0-9-]{1,64})_([a-fA-F0-9-]{1,64})$/.exec(id || '')
   return match

@@ -1,5 +1,5 @@
 use super::query::{LibraryError, MAX_PAGE_SIZE};
-use crate::jellyfin::JellyfinState;
+use crate::jellyfin::{JellyfinState, MusicItem};
 use crate::music_source::JellyfinItemRef;
 use crate::playback::MAX_CONTEXT_TRACKS;
 use serde::{Deserialize, Serialize};
@@ -602,6 +602,17 @@ struct TrackSnapshot {
     album: String,
 }
 
+impl TrackSnapshot {
+    fn jellyfin(source_id: String, track: MusicItem) -> Self {
+        Self {
+            source_id,
+            title: bounded_snapshot(track.name),
+            artist: bounded_snapshot(track.artist),
+            album: bounded_snapshot(track.album),
+        }
+    }
+}
+
 async fn load_playlist_snapshots(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
     song_ids: &HashSet<String>,
@@ -709,23 +720,9 @@ pub(crate) async fn add_playlist_entries(
     // Provider I/O occurs before beginning the SQLite write transaction.
     let mut snapshots = jellyfin
         .playlist_tracks(&remote)
-        .await
-        .map_err(|error| LibraryError {
-            code: error.code.to_owned(),
-            message: error.message.to_owned(),
-        })?
+        .await?
         .into_iter()
-        .map(|(id, (source_id, track))| {
-            (
-                id,
-                TrackSnapshot {
-                    source_id,
-                    title: bounded_snapshot(track.name),
-                    artist: bounded_snapshot(track.artist),
-                    album: bounded_snapshot(track.album),
-                },
-            )
-        })
+        .map(|(id, (source_id, track))| (id, TrackSnapshot::jellyfin(source_id, track)))
         .collect::<HashMap<_, _>>();
     if snapshots.len() != remote.len() {
         return Err(LibraryError::invalid_query(
@@ -798,7 +795,6 @@ pub(crate) async fn create_imported_playlist(
 ) -> Result<PlaylistSummary, LibraryError> {
     validate_import_song_ids(&song_ids)?;
     let name = normalize_name(&name)?;
-    let playlist_id = generated_playlist_id()?;
     let unique_song_ids = song_ids.iter().cloned().collect::<HashSet<_>>();
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
     let snapshots = load_playlist_snapshots(&mut transaction, &unique_song_ids, true).await?;
@@ -807,6 +803,41 @@ pub(crate) async fn create_imported_playlist(
             "The music library changed after this playlist import was reviewed.",
         ));
     }
+    create_playlist_from_snapshots(transaction, name, &song_ids, &snapshots).await
+}
+
+pub(crate) async fn create_copied_playlist(
+    pool: &SqlitePool,
+    name: String,
+    song_ids: Vec<String>,
+    tracks: HashMap<String, MusicItem>,
+) -> Result<PlaylistSummary, LibraryError> {
+    if song_ids.is_empty() {
+        return Err(LibraryError::invalid_query(
+            "There are no playable tracks to copy.",
+        ));
+    }
+    validate_import_song_ids(&song_ids)?;
+    let name = normalize_name(&name)?;
+    let snapshots = tracks
+        .into_iter()
+        .map(|(id, track)| {
+            let reference = JellyfinItemRef::parse(&id).ok_or_else(LibraryError::database)?;
+            let source_id = id[..id.len() - reference.item.len() - 1].to_owned();
+            Ok((id, TrackSnapshot::jellyfin(source_id, track)))
+        })
+        .collect::<Result<HashMap<_, _>, LibraryError>>()?;
+    let transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
+    create_playlist_from_snapshots(transaction, name, &song_ids, &snapshots).await
+}
+
+async fn create_playlist_from_snapshots(
+    mut transaction: sqlx::Transaction<'_, Sqlite>,
+    name: NormalizedName,
+    song_ids: &[String],
+    snapshots: &HashMap<String, TrackSnapshot>,
+) -> Result<PlaylistSummary, LibraryError> {
+    let playlist_id = generated_playlist_id()?;
     sqlx::query("INSERT INTO playlists (id, name, name_key, kind) VALUES (?, ?, ?, 'manual')")
         .bind(&playlist_id)
         .bind(name.display)
@@ -814,7 +845,7 @@ pub(crate) async fn create_imported_playlist(
         .execute(&mut *transaction)
         .await
         .map_err(playlist_conflict)?;
-    insert_playlist_rows(&mut transaction, &playlist_id, 0, &song_ids, &snapshots).await?;
+    insert_playlist_rows(&mut transaction, &playlist_id, 0, song_ids, snapshots).await?;
     let summary = summary_by_id(&mut *transaction, &playlist_id).await?;
     transaction
         .commit()

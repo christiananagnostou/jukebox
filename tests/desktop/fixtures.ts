@@ -9,6 +9,7 @@ type FixtureWindow = Window & {
   finishPlaybackLookup?: () => void
   finishSourceQuery?: () => void
   finishFavoriteRating?: () => void
+  finishProviderPlaylists?: () => void
   expireJellyfinOnNextRead?: () => void
 }
 type DesktopFixtureOptions = {
@@ -22,6 +23,9 @@ type DesktopFixtureOptions = {
   holdPlaylistTracks?: boolean
   mixedCollections?: boolean
   holdFavoriteRating?: boolean
+  providerPlaylists?: boolean
+  holdProviderPlaylists?: boolean
+  changeProviderPlaylistOnCopy?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -54,7 +58,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     })
   })
   await page.addInitScript((options) => {
-    const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections } = options
+    const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections, providerPlaylists } = options
     let {
       holdFirstRouteCheck,
       holdFirstCollection,
@@ -62,6 +66,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       holdFirstSourceQuery,
       holdPlaylistTracks,
       holdFavoriteRating,
+      holdProviderPlaylists,
     } = options
     let connected =
       !(mixedPlaylists || mixedCollections) || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
@@ -73,9 +78,27 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const firstAlbumId = jellyfinId('ab00')
     const firstArtistId = jellyfinId('ac00')
     const firstTrackId = jellyfinId('0')
+    const secondTrackId = jellyfinId('1')
+    const providerPlaylistId = 'jfp_aa10aa10aa10aa10_e1'
+    const deniedProviderPlaylistId = 'jfp_aa10aa10aa10aa10_e2'
+    const copiedPlaylistId = 'playlist_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     const fixturePlaylistId = 'playlist_0123456789abcdef0123456789abcdef'
     const fixtureSourceId = 'jf_aa10aa10aa10aa10_a1'
     const now = '2026-08-31T00:00:00Z'
+    const providerTrack = (id: string) => ({
+      id,
+      kind: 'tracks',
+      name: id === firstTrackId ? 'Track 1' : 'Track 2',
+      album: 'Album 1',
+      artist: 'Artist 1',
+      albumId: firstAlbumId,
+      artists: [{ id: firstArtistId, name: 'Artist 1' }],
+      duration: '2:00',
+      trackNumber: id === firstTrackId ? 1 : 2,
+      artwork: '/favicon.svg',
+    })
+    let copiedPlaylistName = ''
+    const providerTrackIds = [firstTrackId, secondTrackId, firstTrackId]
     const ratingsKey = 'jukebox.fixture-ratings'
     const ratings: Record<string, number> = JSON.parse(
       localStorage.getItem(ratingsKey) ||
@@ -183,20 +206,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 ;(window as FixtureWindow).finishPlaybackLookup = resolve
               })
             }
-            return [
-              {
-                id: firstTrackId,
-                kind: 'tracks',
-                name: 'Track 1',
-                album: 'Album 1',
-                artist: 'Artist 1',
-                albumId: firstAlbumId,
-                artists: [{ id: firstArtistId, name: 'Artist 1' }],
-                duration: '2:00',
-                trackNumber: 1,
-                artwork: '/favicon.svg',
-              },
-            ]
+            if (!providerPlaylists) return [providerTrack(firstTrackId)]
+            return (args.trackIds as string[])
+              .filter((id) => id === firstTrackId || id === secondTrackId)
+              .map(providerTrack)
           }
           case 'get_playback_snapshot':
             return { ...playback }
@@ -261,6 +274,49 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               revision: 1,
             }
           }
+          case 'list_jellyfin_playlists': {
+            if (!providerPlaylists) return emptyPage
+            if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
+            if (holdProviderPlaylists) {
+              holdProviderPlaylists = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishProviderPlaylists = resolve
+              })
+            }
+            const { q, offset, limit } = args.query as { q: string; offset: number; limit: number }
+            const list = [
+              { id: providerPlaylistId, name: 'Evening mix' },
+              { id: deniedProviderPlaylistId, name: 'Restricted mix' },
+            ].filter(({ name }) => name.toLowerCase().includes(q.toLowerCase()))
+            return { total: list.length, items: list.slice(offset, offset + limit) }
+          }
+          case 'get_jellyfin_playlist':
+            if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
+            if (args.id === deniedProviderPlaylistId)
+              throw { code: 'access_denied', message: 'Your Jellyfin account cannot access this playlist.' }
+            return {
+              entries: [
+                { state: 'playable', trackId: firstTrackId },
+                { state: 'unsupported_media' },
+                { state: 'unavailable_track' },
+                { state: 'playable', trackId: secondTrackId },
+                { state: 'playable', trackId: firstTrackId },
+              ],
+              revision: 'fixture-playlist-revision',
+              tracks: { [firstTrackId]: providerTrack(firstTrackId), [secondTrackId]: providerTrack(secondTrackId) },
+            }
+          case 'copy_jellyfin_playlist':
+            if (options.changeProviderPlaylistOnCopy)
+              throw { code: 'playlist_changed', message: 'The Jellyfin playlist changed. Reload it before copying.' }
+            copiedPlaylistName = args.name as string
+            return {
+              id: copiedPlaylistId,
+              name: copiedPlaylistName,
+              kind: 'manual',
+              entryCount: 3,
+              createdAt: now,
+              updatedAt: now,
+            }
           case 'list_playlists': {
             if (!mixedPlaylists) return emptyPage
             const { sourceIds, q } = args.query as { sourceIds?: string[]; q?: string }
@@ -278,6 +334,16 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 sourceIds: ['local'],
               },
               { id: 'playlist_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', name: 'Empty playlist', entryCount: 0, sourceIds: [] },
+              ...(copiedPlaylistName
+                ? [
+                    {
+                      id: copiedPlaylistId,
+                      name: copiedPlaylistName,
+                      entryCount: 3,
+                      sourceIds: [fixtureSourceId],
+                    },
+                  ]
+                : []),
             ].filter(
               (list) =>
                 (!q || list.name.toLowerCase().includes(q.toLowerCase())) &&
@@ -303,7 +369,11 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               limit: number
               offset: number
             }
-            const entries = authored.filter(
+            const allEntries =
+              args.playlistId === copiedPlaylistId
+                ? providerTrackIds.map((id, index) => ({ ...authoredEntry(id, index), playlistId: copiedPlaylistId }))
+                : authored
+            const entries = allEntries.filter(
               (entry) =>
                 !q ||
                 (entry.sourceId === 'local'
@@ -558,6 +628,10 @@ export async function finishSourceQuery(page: Page) {
 
 export async function finishFavoriteRating(page: Page) {
   await page.evaluate(() => (window as FixtureWindow).finishFavoriteRating?.())
+}
+
+export async function finishProviderPlaylists(page: Page) {
+  await page.evaluate(() => (window as FixtureWindow).finishProviderPlaylists?.())
 }
 
 export async function expireJellyfinOnNextRead(page: Page) {
