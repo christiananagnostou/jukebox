@@ -8,6 +8,8 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+pub(super) const METADATA_VERSION: i64 = 2;
+
 #[derive(Clone)]
 pub(super) struct Catalog {
     pool: SqlitePool,
@@ -19,6 +21,7 @@ pub(super) struct Catalog {
 pub(super) struct Snapshot {
     pub id: i64,
     pub refreshed_at: i64,
+    pub metadata_version: i64,
 }
 
 pub(super) struct IndexedItem {
@@ -61,7 +64,7 @@ impl Catalog {
     pub async fn snapshot(&self, source: &str) -> Result<Option<Snapshot>, JellyfinError> {
         self.ensure_initialized().await?;
         sqlx::query_as(
-            "SELECT id, refreshed_at FROM jellyfin_catalog_snapshots
+            "SELECT id, refreshed_at, metadata_version FROM jellyfin_catalog_snapshots
              WHERE source_id = ? AND active = 1",
         )
         .bind(source)
@@ -221,9 +224,10 @@ impl Catalog {
         .await
         .map_err(storage_error)?;
         let changed = sqlx::query(
-            "UPDATE jellyfin_catalog_snapshots SET active = 1, refreshed_at = unixepoch()
+            "UPDATE jellyfin_catalog_snapshots SET active = 1, refreshed_at = unixepoch(), metadata_version = ?
              WHERE id = ? AND source_id = ? AND refreshed_at IS NULL",
         )
+        .bind(METADATA_VERSION)
         .bind(draft)
         .bind(source)
         .execute(&mut *transaction)

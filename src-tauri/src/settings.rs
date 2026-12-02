@@ -17,13 +17,25 @@ const SETTINGS_SAVE_ERROR_MESSAGE: &str =
     "Jukebox could not save settings. Your previous settings are still available.";
 const SETTINGS_STATE_ERROR_MESSAGE: &str = "Jukebox settings are temporarily unavailable.";
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
     pub close_on_x: bool,
     pub music_folder: String,
     pub remote_access_enabled: bool,
+    pub collapse_duplicate_copies: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            close_on_x: false,
+            music_folder: String::new(),
+            remote_access_enabled: false,
+            collapse_duplicate_copies: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -193,6 +205,7 @@ mod tests {
                 close_on_x: true,
                 music_folder: "/Music".to_owned(),
                 remote_access_enabled: true,
+                ..AppSettings::default()
             }
         );
         assert_eq!(snapshot.warning, None);
@@ -257,6 +270,7 @@ mod tests {
             close_on_x: true,
             music_folder: "/New".to_owned(),
             remote_access_enabled: true,
+            collapse_duplicate_copies: false,
         };
         save_settings_to_path(&path, &old_settings).expect("save old settings");
 

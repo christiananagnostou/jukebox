@@ -236,6 +236,7 @@ fn main() {
             get_jellyfin_favorite_rating,
             update_jellyfin_favorite_rating,
             query_tracks,
+            library::catalog_groups::query_grouped_catalog,
             query_built_in_collection,
             query_facets,
             create_playlist,

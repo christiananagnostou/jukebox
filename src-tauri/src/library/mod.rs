@@ -1,7 +1,9 @@
 mod aggregates;
+pub(crate) mod catalog_groups;
 mod collections;
 mod facets;
 mod m3u;
+pub(crate) mod music_identity;
 #[cfg(test)]
 mod performance;
 mod playlists;
@@ -57,6 +59,7 @@ pub struct LibraryState {
     initialized: Arc<OnceCell<Result<(), LibraryError>>>,
     active_refreshes: refresh::ActiveRefreshes,
     artwork_cache: Option<ArtworkCache>,
+    catalog_groups: catalog_groups::CatalogGroups,
     repository: LibraryRepository,
     reconciliation: reconciliation::ReconciliationService,
     scanner: scanner::ScannerService,
@@ -93,6 +96,7 @@ impl LibraryState {
             initialized: Arc::new(OnceCell::new()),
             active_refreshes: refresh::ActiveRefreshes::default(),
             artwork_cache,
+            catalog_groups: catalog_groups::CatalogGroups::default(),
             repository: LibraryRepository::new(pool.clone()),
             reconciliation: reconciliation::ReconciliationService::new(pool.clone()),
             scanner: scanner::ScannerService::new(pool),

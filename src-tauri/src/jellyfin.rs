@@ -1,4 +1,5 @@
 //! Music-only Jellyfin boundary. Credentials never leave Rust or enter the local catalog.
+use crate::library::music_identity::MusicIdentity;
 use crate::music_source::{
     jellyfin_account_key, valid_legacy_session_key, valid_provider_id as valid_id, JellyfinAliases,
     JellyfinBinding, JellyfinItemRef,
@@ -35,6 +36,7 @@ mod artwork;
 mod catalog;
 #[path = "jellyfin_catalog_sync.rs"]
 mod catalog_sync;
+pub(crate) use catalog_sync::GroupCatalogAccess;
 #[path = "jellyfin_credentials.rs"]
 mod credentials;
 #[path = "jellyfin_playlists.rs"]
@@ -301,26 +303,28 @@ pub struct MusicItem {
     pub album: String,
     pub artist: String,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    artists: Vec<MusicArtistCredit>,
+    pub(crate) artists: Vec<MusicArtistCredit>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    album_id: Option<String>,
+    pub(crate) album_id: Option<String>,
     pub duration: String,
     pub track_number: u32,
     pub codec: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    audio: Option<AudioTimeline>,
+    pub(crate) audio: Option<AudioTimeline>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    year: Option<u32>,
+    pub(crate) year: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    artwork: Option<String>,
+    pub(crate) artwork: Option<String>,
     #[serde(skip)]
     image_tags: Option<ImageTags>,
+    #[serde(default, skip_serializing_if = "MusicIdentity::is_empty")]
+    pub(crate) identity: MusicIdentity,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AudioTimeline {
-    duration_ms: u64,
+pub(crate) struct AudioTimeline {
+    pub(crate) duration_ms: u64,
     transcodes: bool,
 }
 
@@ -336,9 +340,9 @@ enum MediaRequest {
     Audio(DesktopAudioRequest),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct MusicArtistCredit {
-    id: String,
-    name: String,
+pub(crate) struct MusicArtistCredit {
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 #[derive(Default, Serialize)]
 pub struct MusicPage {
@@ -381,6 +385,7 @@ struct Item {
     parent_id: Option<String>,
     production_year: Option<u32>,
     image_tags: Option<ImageTags>,
+    provider_ids: Option<HashMap<String, Option<String>>>,
 }
 impl Item {
     fn streams_original_audio(&self) -> bool {
@@ -461,7 +466,13 @@ fn music_item(session: &Session, library: &str, kind: &str, item: Item) -> Music
     } else {
         tracks_artist().or(item.album_artist)
     }
-    .unwrap_or_default();
+    .unwrap_or_else(|| {
+        artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
     MusicItem {
         id: session.identity(library, &item.id),
         name: item.name,
@@ -480,6 +491,11 @@ fn music_item(session: &Session, library: &str, kind: &str, item: Item) -> Music
         year: item.production_year.filter(|year| *year > 0 && is_album),
         artwork: None,
         image_tags: item.image_tags,
+        identity: item
+            .provider_ids
+            .as_ref()
+            .map(MusicIdentity::from_jellyfin)
+            .unwrap_or_default(),
     }
 }
 
