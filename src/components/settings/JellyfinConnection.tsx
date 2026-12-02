@@ -1,6 +1,15 @@
 import { $, component$, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
-import { jellyfinConnect, jellyfinDisconnect, jellyfinError, jellyfinStatus } from '~/services/jellyfin'
+import {
+  jellyfinCatalogStatus,
+  jellyfinConnect,
+  jellyfinDisconnect,
+  jellyfinError,
+  jellyfinRefreshCatalog,
+  jellyfinStatus,
+  subscribeJellyfinCatalog,
+  type JellyfinCatalogStatus,
+} from '~/services/jellyfin'
 
 export const JellyfinConnection = component$(() => {
   const state = useStore({
@@ -12,6 +21,8 @@ export const JellyfinConnection = component$(() => {
     busy: false,
     checking: true,
     error: '',
+    catalog: undefined as JellyfinCatalogStatus | undefined,
+    refreshingCatalog: false,
   })
   useVisibleTask$(async () => {
     try {
@@ -23,6 +34,44 @@ export const JellyfinConnection = component$(() => {
       state.error = jellyfinError(error)
     } finally {
       state.checking = false
+    }
+  })
+  useVisibleTask$(({ track, cleanup }) => {
+    if (!track(() => state.connected)) return
+    let disposed = false
+    let stop: (() => void) | undefined
+    let request = 0
+    const read = async () => {
+      const current = ++request
+      try {
+        const catalog = await jellyfinCatalogStatus()
+        if (!disposed && request === current) state.catalog = catalog
+      } catch {
+        // Connection changes or an older desktop bridge can end this read.
+      }
+    }
+    void subscribeJellyfinCatalog(() => void read())
+      .then((unlisten) => {
+        if (disposed) unlisten()
+        else stop = unlisten
+      })
+      .catch(() => undefined)
+    void read()
+    cleanup(() => {
+      disposed = true
+      stop?.()
+    })
+  })
+  const refreshCatalog = $(async () => {
+    if (state.busy || state.refreshingCatalog || state.catalog?.refreshing) return
+    state.refreshingCatalog = true
+    state.error = ''
+    try {
+      state.catalog = await jellyfinRefreshCatalog()
+    } catch (error) {
+      state.error = jellyfinError(error)
+    } finally {
+      state.refreshingCatalog = false
     }
   })
   const connect = $(async (_event: Event, form: HTMLFormElement) => {
@@ -78,7 +127,15 @@ export const JellyfinConnection = component$(() => {
             <button
               class="workspace-secondary-action"
               type="button"
-              disabled={state.busy}
+              disabled={state.busy || state.refreshingCatalog || state.catalog?.refreshing}
+              onClick$={refreshCatalog}
+            >
+              Refresh Jellyfin index
+            </button>
+            <button
+              class="workspace-secondary-action"
+              type="button"
+              disabled={state.busy || state.refreshingCatalog}
               onClick$={async () => {
                 state.busy = true
                 state.error = ''
@@ -96,6 +153,19 @@ export const JellyfinConnection = component$(() => {
               Disconnect
             </button>
           </div>
+          {state.refreshingCatalog ||
+          state.catalog?.refreshing ||
+          state.catalog?.error ||
+          state.catalog?.indexedLibraries ? (
+            <p class="jellyfin-note" role="status">
+              {state.refreshingCatalog || state.catalog?.refreshing
+                ? 'Refreshing the Jellyfin search index…'
+                : state.catalog?.error ||
+                  (state.catalog?.indexedLibraries === state.catalog?.totalLibraries
+                    ? 'Jellyfin search index ready.'
+                    : 'Some Jellyfin libraries are still being indexed.')}
+            </p>
+          ) : null}
           <p class="jellyfin-note">Your sign-in is saved securely until you disconnect.</p>
         </div>
       ) : (

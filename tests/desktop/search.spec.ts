@@ -2,6 +2,21 @@ import { expect, test } from '@playwright/test'
 
 import { mockDesktop, recordedCalls } from './fixtures'
 
+test('refreshes the Jellyfin index from Library settings', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true })
+  await page.goto('/settings/library/')
+  const refresh = page.getByRole('button', { name: 'Refresh Jellyfin index', exact: true })
+  await expect(refresh).toHaveCount(1)
+  await refresh.click()
+  await expect(refresh).toBeDisabled()
+  await expect(page.getByText('Refreshing the Jellyfin search index…')).toBeVisible()
+  await expect(page.getByText('Jellyfin search index ready.')).toBeVisible()
+  await expect(refresh).toBeEnabled()
+  expect((await recordedCalls(page)).filter(({ command }) => command === 'jellyfin_refresh_catalog')).toHaveLength(1)
+  await page.getByRole('link', { name: 'Browse albums', exact: true }).click()
+  await expect(refresh).toHaveCount(0)
+})
+
 test('a spaced artist prefix finds songs, albums and artists from both sources', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true, searchMetadata: true })
   await page.goto('/songs/')

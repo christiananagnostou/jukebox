@@ -85,6 +85,23 @@ describe('catalog playback continuation', () => {
     })
     expect(fail).not.toHaveBeenCalled()
   })
+
+  it('requires the indexed Jellyfin revision even when the count and anchor are unchanged', async () => {
+    const total = 2
+    for (const captured of [undefined, 7, 8]) {
+      const plan = captureCatalogContinuation({ ...jellyfin, revision: captured }, total, 0, [song(0)])!
+      for (const revision of [undefined, 7, 8]) {
+        const readJellyfin = async () => ({
+          total,
+          revision,
+          items: [song(0), song(1)] as unknown as JellyfinItem[],
+        })
+        const attempt = readCatalogContinuation(plan, 1, { readJellyfin })
+        if (captured === revision) await expect(attempt).resolves.toMatchObject({ state: 'page' })
+        else await expect(attempt).rejects.toThrow('library changed')
+      }
+    }
+  })
 })
 
 const localTrack = (i: number) => ({ id: `local-${i}` }) as Song

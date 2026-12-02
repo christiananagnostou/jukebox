@@ -82,7 +82,11 @@ export const CatalogSongs = component$(() => {
       order:
         origin.kind === 'local'
           ? { kind: 'local', query: catalogQuery(query.value.q, query.value.sort), revision: state[origin.id].revision }
-          : { kind: 'jellyfin', query: jellyfinCatalogQuery(origin, 'tracks', query.value) },
+          : {
+              kind: 'jellyfin',
+              query: jellyfinCatalogQuery(origin, 'tracks', query.value),
+              revision: state[origin.id].revision || undefined,
+            },
     })
     const active = sources.value.filter(({ id }) => state[id]?.total)
     const mixed = active.length > 1

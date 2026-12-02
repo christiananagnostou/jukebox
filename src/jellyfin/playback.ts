@@ -12,6 +12,7 @@ export async function loadJellyfinAlbum(
   if (!library || !album) throw new Error('This album is no longer available. Refresh the library.')
   const songs: Song[] = []
   const seen = new Set<string>()
+  let revision: number | undefined
   while (!cancelled()) {
     const page = await queryItems({
       library,
@@ -23,6 +24,10 @@ export async function loadJellyfinAlbum(
       limit: 100,
     })
     if (cancelled()) return []
+    if (songs.length && revision !== page.revision) {
+      throw new Error('The album changed while loading. Try again.')
+    }
+    revision = page.revision
     if (!page.items.length) {
       if (songs.length < page.total) throw new Error('Could not load the complete album. Try again.')
       return songs

@@ -13,6 +13,13 @@ export interface JellyfinStatus {
   mobileEnabled: boolean
   warning?: string | null
 }
+export interface JellyfinCatalogStatus {
+  refreshing: boolean
+  indexedLibraries: number
+  totalLibraries: number
+  revision: number
+  error: string | null
+}
 export interface JellyfinAudioTimeline {
   durationMs: number
   transcodes: boolean
@@ -46,6 +53,7 @@ export interface JellyfinQuery {
 export interface JellyfinPage {
   items: JellyfinItem[]
   total: number
+  revision?: number
 }
 
 export interface JellyfinPlaylistSummary {

@@ -73,7 +73,7 @@ describe('Jellyfin virtual browsing', () => {
     const page = await fetcher({ offset: 200, limit: 100, direction: 'asc', q: '' })
     expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ library: 'music', search: 'live', offset: 200 }))
     expect(page.items[0].artwork).toBe('art-200')
-    expect(page.itemIds[0]).toBe('200')
+    expect('itemIds' in page ? page.itemIds[0] : undefined).toBe('200')
   })
 
   it('loads windows on demand, reuses pages and bounds retained data in huge libraries', async () => {

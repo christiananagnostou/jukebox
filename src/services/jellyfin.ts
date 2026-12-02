@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import type { Song } from '~/App'
 import { JellyfinBrowseCache } from '~/jellyfin/browse'
 import type {
   JellyfinItem,
   JellyfinLibrary,
   JellyfinStatus,
+  JellyfinCatalogStatus,
   JellyfinQuery,
   JellyfinPage,
   JellyfinPlaylistDetail,
@@ -57,6 +59,13 @@ async function readSession<Result>(read: () => Promise<Result>): Promise<Result>
 }
 
 export const jellyfinLibraries = () => readSession(() => invoke<JellyfinLibrary[]>('jellyfin_libraries'))
+export const jellyfinCatalogStatus = () => readSession(() => invoke<JellyfinCatalogStatus>('jellyfin_catalog_status'))
+export const jellyfinRefreshCatalog = () => readSession(() => invoke<JellyfinCatalogStatus>('jellyfin_refresh_catalog'))
+
+export type JellyfinCatalogEvent = 'status' | 'published' | 'accessChanged'
+export const subscribeJellyfinCatalog = (handle: (event: JellyfinCatalogEvent) => void) =>
+  listen<JellyfinCatalogEvent>('jellyfin-catalog://changed', ({ payload }) => handle(payload))
+
 export const jellyfinResolveTracks = (trackIds: string[]) =>
   readSession(() => invoke<JellyfinItem[]>('jellyfin_resolve_tracks', { trackIds }))
 export const jellyfinFavoriteRating = (id: string) =>

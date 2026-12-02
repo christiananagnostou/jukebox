@@ -100,6 +100,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     } = options
     let connected =
       !(mixedPlaylists || mixedCollections) || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
+    let catalogRevision = 0
     let expireJellyfinOnNextRead = false
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -622,6 +623,16 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             return
           case 'jellyfin_status':
             return { connected, mobileEnabled: false }
+          case 'jellyfin_catalog_status':
+            return {
+              refreshing: false,
+              indexedLibraries: Number(catalogRevision > 0),
+              totalLibraries: 1,
+              revision: catalogRevision,
+            }
+          case 'jellyfin_refresh_catalog':
+            await wait(200)
+            return { refreshing: false, indexedLibraries: 1, totalLibraries: 1, revision: ++catalogRevision }
           case 'jellyfin_libraries':
             return [{ id: 'a1', name: 'Fixture music', ...(exposeSources && { sourceId: 'jf_aa10aa10aa10aa10_a1' }) }]
           case 'jellyfin_collection': {

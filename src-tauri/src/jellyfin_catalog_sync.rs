@@ -8,13 +8,23 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tauri::Emitter;
 use tokio::sync::{Mutex, RwLock};
 
+const CATALOG_EVENT: &str = "jellyfin-catalog://changed";
 const ACCESS_LEASE: Duration = Duration::from_secs(300);
 const RECHECK_INTERVAL: Duration = Duration::from_secs(120);
 const INDEX_REFRESH_SECONDS: i64 = 24 * 60 * 60;
 const SYNC_PAGE_SIZE: u32 = 100;
 const MAX_SOURCE_ITEMS: u64 = 1_000_000;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum CatalogEvent {
+    Status,
+    Published,
+    AccessChanged,
+}
 
 #[derive(Default)]
 pub(super) struct SessionAccess {
@@ -52,6 +62,45 @@ impl SessionAccess {
 }
 
 impl JellyfinState {
+    fn notify_catalog(&self, event: CatalogEvent) {
+        if let Some(app) = &self.catalog_updates {
+            let _ = app.emit(CATALOG_EVENT, event);
+        }
+    }
+
+    pub(super) async fn authorize_catalog(
+        &self,
+        session: &Session,
+        library: &str,
+    ) -> Result<(), JellyfinError> {
+        if self
+            .catalog_roots(session, false)
+            .await?
+            .iter()
+            .any(|root| root == library)
+        {
+            Ok(())
+        } else {
+            Err(JellyfinError::access_denied())
+        }
+    }
+
+    pub(super) async fn require_catalog_lease(
+        session: &Session,
+        library: &str,
+    ) -> Result<(), JellyfinError> {
+        if session
+            .catalog_access
+            .libraries()
+            .await
+            .is_some_and(|roots| roots.iter().any(|root| root == library))
+        {
+            Ok(())
+        } else {
+            Err(JellyfinError::access_denied())
+        }
+    }
+
     pub(super) async fn catalog_roots(
         &self,
         session: &Session,
@@ -75,15 +124,29 @@ impl JellyfinState {
         };
         match self.finish(session, result).await {
             Ok(roots) => {
-                *access.roots.write().await = Some(RootLease {
+                let mut lease = access.roots.write().await;
+                let changed = lease.as_ref().is_some_and(|prior| {
+                    prior.libraries.len() != roots.len()
+                        || prior.libraries.iter().any(|id| !roots.contains(id))
+                });
+                *lease = Some(RootLease {
                     libraries: roots.clone(),
                     checked: Instant::now(),
                 });
+                drop(lease);
+                if changed {
+                    *session.artwork.lock().await = Default::default();
+                    self.notify_catalog(CatalogEvent::AccessChanged);
+                }
                 Ok(roots)
             }
             Err(error) => {
-                if matches!(error.code, "access_denied" | "disconnected" | "expired") {
-                    *access.roots.write().await = None;
+                if (matches!(error.code, "access_denied" | "disconnected" | "expired")
+                    || access.libraries().await.is_none())
+                    && access.roots.write().await.take().is_some()
+                {
+                    *session.artwork.lock().await = Default::default();
+                    self.notify_catalog(CatalogEvent::AccessChanged);
                 }
                 Err(error)
             }
@@ -102,10 +165,7 @@ impl JellyfinState {
             return Err(JellyfinError::disconnected());
         }
         if let Some(catalog) = &self.catalog {
-            let roots = self.catalog_roots(session, false).await?;
-            if !roots.contains(&query.library) {
-                return Err(JellyfinError::access_denied());
-            }
+            self.authorize_catalog(session, &query.library).await?;
             let album =
                 (!query.album.is_empty()).then(|| session.identity(&query.library, &query.album));
             let artist =
@@ -121,14 +181,7 @@ impl JellyfinState {
                 )
                 .await;
             if let Some(page) = self.finish(session, result).await? {
-                if !session
-                    .catalog_access
-                    .libraries()
-                    .await
-                    .is_some_and(|roots| roots.contains(&query.library))
-                {
-                    return Err(JellyfinError::access_denied());
-                }
+                Self::require_catalog_lease(session, &query.library).await?;
                 return Ok(page);
             }
         } else {
@@ -214,10 +267,12 @@ impl JellyfinState {
             guard = catalog.sync.lock() => guard,
         };
         let access = &session.catalog_access;
-        access.refreshing.store(true, Ordering::Release);
         let result = self.sync_catalog_sources(session, catalog, force).await;
-        *access.last_error.write().await = result.as_ref().err().map(|error| error.message);
-        access.refreshing.store(false, Ordering::Release);
+        let next_error = result.as_ref().err().map(|error| error.message);
+        let previous_error = std::mem::replace(&mut *access.last_error.write().await, next_error);
+        if access.refreshing.swap(false, Ordering::AcqRel) || previous_error != next_error {
+            self.notify_catalog(CatalogEvent::Status);
+        }
         result
     }
 
@@ -241,6 +296,13 @@ impl JellyfinState {
                 })
             {
                 continue;
+            }
+            if !session
+                .catalog_access
+                .refreshing
+                .swap(true, Ordering::AcqRel)
+            {
+                self.notify_catalog(CatalogEvent::Status);
             }
             catalog.discard_inactive(&source).await?;
             let draft = catalog.begin(&source).await?;
@@ -332,6 +394,9 @@ impl JellyfinState {
         {
             return Err(JellyfinError::disconnected());
         }
-        catalog.publish(&session.source_id(root), draft).await
+        catalog.publish(&session.source_id(root), draft).await?;
+        drop(connection);
+        self.notify_catalog(CatalogEvent::Published);
+        Ok(())
     }
 }
