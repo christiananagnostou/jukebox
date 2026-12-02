@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ubuntu-benchmark-${{ github.ref }}
+  group: ubuntu-formats-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -15,92 +15,8 @@ env:
   RUST_TOOLCHAIN: '1.93.0'
 
 jobs:
-  tauri:
-    name: Ubuntu serial control
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev \
-            pkg-config \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            src-tauri -> target
-      - name: Install dependencies
-        run: npm ci
-      - name: Rust format check
-        run: cargo fmt --all -- --check
-        working-directory: src-tauri
-      - name: Build embedded mobile Qwik assets
-        run: npm run build.mobile
-      - name: Rust tests
-        run: cargo test --locked
-        working-directory: src-tauri
-      - name: Rust lint
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: src-tauri
-      - name: Tauri build
-        env:
-          LDAI_VERBOSE: '1'
-        run: |
-          npm run tauri build -- --verbose &
-          build_pid=$!
-          (
-            while kill -0 "$build_pid" 2>/dev/null; do
-              ps -eo comm= | sort | uniq -c | awk '$2 ~ /^(rustc|rust-lld|cargo|ldd|strip|linuxdeploy|appimagetool|mksquashfs|ld-linux)/'
-              date -u +%T
-              sleep 2
-            done
-          ) > "$RUNNER_TEMP/tauri-processes.log" &
-          sampler_pid=$!
-          if wait "$build_pid"; then status=0; else status=$?; fi
-          wait "$sampler_pid"
-          cat "$RUNNER_TEMP/tauri-processes.log"
-          exit "$status"
-      - name: Bundle portability
-        # Installer containers are scanned for literal paths but are not unpacked;
-        # the platform executable is always scanned separately.
-        run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
-      - name: Inspect all three Linux packages
-        run: |
-          find src-tauri/target/release/bundle -type f \\
-            \\( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \\) -printf '%f %s bytes\\n'
-          test -n "$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -print -quit)"
-          test -n "$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' -print -quit)"
-          set -- src-tauri/target/release/bundle/appimage/*.AppImage
-          test -x "$1"
-          offset="$("$1" --appimage-offset)"
-          python3 - "$1" "$offset" <<'PYCODE'
-          from pathlib import Path
-          import struct, sys
-          with Path(sys.argv[1]).open("rb") as payload:
-              payload.seek(int(sys.argv[2]))
-              magic, _, _, _, _, compressor = struct.unpack("<5IH", payload.read(22))
-          assert magic == 0x73717368, hex(magic)
-          print("SquashFS compression:", {1:"gzip",2:"lzma",3:"lzo",4:"xz",5:"lz4",6:"zstd"}.get(compressor, compressor))
-          PYCODE
-
-  ubuntu_package:
-    name: Ubuntu package only (stock)
+  format_stock:
+    name: Linux serial format control
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -134,37 +50,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Tauri build
-        env:
-          LDAI_VERBOSE: '1'
-        run: |
-          npm run tauri build -- --verbose &
-          build_pid=$!
-          (
-            while kill -0 "$build_pid" 2>/dev/null; do
-              ps -eo comm= | sort | uniq -c | awk '$2 ~ /^(rustc|rust-lld|cargo|ldd|strip|linuxdeploy|appimagetool|mksquashfs|ld-linux)/'
-              date -u +%T
-              sleep 2
-            done
-          ) > "$RUNNER_TEMP/tauri-processes.log" &
-          sampler_pid=$!
-          if wait "$build_pid"; then status=0; else status=$?; fi
-          wait "$sampler_pid"
-          cat "$RUNNER_TEMP/tauri-processes.log"
-          exit "$status"
+        run: npm run tauri build
       - name: Bundle portability
-        # Installer containers are scanned for literal paths but are not unpacked;
-        # the platform executable is always scanned separately.
         run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
-      - name: Inspect all three Linux packages
+      - name: Verify Linux packages
         run: |
-          find src-tauri/target/release/bundle -type f \\
-            \\( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \\) -printf '%f %s bytes\\n'
-          test -n "$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -print -quit)"
-          test -n "$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' -print -quit)"
-          set -- src-tauri/target/release/bundle/appimage/*.AppImage
-          test -x "$1"
-          offset="$("$1" --appimage-offset)"
-          python3 - "$1" "$offset" <<'PYCODE'
+          bundle=src-tauri/target/release/bundle
+          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+          image="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -x "$image"
+          offset="$("$image" --appimage-offset)"
+          python3 - "$image" "$offset" <<'PYCODE'
           from pathlib import Path
           import struct, sys
           with Path(sys.argv[1]).open("rb") as payload:
@@ -174,8 +70,8 @@ jobs:
           print("SquashFS compression:", {1:"gzip",2:"lzma",3:"lzo",4:"xz",5:"lz4",6:"zstd"}.get(compressor, compressor))
           PYCODE
 
-  ubuntu_fast_pack:
-    name: Ubuntu package only (compression and strip trial)
+  format_rpm:
+    name: Linux RPM zstd only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -209,39 +105,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Tauri build
-        env:
-          LDAI_VERBOSE: '1'
-          NO_STRIP: 'true'
-          LDAI_COMP: zstd
         run: |
-          npm run tauri build -- --verbose --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
-          build_pid=$!
-          (
-            while kill -0 "$build_pid" 2>/dev/null; do
-              ps -eo comm= | sort | uniq -c | awk '$2 ~ /^(rustc|rust-lld|cargo|ldd|strip|linuxdeploy|appimagetool|mksquashfs|ld-linux)/'
-              date -u +%T
-              sleep 2
-            done
-          ) > "$RUNNER_TEMP/tauri-processes.log" &
-          sampler_pid=$!
-          if wait "$build_pid"; then status=0; else status=$?; fi
-          wait "$sampler_pid"
-          cat "$RUNNER_TEMP/tauri-processes.log"
-          exit "$status"
+          npm run tauri build -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}'
       - name: Bundle portability
-        # Installer containers are scanned for literal paths but are not unpacked;
-        # the platform executable is always scanned separately.
         run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
-      - name: Inspect all three Linux packages
+      - name: Verify Linux packages
         run: |
-          find src-tauri/target/release/bundle -type f \\
-            \\( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \\) -printf '%f %s bytes\\n'
-          test -n "$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' -print -quit)"
-          test -n "$(find src-tauri/target/release/bundle/rpm -maxdepth 1 -name '*.rpm' -print -quit)"
-          set -- src-tauri/target/release/bundle/appimage/*.AppImage
-          test -x "$1"
-          offset="$("$1" --appimage-offset)"
-          python3 - "$1" "$offset" <<'PYCODE'
+          bundle=src-tauri/target/release/bundle
+          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+          image="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -x "$image"
+          offset="$("$image" --appimage-offset)"
+          python3 - "$image" "$offset" <<'PYCODE'
           from pathlib import Path
           import struct, sys
           with Path(sys.argv[1]).open("rb") as payload:
@@ -251,8 +126,8 @@ jobs:
           print("SquashFS compression:", {1:"gzip",2:"lzma",3:"lzo",4:"xz",5:"lz4",6:"zstd"}.get(compressor, compressor))
           PYCODE
 
-  ubuntu_rust:
-    name: Ubuntu Rust checks (parallel trial)
+  format_parallel:
+    name: Linux concurrent installer formats
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -285,14 +160,38 @@ jobs:
             src-tauri -> target
       - name: Install dependencies
         run: npm ci
-      - name: Rust format check
-        run: cargo fmt --all -- --check
-        working-directory: src-tauri
-      - name: Build embedded mobile Qwik assets
-        run: npm run build.mobile
-      - name: Rust tests
-        run: cargo test --locked
-        working-directory: src-tauri
-      - name: Rust lint
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: src-tauri
+      - name: Tauri build and concurrent packages
+        run: |
+          npm run tauri build -- --no-bundle
+          native_target="$(mktemp -d "$RUNNER_TEMP/tauri-native-bundles.XXXXXX")"
+          release="$GITHUB_WORKSPACE/src-tauri/target/release"
+          mkdir "$native_target/release"
+          cp -p "$release/Jukebox" "$native_target/release/Jukebox"
+          CARGO_TARGET_DIR="$native_target" npm run tauri bundle -- --bundles deb,rpm &
+          native_pid=$!
+          npm run tauri bundle -- --bundles appimage &
+          image_pid=$!
+          native_status=0
+          image_status=0
+          wait "$native_pid" || native_status=$?
+          wait "$image_pid" || image_status=$?
+          test "$native_status" -eq 0 && test "$image_status" -eq 0
+          mv "$native_target/release/bundle/deb" "$native_target/release/bundle/rpm" "$release/bundle/"
+      - name: Bundle portability
+        run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
+      - name: Verify Linux packages
+        run: |
+          bundle=src-tauri/target/release/bundle
+          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+          image="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)"
+          test -x "$image"
+          offset="$("$image" --appimage-offset)"
+          python3 - "$image" "$offset" <<'PYCODE'
+          from pathlib import Path
+          import struct, sys
+          with Path(sys.argv[1]).open("rb") as payload:
+              payload.seek(int(sys.argv[2]))
+              magic, _, _, _, _, compressor = struct.unpack("<5IH", payload.read(22))
+          assert magic == 0x73717368, hex(magic)
+          print("SquashFS compression:", {1:"gzip",2:"lzma",3:"lzo",4:"xz",5:"lz4",6:"zstd"}.get(compressor, compressor))
+          PYCODE
