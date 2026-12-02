@@ -394,7 +394,9 @@ impl Index {
         }
         for (index, album) in copies.albums.iter().enumerate() {
             for &artist in &album.artists {
-                artist_albums[artist_groups[artist]].push(index);
+                let group = artist_groups[artist];
+                artist_albums[group].push(index);
+                artist_tracks[group].extend(&album.tracks);
             }
         }
         for members in artist_tracks.iter_mut().chain(artist_albums.iter_mut()) {

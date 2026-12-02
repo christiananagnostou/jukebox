@@ -457,14 +457,23 @@ impl Index {
     ) -> Vec<Selection> {
         let groups = self.groups(query.view);
         let collapse = query.collapse || query.view == BrowseKind::Artists;
+        let include_artist_copies =
+            collapse && matches!(query.collection, Some(GroupCollection::Artist { .. }));
         let mut choices = Vec::new();
         for (group, entry) in groups.iter().enumerate() {
-            let mut candidates = entry.members.iter().copied().filter(|copy| {
+            let eligible = |copy: &usize| {
                 scope
                     .eligible
                     .as_ref()
                     .is_none_or(|eligible| eligible.contains(copy))
-            });
+            };
+            // One copy may have better artist credits than another copy of the same music.
+            let all_copies = include_artist_copies && entry.members.iter().any(eligible);
+            let mut candidates = entry
+                .members
+                .iter()
+                .copied()
+                .filter(|copy| all_copies || eligible(copy));
             let matching =
                 |copy| hits.is_none_or(|hits| self.matches(query.view, group, copy, hits));
             if collapse {

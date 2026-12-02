@@ -203,6 +203,8 @@ const INDEX_TRACKS: [(&str, &str, &str, &str, &str, &str); 6] = [
     ),
 ];
 
+const CO_CREDIT_RELEASE_ID: &str = "d6f4ccacdff74eb9b76155b57650fc52";
+
 fn index_fixture_page(kind: &str, q: &HashMap<String, String>, version: u8) -> Response {
     assert_eq!(q.get("EnableUserData").map(String::as_str), Some("false"));
     assert_eq!(q.get("EnableImages").map(String::as_str), Some("false"));
@@ -235,10 +237,21 @@ fn index_fixture_page(kind: &str, q: &HashMap<String, String>, version: u8) -> R
         ]
         .into_iter()
         .map(|(id, name, credit)| {
+            let album_artists = if version == 5 && id == "bb" {
+                Some(vec![("ad", "Mira Bell"), ("ac", "Alina Verdán")])
+            } else {
+                credit.map(|credit| vec![credit])
+            };
             serde_json::json!({
                 "Id": id, "Name": name, "Type": kind,
-                "AlbumArtists": credit.map(|(id, name)| vec![serde_json::json!({"Id":id,"Name":name})]),
+                "AlbumArtists": album_artists.map(|credits| credits.into_iter().map(|(id, name)|
+                    serde_json::json!({"Id":id,"Name":name})).collect::<Vec<_>>()),
                 "ProductionYear": 2001,
+                "ProviderIds": if version == 5 && id == "bb" {
+                    serde_json::json!({"MusicBrainzAlbum": CO_CREDIT_RELEASE_ID})
+                } else {
+                    serde_json::json!({})
+                },
             })
         })
         .collect(),
@@ -255,6 +268,7 @@ fn index_fixture_page(kind: &str, q: &HashMap<String, String>, version: u8) -> R
             .collect(),
         _ => INDEX_TRACKS
             .into_iter()
+            .chain((version == 5).then_some(("c0", "Guest Session", "b8", "Café de Rosas", "ac", "Alina Verdán")))
             .enumerate()
             .filter(|(_, (id, _, _, _, _, _))| version != 2 || *id != "a8")
             .map(|(index, (id, title, album_id, album, artist_id, artist))| {
@@ -264,7 +278,8 @@ fn index_fixture_page(kind: &str, q: &HashMap<String, String>, version: u8) -> R
                     "AlbumId": album_id, "Album": if id == "be" { "Roses Session" } else { album },
                     "Artists": [artist], "ArtistItems": [{"Id":artist_id,"Name":artist}],
                     "RunTimeTicks": 1200000000u64, "Container": "flac",
-                    "IndexNumber": index + 1, "ParentIndexNumber": 1,
+                    "IndexNumber": if version == 5 && album_id == "bb" { index - 1 } else { index + 1 },
+                    "ParentIndexNumber": 1,
                     "Path": "/synthetic/private.flac", "UserData": {"IsFavorite":true}
                 })
             })
@@ -502,6 +517,118 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
         assert_eq!(hidden["total"], 0);
         assert_eq!(hidden["collection"], serde_json::Value::Null);
         assert!(fixture.calls.lock().unwrap().is_empty());
+        upstream.abort();
+    });
+}
+
+#[test]
+fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
+    tauri::async_runtime::block_on(async {
+        use crate::library::LibraryState;
+        use tower::ServiceExt;
+
+        let (mut state, fixture, upstream) = fixture(true).await;
+        fixture.index_fixture.store(5, Ordering::SeqCst);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let library = LibraryState::from_pool(pool.clone());
+        library.ensure_initialized().await.unwrap();
+        for (id, title, artist, track) in [
+            ("local-forest-1", "Glass Lantern", "Mira Bell", 1),
+            ("local-forest-2", "Silver Shore", "Eden Cross", 2),
+        ] {
+            sqlx::query(
+                "INSERT INTO songs
+                 (id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
+                  trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating,
+                  dateAdded, visualsPath, music_identity)
+                 VALUES (?, ?, 'track.flac', ?, 'Forest Sessions', ?, '', 0, 0, '2001', '',
+                         2, ?, 'flac', '2:00', '44100', 1, 0, 0, '', '', ?)",
+            )
+            .bind(id)
+            .bind(format!("/synthetic/forest/{id}.flac"))
+            .bind(title)
+            .bind(artist)
+            .bind(track)
+            .bind(serde_json::json!({"releaseId": CO_CREDIT_RELEASE_ID, "albumArtist": "Mira Bell"}).to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        state.catalog = Some(catalog::Catalog::new(library.clone()));
+        let session = state.session(true).await.unwrap();
+        let source = session.source_id("a1");
+        let artist = session.identity("a1", "ac");
+        state.refresh_catalog().await.unwrap();
+        let app = crate::remote_access::fixture_router(library, state);
+
+        for collapse in [true, false] {
+            for (view, kind, expected) in [
+                (
+                    "albums",
+                    "albums",
+                    vec!["Café de Rosas", "Café de Rosas", "Forest Sessions"],
+                ),
+                (
+                    "tracks",
+                    "tracks",
+                    vec![
+                        "Café de Rosas",
+                        "First Light",
+                        "Glass Lantern",
+                        "Guest Session",
+                        "Silver Shore",
+                    ],
+                ),
+            ] {
+                let request = axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/api/catalog/groups")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "sourceIds": ["local", source.as_str()], "view": view, "collapse": collapse,
+                            "collection": {"kind": "artist", "id": artist},
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let body = to_bytes(response.into_body(), 100_000).await.unwrap();
+                let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let mut names = page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|entry| {
+                        assert_eq!(entry["kind"], kind);
+                        let name = entry["name"]
+                            .as_str()
+                            .or_else(|| entry["track"]["name"].as_str())
+                            .or_else(|| entry["track"]["title"].as_str())
+                            .unwrap();
+                        if ["Forest Sessions", "Glass Lantern", "Silver Shore"].contains(&name) {
+                            assert_eq!(
+                                entry["copies"].as_array().unwrap().len(),
+                                if collapse { 2 } else { 1 }
+                            );
+                            assert_eq!(
+                                entry["copies"][0]["sourceId"],
+                                if collapse { "local" } else { &source }
+                            );
+                        }
+                        name
+                    })
+                    .collect::<Vec<_>>();
+                names.sort_unstable();
+                assert_eq!(names, expected);
+                assert_eq!(page["total"], expected.len());
+            }
+        }
         upstream.abort();
     });
 }
