@@ -31,6 +31,10 @@ const MAX_TRANSCODE_TAIL_BYTES: usize = 256 * 1024;
 
 #[path = "jellyfin_artwork.rs"]
 mod artwork;
+#[path = "jellyfin_catalog.rs"]
+mod catalog;
+#[path = "jellyfin_catalog_sync.rs"]
+mod catalog_sync;
 #[path = "jellyfin_credentials.rs"]
 mod credentials;
 #[path = "jellyfin_playlists.rs"]
@@ -45,6 +49,7 @@ pub struct JellyfinState {
     connection: Arc<RwLock<Connection>>,
     credentials: Arc<dyn CredentialStore>,
     aliases: JellyfinAliases,
+    catalog: Option<catalog::Catalog>,
 }
 #[cfg(test)]
 impl Default for JellyfinState {
@@ -73,6 +78,7 @@ struct Session {
     cancel: CancellationToken,
     authorization: String,
     artwork: Arc<Mutex<ArtworkCache>>,
+    catalog_access: Arc<catalog_sync::SessionAccess>,
 }
 
 #[derive(Clone)]
@@ -337,6 +343,8 @@ struct MusicArtistCredit {
 pub struct MusicPage {
     pub items: Vec<MusicItem>,
     pub total: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<i64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -364,6 +372,7 @@ struct Item {
     album_artists: Option<Vec<NameId>>,
     run_time_ticks: Option<u64>,
     index_number: Option<u32>,
+    parent_index_number: Option<u32>,
     container: Option<String>,
     album_id: Option<String>,
     parent_id: Option<String>,
@@ -633,14 +642,17 @@ impl JellyfinState {
             connection: Arc::default(),
             credentials,
             aliases,
+            catalog: None,
         }
     }
 
     pub fn persistent(app_identifier: &str, pool: sqlx::SqlitePool) -> Self {
-        Self::with_credentials(
+        let mut state = Self::with_credentials(
             Arc::new(OsCredentials(format!("{app_identifier}.jellyfin"))),
-            JellyfinAliases::persistent(pool),
-        )
+            JellyfinAliases::persistent(pool.clone()),
+        );
+        state.catalog = Some(catalog::Catalog::new(pool));
+        state
     }
 
     pub fn restore(&self) -> impl Future<Output = Result<(), JellyfinError>> + Send + 'static {
@@ -685,6 +697,7 @@ impl JellyfinState {
                     cancel: CancellationToken::new(),
                     authorization,
                     artwork: Arc::default(),
+                    catalog_access: Arc::default(),
                 }))
             }
             .await;
@@ -856,6 +869,7 @@ impl JellyfinState {
             cancel: CancellationToken::new(),
             authorization,
             artwork: Arc::default(),
+            catalog_access: Arc::default(),
         };
         let mut inner = self.connection.write().await;
         if inner.generation != generation {
@@ -867,6 +881,8 @@ impl JellyfinState {
         })?;
         access(self.credentials.clone(), move |store| store.save(&saved)).await?;
         inner.session = Some(session);
+        drop(inner);
+        self.start_catalog_worker().await;
         Ok(ConnectionStatus {
             connected: true,
             mobile_enabled: mobile,
@@ -918,7 +934,11 @@ impl JellyfinState {
     }
     pub async fn libraries(&self, mobile: bool) -> Result<Vec<MusicLibrary>, JellyfinError> {
         let s = self.session(mobile).await?;
-        let roots = self.finish(&s, Self::music_roots(&s).await).await?;
+        let roots = if self.catalog.is_some() {
+            self.catalog_roots(&s, false).await?
+        } else {
+            self.finish(&s, Self::music_roots(&s).await).await?
+        };
         if roots.is_empty() {
             return Ok(vec![]);
         }
@@ -1102,11 +1122,7 @@ impl JellyfinState {
         }
     }
 
-    async fn query_session(
-        s: &Session,
-        query: &MusicQuery,
-        desktop: bool,
-    ) -> Result<MusicPage, JellyfinError> {
+    fn query_item_type(query: &MusicQuery) -> Result<&'static str, JellyfinError> {
         let item_type = match query.kind.as_str() {
             "tracks" => "Audio",
             "albums" => "MusicAlbum",
@@ -1131,14 +1147,15 @@ impl JellyfinState {
                 "Invalid music-library query.",
             ));
         }
-        if query
-            .source_id
-            .as_deref()
-            .is_some_and(|id| id != s.source_id(&query.library))
-        {
-            return Err(JellyfinError::disconnected());
-        }
-        Self::require_music_root(s, &query.library).await?;
+        Ok(item_type)
+    }
+
+    async fn query_session(
+        s: &Session,
+        query: &MusicQuery,
+        desktop: bool,
+        item_type: &str,
+    ) -> Result<MusicPage, JellyfinError> {
         let query = MusicQuery {
             search: query
                 .search
@@ -1163,6 +1180,7 @@ impl JellyfinState {
                 .map(|item| music_item(s, &query.library, &query.kind, item))
                 .collect(),
             total: result.total_record_count,
+            revision: None,
         })
     }
 
@@ -1286,8 +1304,7 @@ impl JellyfinState {
 
     pub async fn query(&self, query: MusicQuery, mobile: bool) -> Result<MusicPage, JellyfinError> {
         let s = self.session(mobile).await?;
-        self.finish(&s, Self::query_session(&s, &query, false).await)
-            .await
+        self.query_catalog(&s, &query, false).await
     }
 
     async fn desktop_query(
@@ -1296,9 +1313,7 @@ impl JellyfinState {
         artwork_url: impl Fn(&str, Option<&str>) -> String,
     ) -> Result<MusicPage, JellyfinError> {
         let s = self.session(false).await?;
-        let mut page = self
-            .finish(&s, Self::query_session(&s, &query, true).await)
-            .await?;
+        let mut page = self.query_catalog(&s, &query, true).await?;
         Self::set_artwork(&s, &mut page.items, artwork_url).await;
         Ok(page)
     }
@@ -1830,6 +1845,21 @@ pub async fn jellyfin_libraries(
 ) -> Result<Vec<MusicLibrary>, JellyfinError> {
     state.libraries(false).await
 }
+
+#[tauri::command]
+pub async fn jellyfin_catalog_status(
+    state: tauri::State<'_, JellyfinState>,
+) -> Result<catalog_sync::CatalogStatus, JellyfinError> {
+    state.catalog_status().await
+}
+
+#[tauri::command]
+pub async fn jellyfin_refresh_catalog(
+    state: tauri::State<'_, JellyfinState>,
+) -> Result<catalog_sync::CatalogStatus, JellyfinError> {
+    state.refresh_catalog().await
+}
+
 #[tauri::command]
 pub async fn jellyfin_query(
     state: tauri::State<'_, JellyfinState>,
