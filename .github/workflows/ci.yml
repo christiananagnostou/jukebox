@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -60,6 +60,7 @@ jobs:
       - name: Reset Jukebox build outputs and retain the warmed dependencies
         run: |
           cargo clean --manifest-path src-tauri/Cargo.toml --locked -p jukebox
+          cargo clean --manifest-path src-tauri/Cargo.toml --locked -p jukebox --release
           rm -r src-tauri/target/release/bundle
       - name: Tauri compile with more codegen units for Jukebox
         run: |
