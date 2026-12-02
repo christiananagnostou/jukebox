@@ -73,6 +73,12 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            name: Tauri Rust checks (ubuntu-latest)
+            phase: rust
+            cache_key: ubuntu-rust
+          - os: ubuntu-latest
+            phase: bundle
+            cache_key: ubuntu-release
             executable: src-tauri/target/release/Jukebox
           - os: macos-15
             executable: src-tauri/target/release/Jukebox
@@ -110,7 +116,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # The two Windows jobs save independent debug and release caches.
+          # Parallel Rust and packaging jobs save independent debug and release caches.
           key: ${{ matrix.cache_key }}
           workspaces: |
             src-tauri -> target
