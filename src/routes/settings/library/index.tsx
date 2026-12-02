@@ -15,6 +15,7 @@ import {
   isLibraryRefreshActive,
   LIBRARY_REFRESH_EVENT,
   libraryRefreshProgress,
+  libraryRefreshSummary,
   listLibraryRefreshes,
   recordLibraryRefresh,
   listLibraryRoots,
@@ -231,6 +232,7 @@ export default component$(() => {
               const refresh = state.refreshes[String(root.id)]
               const active = isLibraryRefreshActive(refresh)
               const progress = refresh && libraryRefreshProgress(refresh)
+              const summary = libraryRefreshSummary(refresh)
               const errorSummary = refresh?.reconciliation?.errorSummary || refresh?.scan.errorSummary
 
               return (
@@ -242,8 +244,9 @@ export default component$(() => {
                       </p>
                       <p class="settings-root-state">
                         {root.enabled ? watcherStatusLabel(root.watchStatus) : 'Disabled'}
-                        {refresh ? ` · ${refresh.status.replaceAll('_', ' ')}` : ''}
+                        {refresh && !summary ? ` · ${refresh.status.replaceAll('_', ' ')}` : ''}
                       </p>
+                      {summary && <p class="settings-root-state">{summary}</p>}
                     </div>
                     <div class="settings-action-row">
                       {active && refresh ? (

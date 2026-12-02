@@ -43,6 +43,7 @@ struct FileObservation {
 struct DiscoveryOutcome {
     cancelled: bool,
     failed: i64,
+    error_summary: Option<&'static str>,
 }
 
 enum DiscoveryMessage {
@@ -201,7 +202,7 @@ impl ScannerService {
         if let Some(cancellation) = cancelled {
             cancellation.flag.store(true, Ordering::Release);
             cancellation.wake.notify_one();
-            self.finish(scan_id, "cancelled", 0).await?;
+            self.finish(scan_id, "cancelled", 0, None).await?;
         }
         self.get(scan_id).await
     }
@@ -268,13 +269,13 @@ impl ScannerService {
         let _turn = tokio::select! {
             biased;
             _ = cancellation_wake.notified() => {
-                let _ = self.finish(scan_id, "cancelled", 0).await;
+                let _ = self.finish(scan_id, "cancelled", 0, None).await;
                 return;
             }
             turn = self.discovery_queue.lock() => turn,
         };
         if cancelled.load(Ordering::Acquire) {
-            let _ = self.finish(scan_id, "cancelled", 0).await;
+            let _ = self.finish(scan_id, "cancelled", 0, None).await;
             return;
         }
         if !matches!(self.mark_running(scan_id).await, Ok(true)) {
@@ -285,7 +286,14 @@ impl ScannerService {
             .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            let _ = self.finish(scan_id, "failed", 1).await;
+            let _ = self
+                .finish(
+                    scan_id,
+                    "failed",
+                    1,
+                    Some("The previous scan is still waiting for a music folder to respond."),
+                )
+                .await;
             return;
         }
 
@@ -304,7 +312,7 @@ impl ScannerService {
         if spawn_result.is_err() {
             self.discovery_worker_available
                 .store(true, Ordering::Release);
-            let _ = self.finish(scan_id, "failed", 1).await;
+            let _ = self.finish(scan_id, "failed", 1, None).await;
             return;
         }
 
@@ -318,12 +326,16 @@ impl ScannerService {
                 biased;
                 _ = cancellation_wake.notified() => {
                     if cancelled.load(Ordering::Acquire) {
-                        break DiscoveryOutcome { cancelled: true, failed: 0 };
+                        break DiscoveryOutcome { cancelled: true, ..DiscoveryOutcome::default() };
                     }
                 }
                 _ = &mut stall => {
                     cancelled.store(true, Ordering::Release);
-                    break DiscoveryOutcome { cancelled: false, failed: 1 };
+                    break DiscoveryOutcome {
+                        failed: 1,
+                        error_summary: Some("Jukebox timed out waiting for the music folder. Your existing library was kept."),
+                        ..DiscoveryOutcome::default()
+                    };
                 }
                 message = receiver.recv() => {
                     stall.as_mut().reset(TokioInstant::now() + self.stall_timeout);
@@ -334,7 +346,7 @@ impl ScannerService {
                             if batch.len() == WRITE_BATCH_SIZE {
                                 if self.write_batch(scan_id, &batch).await.is_err() {
                                     cancelled.store(true, Ordering::Release);
-                                    break DiscoveryOutcome { cancelled: false, failed: 1 };
+                                    break DiscoveryOutcome { failed: 1, ..DiscoveryOutcome::default() };
                                 }
                                 discovered += batch.len() as i64;
                                 batch.clear();
@@ -349,7 +361,7 @@ impl ScannerService {
                             }
                         }
                         Some(DiscoveryMessage::Complete(outcome)) => break outcome,
-                        None => break DiscoveryOutcome { cancelled: false, failed: 1 },
+                        None => break DiscoveryOutcome { failed: 1, ..DiscoveryOutcome::default() },
                     }
                 }
             }
@@ -361,7 +373,7 @@ impl ScannerService {
             && !batch.is_empty()
             && self.write_batch(scan_id, &batch).await.is_err()
         {
-            let _ = self.finish(scan_id, "failed", 1).await;
+            let _ = self.finish(scan_id, "failed", 1, None).await;
             return;
         }
         let status = if outcome.cancelled {
@@ -373,7 +385,9 @@ impl ScannerService {
         } else {
             "completed"
         };
-        let _ = self.finish(scan_id, status, outcome.failed).await;
+        let _ = self
+            .finish(scan_id, status, outcome.failed, outcome.error_summary)
+            .await;
         if let Ok(scan) = self.get(scan_id).await {
             if let Some(app) = app {
                 let _ = app.emit(PROGRESS_EVENT, scan);
@@ -447,12 +461,20 @@ impl ScannerService {
     }
 
     pub(super) async fn settle_failed(&self, scan_id: i64) -> Result<(), LibraryError> {
-        self.finish(scan_id, "failed", 1).await
+        self.finish(scan_id, "failed", 1, None).await
     }
 
-    async fn finish(&self, scan_id: i64, status: &str, failed: i64) -> Result<(), LibraryError> {
+    async fn finish(
+        &self,
+        scan_id: i64,
+        status: &str,
+        failed: i64,
+        reason: Option<&str>,
+    ) -> Result<(), LibraryError> {
         let error_summary = match status {
-            "failed" => Some("Jukebox could not discover files in this library folder."),
+            "failed" => reason.or(Some(
+                "Jukebox could not discover files in this library folder.",
+            )),
             "cancelled" => Some("Library discovery was cancelled."),
             _ if failed > 0 => Some("Some folders or files could not be inspected."),
             _ => None,
@@ -750,12 +772,12 @@ mod tests {
                     .expect("stage observation");
 
                 service
-                    .finish(scan.id, winner, 0)
+                    .finish(scan.id, winner, 0, None)
                     .await
                     .expect("finish discovery");
                 for late in ["completed", "cancelled", "failed"] {
                     service
-                        .finish(scan.id, late, 0)
+                        .finish(scan.id, late, 0, None)
                         .await
                         .expect("retry late completion");
                     assert_eq!(service.get(scan.id).await.unwrap().status, winner);
@@ -1022,6 +1044,7 @@ mod tests {
                     .expect("bounded retry settled")
                     .expect("read bounded retry");
             assert_eq!(retry.status, "failed");
+            assert!(retry.error_summary.unwrap().contains("previous scan"));
             assert_eq!(calls.load(Ordering::Acquire), 1);
 
             release_discovery(&release);
@@ -1156,6 +1179,7 @@ mod tests {
                 .expect("discovery deadline stayed bounded")
                 .expect("join timed discovery");
             assert_eq!(failed.status, "failed");
+            assert!(failed.error_summary.unwrap().contains("timed out"));
 
             let restarted = ScannerService::new(pool.clone());
             restarted
