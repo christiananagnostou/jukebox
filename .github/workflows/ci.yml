@@ -121,36 +121,44 @@ jobs:
         run: cargo fmt --all -- --check
         working-directory: src-tauri
       - name: Build embedded mobile Qwik assets
-        if: runner.os != 'Linux' && matrix.phase != 'bundle'
+        if: runner.os == 'Windows' && matrix.phase == 'rust'
         run: npm run build.mobile
       - name: Rust tests
-        if: runner.os != 'Linux' && matrix.phase != 'bundle'
+        if: runner.os == 'Windows' && matrix.phase == 'rust'
         run: cargo test --locked
         working-directory: src-tauri
       - name: Rust lint
-        if: runner.os != 'Linux' && matrix.phase != 'bundle'
+        if: runner.os == 'Windows' && matrix.phase == 'rust'
         run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
-      - name: Tauri build (Ubuntu)
-        if: runner.os == 'Linux' && matrix.phase != 'rust'
+      - name: Tauri build (Ubuntu and macOS)
+        if: runner.os != 'Windows'
         run: npm run tauri build -- --no-bundle
-      - name: Package and verify Ubuntu
-        if: runner.os == 'Linux' && matrix.phase != 'rust'
+      - name: Package and verify (Ubuntu and macOS)
+        if: runner.os != 'Windows'
         run: |
-          npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+          bundle_args=()
+          rust_args=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            bundle_args=(-- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}')
+          else
+            # Line tables preserve source locations in macOS CI test failures.
+            rust_args=(--config 'profile.dev.package.jukebox.debug="line-tables-only"')
+          fi
+          npm run tauri bundle "${bundle_args[@]}" &
           bundle_pid=$!
           rust_status=0
           (
             cd src-tauri &&
-              cargo test --locked &&
-              cargo clippy --locked --all-targets -- -D warnings
+              cargo test --locked "${rust_args[@]}" &&
+              cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
           ) || rust_status=$?
           bundle_status=0
           wait "$bundle_pid" || bundle_status=$?
           test "$rust_status" -eq 0
           test "$bundle_status" -eq 0
       - name: Tauri build
-        if: runner.os != 'Linux' && matrix.phase != 'rust'
+        if: runner.os == 'Windows' && matrix.phase == 'bundle'
         run: npm run tauri build
       - name: Verify Windows installer
         if: runner.os == 'Windows' && matrix.phase != 'rust'
