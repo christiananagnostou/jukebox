@@ -51,6 +51,7 @@ export const TransportButton = component$<{ action: 'toggle' | 'next' | 'previou
       !player.ready ||
       !player.active ||
       (action === 'next' &&
+        !player.canLoadMore &&
         player.queue.currentIndex !== null &&
         player.queue.currentIndex >= player.queue.queue.length - 1)
     const label =

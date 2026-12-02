@@ -13,7 +13,13 @@ export interface JellyfinDestination {
   id: string
 }
 
-export type LibraryDestination = LocalLibraryDestination | JellyfinDestination
+export interface GroupDestination {
+  kind: LocalLibraryDestination['kind']
+  group: string
+  copyId?: string
+}
+
+export type LibraryDestination = LocalLibraryDestination | JellyfinDestination | GroupDestination
 
 export interface TrackMetadataDestinations {
   album?: LibraryDestination
@@ -107,11 +113,24 @@ export function jellyfinBrowseHref(view: 'albums' | 'artists' | 'tracks') {
 
 export function libraryDestinationHref(destination: LibraryDestination): string {
   const route = destination.kind === 'album' ? 'albums' : 'artists'
+  if ('group' in destination) {
+    const parameters = new URLSearchParams({ group: destination.group })
+    if (destination.copyId) parameters.set('copy', destination.copyId)
+    return `/${route}/view/#${parameters}`
+  }
   if ('source' in destination) return `/${route}/view/#${new URLSearchParams({ id: destination.id })}`
   const parameters = new URLSearchParams()
   if (destination.artist) parameters.set('artist', destination.artist)
   if (destination.kind === 'album') parameters.set('album', destination.album)
   return `/${route}/view/#${parameters.toString()}`
+}
+
+export function parseGroupDestination(url: URL, kind: GroupDestination['kind']): GroupDestination | undefined {
+  const parameters = libraryDestinationParameters(url)
+  const group = readSingleParameter(parameters, 'group')
+  if (!group || !new RegExp(`^${kind}_[a-f0-9]{32}$`).test(group)) return undefined
+  const copyId = kind === 'album' ? readSingleParameter(parameters, 'copy') : undefined
+  return { kind, group, copyId }
 }
 
 export function libraryDestinationParameters(url: URL): URLSearchParams {

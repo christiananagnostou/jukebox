@@ -50,9 +50,14 @@ export class MobileRuntime {
             void this.player.previous()
             break
           case 'track': {
-            const { browseGeneration, sourceId, trackId } = button.dataset
-            const selection = this.library.playbackSelection(Number(browseGeneration), sourceId ?? '', trackId ?? '')
-            if (selection) void this.player.select(selection.tracks, selection.index)
+            const { browseGeneration, sourceId, trackId, firstTrackId, copyId } = button.dataset
+            const selection = this.library.playbackSelection(
+              Number(browseGeneration),
+              sourceId ?? '',
+              trackId ?? firstTrackId ?? '',
+              copyId
+            )
+            if (selection) void this.player.select(selection.tracks, selection.index, selection.continuation)
             break
           }
           case 'queue':

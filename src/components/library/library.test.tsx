@@ -52,7 +52,16 @@ const tracks = Array.from(
 )
 
 beforeEach(() => {
-  vi.mocked(invoke).mockResolvedValue({ items: tracks, total: 100_000, revision: 1 })
+  vi.mocked(invoke).mockResolvedValue({
+    items: tracks.map((track) => ({
+      kind: 'tracks',
+      id: track.id,
+      track,
+      copies: [{ id: track.id, sourceId: 'local' }],
+    })),
+    total: 100_000,
+    revision: 1,
+  })
 })
 
 const Harness = component$(() => {
@@ -65,6 +74,8 @@ const Harness = component$(() => {
     playback: { current: null },
     sorting: 'default',
     catalogSearch: '',
+    searchTerms: {},
+    settings: { collapseDuplicateCopies: true },
   } as unknown as Store)
   useContextProvider(StoreContext, store)
   useContextProvider(StoreActionsContext, { playSelection: $(() => {}) } as unknown as StoreActions)
@@ -82,7 +93,7 @@ describe('Songs list', () => {
     expect(screen.querySelector('[role="table"]')?.getAttribute('aria-rowcount')).toBe('100001')
     expect(screen.querySelector('[data-column="duration"]')?.textContent).toBe('03:24')
     expect(screen.querySelector('[data-column="hertz"]')).toBeFalsy()
-    expect(screen.querySelector('[role="img"][aria-label="On this device"]')).toBeTruthy()
+    expect(screen.querySelector('[role="img"][aria-label="On this device"]')).toBeFalsy()
   })
 
   it('toggles matching header and row columns, then restores defaults', async () => {
@@ -91,6 +102,9 @@ describe('Songs list', () => {
     // Qwik's test renderer flushes one scheduling layer at a time.
     await userEvent(screen, 'renderFlush')
     const labels = Array.from(screen.querySelectorAll('.songs-column-options label'))
+    const source = labels.find((label) => label.textContent?.includes('Source'))!.querySelector('input')!
+    source.checked = true
+    await userEvent(source, 'change')
     const sampleRate = labels.find((label) => label.textContent?.includes('Sample rate'))!.querySelector('input')!
     sampleRate.checked = true
     await userEvent(sampleRate, 'change')
@@ -99,6 +113,7 @@ describe('Songs list', () => {
     for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
     expect(screen.querySelector('[data-column-resize="hertz"]')).toBeTruthy()
     expect(screen.querySelector('[data-column="hertz"]')?.textContent).toBe('44100')
+    expect(screen.querySelector('[data-column="source"] [aria-label="On this device"]')).toBeTruthy()
     await userEvent(screen.querySelector('.songs-column-options button')!, 'click')
     for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
     expect(screen.querySelector('[data-column="hertz"]')).toBeFalsy()

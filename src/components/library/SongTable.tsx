@@ -29,6 +29,7 @@ interface SongTableProps {
   initialScrollTop?: number
   onScrollPositionChange?: QRL<(top: number) => void>
   scrollToRow?: number
+  sourceGutter?: boolean
 }
 
 export const SongTable = component$<SongTableProps>((props) => (
@@ -36,7 +37,7 @@ export const SongTable = component$<SongTableProps>((props) => (
     <div class="songs-table" role="table" aria-label={props.label} aria-rowcount={props.count + 1}>
       <div class="songs-grid songs-header" role="row" aria-rowindex={1} stoppropagation:keydown>
         <span role="columnheader" aria-label="Playback" />
-        <span role="columnheader" aria-label="Source" title="Source" />
+        {props.sourceGutter !== false && <span role="columnheader" aria-label="Source" title="Source" />}
         {props.renderHeader({}, 'headings', 0)}
       </div>
       <div class="min-h-0 flex-1" role="rowgroup">

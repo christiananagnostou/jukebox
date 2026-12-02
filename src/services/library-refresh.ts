@@ -82,6 +82,14 @@ export function libraryRefreshProgress(refresh: LibraryRefresh): { processed: nu
   return { processed: refresh.scan.discovered, total: 0 }
 }
 
+export function libraryRefreshSummary(refresh?: LibraryRefresh): string | undefined {
+  if (refresh?.status !== 'completed') return undefined
+  const { scan } = refresh
+  const count = scan.discovered
+  const result = scan.updated || scan.unavailable ? 'Library updated.' : 'Library is up to date.'
+  return `Checked ${count.toLocaleString()} audio ${count === 1 ? 'file' : 'files'}. ${result}`
+}
+
 export function watcherStatusLabel(status: LibraryRoot['watchStatus']): string {
   const labels: Record<LibraryRoot['watchStatus'], string> = {
     degraded: 'Recovering',

@@ -3,6 +3,7 @@ export const SONG_COLUMNS = [
   { id: 'artist', label: 'Artist', width: 180, min: 100, visible: true },
   { id: 'album', label: 'Album', width: 220, min: 100, visible: true },
   { id: 'duration', label: 'Duration', width: 88, min: 80, visible: true },
+  { id: 'source', label: 'Source', width: 64, min: 52, visible: false },
   { id: 'track', label: 'Track', width: 80, min: 64, visible: false },
   { id: 'hertz', label: 'Sample rate', width: 120, min: 100, visible: false },
   { id: 'date', label: 'Year', width: 80, min: 64, visible: false },
@@ -43,11 +44,32 @@ export function columnLayout(preferences: ColumnPreferences): Record<string, str
     ...Object.fromEntries(
       SONG_COLUMNS.map((column) => [`--song-${column.id}-width`, `${preferences[column.id].width}px`])
     ),
-    '--song-grid': `var(--song-leading-columns) ${widths.join(' ')} minmax(var(--song-action-width), 1fr)`,
-    '--song-min-width': `calc(24px + var(--song-source-width) + ${widths.join(' + ')} + var(--song-action-width) + var(--scrollbar-width))`,
+    '--song-grid': `24px ${widths.join(' ')} minmax(var(--song-action-width), 1fr)`,
+    '--song-min-width': `calc(24px + ${widths.join(' + ')} + var(--song-action-width) + var(--scrollbar-width))`,
+  }
+}
+
+const ALBUM_COLUMN_WIDTHS = {
+  track: '54px',
+  title: 'minmax(0, 1.35fr)',
+  album: 'minmax(0, 1fr)',
+  duration: '82px',
+  source: '64px',
+} as const
+
+export function albumColumnLayout(showSource: boolean) {
+  const ids = (Object.keys(ALBUM_COLUMN_WIDTHS) as (keyof typeof ALBUM_COLUMN_WIDTHS)[]).filter(
+    (id) => showSource || id !== 'source'
+  )
+  return {
+    ids,
+    style: {
+      '--song-grid': ['24px', ...ids.map((id) => ALBUM_COLUMN_WIDTHS[id]), 'var(--song-action-width)'].join(' '),
+      '--song-min-width': showSource ? '484px' : '420px',
+    },
   }
 }
 
 export function songDuration(value: string): string {
-  return value.replace(/\.\d+$/, '').replace(/^0:/, '') || '-'
+  return value.replace(/\.\d+$/, '').replace(/^0:(?=\d+:)/, '') || '-'
 }

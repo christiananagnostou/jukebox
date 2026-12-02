@@ -39,6 +39,7 @@ const savedSettings: SettingsSnapshot = {
     closeOnX: true,
     musicFolder: '/Music',
     remoteAccessEnabled: true,
+    collapseDuplicateCopies: true,
   },
   warning: null,
 }

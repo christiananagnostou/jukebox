@@ -1,12 +1,14 @@
 import { component$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 import { albumSummaryDestination, artistDestination, jellyfinDestination } from '../../services/library-destination'
 import { resolveMusicScope } from '../../services/music-sources'
+import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { MobileContext } from '../context'
 import { albumArtwork, destinationSourceId, detail, libraryTitle } from '../model'
 import type { SourceSection, View } from '../model'
 import { Artwork, Icon } from './primitives'
 import { SongList } from './song-list'
 import { SourcesPicker } from './source-picker'
+import { MobileCopyChoices } from './copies'
 
 const PREVIEW_ROWS = 6
 
@@ -50,7 +52,8 @@ const LibrarySection = component$<{ section: SourceSection; view: View; preview:
     const { source, read } = section
     const page = 'page' in read ? read.page : undefined
     const rows = preview ? (page?.rows.slice(0, PREVIEW_ROWS) ?? []) : (page?.rows ?? [])
-    const label = source.kind === 'local' ? 'On your computer' : source.label
+    const single = source.kind === 'grouped' && source.sources.length === 1 ? source.sources[0] : source
+    const label = single.kind === 'local' ? 'On your computer' : single.label
     const busy = read.state === 'loading' || read.state === 'refreshing' || read.state === 'paging'
     const canShowAll = preview && page && (page.rows.length > PREVIEW_ROWS || page.next)
 
@@ -75,31 +78,50 @@ const LibrarySection = component$<{ section: SourceSection; view: View; preview:
                 if (row.kind === 'albums') {
                   const { album } = row
                   const destination =
-                    source.kind === 'jellyfin'
+                    row.group ??
+                    (source.kind === 'jellyfin'
                       ? jellyfinDestination('album', album.value)
-                      : albumSummaryDestination({ ...album, isCompilation: album.isCompilation ?? !album.artistValue })
+                      : albumSummaryDestination({ ...album, isCompilation: album.isCompilation ?? !album.artistValue }))
                   return (
-                    <button
-                      key={row.key}
-                      class="item album-item"
-                      type="button"
-                      disabled={!destination}
-                      onClick$={() => destination && runtime.value?.openCollection(destination, album.name)}
-                    >
-                      <Artwork url={albumArtwork(album, source)} />
-                      <span class="item-copy">
-                        <strong>{album.name}</strong>
-                        <span>{detail([album.artist, album.date], 'Unknown artist')}</span>
-                      </span>
-                    </button>
+                    <div class="catalog-album" key={`${row.key}:${row.copies?.length ?? 0}`}>
+                      <button
+                        class="item album-item"
+                        type="button"
+                        disabled={!destination}
+                        onClick$={() => destination && runtime.value?.openCollection(destination, album.name)}
+                      >
+                        <Artwork
+                          url={
+                            row.group
+                              ? row.cover
+                              : source.kind !== 'grouped'
+                                ? albumArtwork(album, source)
+                                : albumArtwork(album, source.sources[0])
+                          }
+                        />
+                        <span class="item-copy">
+                          <strong>{album.name}</strong>
+                          <span class="album-copy-meta">
+                            <span>{detail([album.artist, album.date], 'Unknown artist')}</span>
+                            {row.showSource && (
+                              <MusicSourceIcon kind={row.copies?.[0]?.sourceId === 'local' ? 'local' : 'jellyfin'} />
+                            )}
+                          </span>
+                        </span>
+                      </button>
+                      {row.group && row.copies && row.copies.length > 1 && (
+                        <MobileCopyChoices title={album.name} album={row.group} copies={row.copies} />
+                      )}
+                    </div>
                   )
                 }
                 if (row.kind !== 'artists') return null
                 const { artist } = row
                 const destination =
-                  source.kind === 'jellyfin'
+                  row.group ??
+                  (source.kind === 'jellyfin'
                     ? jellyfinDestination('artist', artist.value)
-                    : artistDestination(artist.value)
+                    : artistDestination(artist.value))
                 return (
                   <button
                     key={row.key}
@@ -111,7 +133,7 @@ const LibrarySection = component$<{ section: SourceSection; view: View; preview:
                     <Artwork class="artist-art" />
                     <span class="item-copy">
                       <strong>{artist.name}</strong>
-                      {source.kind === 'local' && (
+                      {(row.group || source.kind === 'local') && (
                         <span>
                           {artist.albumCount} album{artist.albumCount === 1 ? '' : 's'} · {artist.trackCount} track
                           {artist.trackCount === 1 ? '' : 's'}
@@ -137,6 +159,14 @@ const LibrarySection = component$<{ section: SourceSection; view: View; preview:
             </button>
           </div>
         )}
+        {read.state === 'ready' && page?.sourceUnavailable && (
+          <div class="library-message">
+            <span role="status">Some Jellyfin libraries are unavailable.</span>
+            <button class="quiet-action" type="button" onClick$={() => runtime.value?.library.refresh()}>
+              Retry
+            </button>
+          </div>
+        )}
         {read.state === 'ready' && !page?.indexing && !page?.rows.length && (
           <p class="library-message">No matching {view === 'tracks' ? 'songs' : view}.</p>
         )}
@@ -148,9 +178,7 @@ const LibrarySection = component$<{ section: SourceSection; view: View; preview:
             </button>
           </div>
         )}
-        {!preview && page?.next && read.state !== 'error' && (
-          <MoreResults id={source.id} automatic={view === 'tracks'} busy={busy} />
-        )}
+        {!preview && page?.next && read.state !== 'error' && <MoreResults id={source.id} automatic busy={busy} />}
       </section>
     )
   }
@@ -162,6 +190,8 @@ export const Library = component$(() => {
   const collectionSource = location.kind === 'collection' ? destinationSourceId(location.destination) : undefined
   const activeSource = location.kind === 'source' ? location.sourceId : collectionSource
   const activeSection = sections.find(({ source }) => source.id === activeSource)
+  const activePage = activeSection && 'page' in activeSection.read ? activeSection.read.page : undefined
+  const firstTrack = activePage?.rows[0]?.kind === 'tracks' ? activePage.rows[0] : undefined
   const catalogMissing = location.kind === 'catalog' && resolveMusicScope(sources).unavailableIds.length > 0
   const missing = catalogMissing || (activeSource && !activeSection)
   const remote = sources.jellyfin
@@ -219,6 +249,48 @@ export const Library = component$(() => {
               <Icon name="back" />
             </button>
             <strong id="context-label">{contextTitle}</strong>
+            {location.kind === 'collection' && firstTrack && (
+              <button
+                class="quiet-action"
+                type="button"
+                data-player-action="track"
+                data-first-track-id={firstTrack.track.id}
+                data-source-id={activeSource}
+                data-browse-generation={state.generation}
+              >
+                {state.query
+                  ? 'Play results'
+                  : location.destination.kind === 'album'
+                    ? 'Play album'
+                    : 'Play all tracks'}
+              </button>
+            )}
+            {location.kind === 'collection' &&
+              'group' in location.destination &&
+              location.destination.kind === 'album' &&
+              activePage?.copies && (
+                <MobileCopyChoices album={location.destination} copies={activePage.copies} title={location.label} />
+              )}
+          </div>
+        )}
+        {location.kind === 'collection' && location.destination.kind === 'artist' && (
+          <div class="catalog-view-toggle" role="group" aria-label="Artist view">
+            <button
+              class="quiet-action"
+              type="button"
+              aria-pressed={state.view === 'albums'}
+              onClick$={() => runtime.value?.library.switchArtistView('albums')}
+            >
+              Albums
+            </button>
+            <button
+              class="quiet-action"
+              type="button"
+              aria-pressed={state.view === 'tracks'}
+              onClick$={() => runtime.value?.library.switchArtistView('tracks')}
+            >
+              Tracks
+            </button>
           </div>
         )}
         <div class="section-heading">

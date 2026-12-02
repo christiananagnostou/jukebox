@@ -23,27 +23,23 @@ const remotePage = (kind: View, name = 'Remote result') =>
     items: [{ ...item, id: kind === 'tracks' ? `${sourceId}_a0` : kind === 'artists' ? artist : album, kind, name }],
     total: 1,
   })
-const localPage = () =>
-  Response.json({
-    items: [
-      {
-        name: 'Local album',
-        value: 'Local album',
-        artist: 'Local artist',
-        artistValue: 'Local artist',
-        isCompilation: false,
-      },
-    ],
-    total: 1,
-    revision: 1,
-  })
-const mixedPage = async () =>
-  Response.json({ local: await localPage().json(), jellyfin: { [sourceId]: await remotePage('albums').json() } })
+const local = {
+  kind: 'albums',
+  id: 'album_a',
+  name: 'Local album',
+  artist: 'Local artist',
+  copies: [{ id: 'local-album', sourceId: 'local' }],
+}
+const remote = { ...item, copies: [{ id: album, sourceId }] }
+const localPage = () => Response.json({ items: [local], total: 1, revision: 1, collapse: false })
+const mixedPage = () => Response.json({ items: [local, remote], total: 2, revision: 2, collapse: false })
+const selectedIds = (state: LibraryModel) =>
+  state.sections.flatMap(({ source }) => (source.kind === 'grouped' ? source.sources.map(({ id }) => id) : [source.id]))
 
 const requestUrl = (path: RequestInfo | URL) => new URL(String(path), 'https://fixture.example.test')
 function remoteKeys(state: LibraryModel) {
-  const read = state.sections.find((section) => section.source.id === sourceId)?.read
-  return read && 'page' in read ? read.page?.rows.map(({ key }) => key) : undefined
+  const read = state.sections.find((section) => section.source.id === 'grouped')?.read
+  return read && 'page' in read ? read.page?.rows.map(({ key }) => key).filter((key) => key === album) : undefined
 }
 
 describe('mobile Jellyfin browsing', () => {
@@ -56,27 +52,29 @@ describe('mobile Jellyfin browsing', () => {
       const url = requestUrl(path)
       return url.pathname === '/api/jellyfin/libraries'
         ? discovery
-        : url.pathname === '/api/albums'
+        : url.pathname === '/api/catalog/groups/local'
           ? localPage()
-          : remotePage('albums')
+          : mixedPage()
     })
     const state = initialLibrary()
     const controller = new LibraryController(state, fetcher)
     const initial = controller.initialize()
     await vi.waitFor(() => expect(state.sections[0]?.read.state).toBe('ready'))
-    expect(state.sections.map(({ source }) => source.id)).toEqual(['local'])
+    expect(selectedIds(state)).toEqual(['local'])
     state.search = 'shared query'
     await controller.search()
     discover(Response.json([library]))
     await initial
-    expect(state.sections.map(({ source }) => source.id)).toEqual(['local', sourceId])
+    expect(selectedIds(state)).toEqual(['local', sourceId])
     expect(remoteKeys(state)).toEqual([album])
     const urls = fetcher.mock.calls.map(([path]) => requestUrl(path))
     expect(
-      urls.filter((url) => url.pathname === '/api/albums' && url.searchParams.get('q') === 'shared query')
+      urls.filter((url) => url.pathname === '/api/catalog/groups/local' && url.searchParams.get('q') === 'shared query')
     ).toHaveLength(1)
-    expect(urls.at(-1)?.searchParams.get('search')).toBe('shared query')
-    expect(urls.at(-1)?.searchParams.get('sourceId')).toBe(sourceId)
+    expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+      q: 'shared query',
+      sourceIds: ['local', sourceId],
+    })
   })
 
   it('uses exact cross-scope collection references and retains the saved scope and catalog query', async () => {
@@ -85,15 +83,15 @@ describe('mobile Jellyfin browsing', () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (path) => {
       const url = requestUrl(path)
       if (url.pathname === '/api/jellyfin/libraries') return Response.json([library])
-      if (url.pathname === '/api/albums') return localPage()
-      if (url.pathname === '/api/catalog/search') return mixedPage()
+      if (url.pathname === '/api/catalog/groups/local') return localPage()
+      if (url.pathname === '/api/catalog/groups') return mixedPage()
       return remotePage(url.searchParams.get('kind') as View)
     })
     const state = initialLibrary()
     const controller = new LibraryController(state, fetcher, () => {}, storage)
     await controller.initialize()
     expect(storage.getItem).toHaveBeenCalledWith(MUSIC_SCOPE_STORAGE_KEY)
-    expect(state.sections.map(({ source }) => source.id)).toEqual(['local'])
+    expect(selectedIds(state)).toEqual(['local'])
     state.search = 'keep me'
     await controller.search()
     for (const [kind, id, key] of [
@@ -101,13 +99,13 @@ describe('mobile Jellyfin browsing', () => {
       ['artist', artist, 'ab'],
     ] as const) {
       await controller.openCollection(jellyfinDestination(kind, id)!, item.name)
-      expect(state.sections.map(({ source }) => source.id)).toEqual([sourceId])
+      expect(selectedIds(state)).toEqual([sourceId])
       const last = fetcher.mock.calls.at(-1)!
       expect(last[1]?.cache).toBe('no-store')
       expect(requestUrl(last[0]).searchParams.get(kind)).toBe(key)
       expect(requestUrl(last[0]).searchParams.get('search')).toBe('')
       await controller.back()
-      expect(state.sections.map(({ source }) => source.id)).toEqual(['local'])
+      expect(selectedIds(state)).toEqual(['local'])
       expect(state.query).toBe('keep me')
     }
     await controller.selectScope({ kind: 'selected', sourceIds: ['local', sourceId] })
@@ -122,11 +120,11 @@ describe('mobile Jellyfin browsing', () => {
     const delayed = new Promise<Response>((resolve) => {
       finish = resolve
     })
-    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (path) => {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (path, init) => {
       const url = requestUrl(path)
       if (url.pathname === '/api/jellyfin/libraries') return Response.json([library])
-      if (url.pathname === '/api/albums') return localPage()
-      if (url.pathname === '/api/catalog/search' && url.searchParams.get('q') === 'new') return mixedPage()
+      if (url.pathname === '/api/catalog/groups/local') return localPage()
+      if (url.pathname === '/api/catalog/groups' && JSON.parse(String(init?.body)).q === 'new') return mixedPage()
       return delayed
     })
     const state = initialLibrary()
@@ -147,8 +145,8 @@ describe('mobile Jellyfin browsing', () => {
     const fetcher = vi.fn<typeof fetch>().mockImplementation(async (path) => {
       const url = requestUrl(path)
       if (url.pathname === '/api/jellyfin/libraries') return Response.json([library])
-      if (url.pathname === '/api/albums') return localPage()
-      return expired ? new Response(null, { status: 401 }) : remotePage('albums')
+      if (url.pathname === '/api/catalog/groups/local') return localPage()
+      return expired ? new Response(null, { status: 401 }) : mixedPage()
     })
     const state = initialLibrary()
     const lost = vi.fn()
@@ -158,7 +156,7 @@ describe('mobile Jellyfin browsing', () => {
     expired = true
     await controller.refresh()
     expect(lost).toHaveBeenCalledOnce()
-    expect(state.sections.map(({ source }) => source.id)).toEqual(['local'])
+    expect(selectedIds(state)).toEqual(['local'])
     expect(state.sections[0]?.read.state).toBe('ready')
   })
 
@@ -174,8 +172,8 @@ describe('mobile Jellyfin browsing', () => {
       const fetcher = vi.fn<typeof fetch>().mockImplementation(async (path) => {
         const url = requestUrl(path)
         if (url.pathname === '/api/jellyfin/libraries') return Response.json(includeLibrary ? [library] : [])
-        if (url.pathname === '/api/albums') return localPage()
-        return remoteReads++ === 0 ? stale : remotePage('albums')
+        if (url.pathname === '/api/catalog/groups/local') return localPage()
+        return remoteReads++ === 0 ? stale : mixedPage()
       })
       const state = initialLibrary()
       const lost = vi.fn()
@@ -184,7 +182,7 @@ describe('mobile Jellyfin browsing', () => {
       await vi.waitFor(() => expect(remoteReads).toBe(1))
       includeLibrary = false
       await controller.discover()
-      expect(remoteKeys(state)).toBeUndefined()
+      expect(remoteKeys(state)).toEqual([])
       includeLibrary = true
       await controller.discover()
       expect(remoteKeys(state)).toEqual([album])

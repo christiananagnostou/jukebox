@@ -1,6 +1,6 @@
 import { component$ } from '@builder.io/qwik'
 
-import { CatalogAlbums } from '~/components/library/CatalogAlbums'
+import { GroupedAlbums } from '~/components/library/GroupedAlbums'
 import { useBrowseHistory } from '~/hooks/useBrowseHistory'
 
 export default component$(() => {
@@ -8,7 +8,7 @@ export default component$(() => {
 
   return (
     <section class="desktop-page" ref={root}>
-      <CatalogAlbums />
+      <GroupedAlbums />
     </section>
   )
 })

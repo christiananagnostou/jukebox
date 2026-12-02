@@ -66,10 +66,12 @@ export interface AggregateQuery {
   q: string
 }
 
-export interface AggregatePage<Item> {
+export interface AggregatePage<Item, Metadata = never> {
   items: Item[]
   revision: number
   total: number
+  indexing?: boolean
+  metadata?: Metadata
 }
 
 export interface LiveOffsetPage<Item> {
@@ -321,18 +323,18 @@ interface OffsetQuery {
   offset: number
 }
 
-export type AggregateCatalogSnapshot<Item> = Pick<
-  AggregateCatalogState<Item>,
-  'pages' | 'total' | 'revision' | 'indexing'
+export type AggregateCatalogSnapshot<Item, Metadata = never> = Pick<
+  AggregateCatalogState<Item, Metadata>,
+  'pages' | 'total' | 'revision' | 'indexing' | 'metadata'
 > & {
   liveIdsByPage?: Record<string, string[]>
 }
 
-type OffsetPageFetcher<Item, Query extends OffsetQuery> = (
+type OffsetPageFetcher<Item, Query extends OffsetQuery, Metadata> = (
   query: Query
-) => Promise<AggregatePage<Item> | LiveOffsetPage<Item>>
+) => Promise<AggregatePage<Item, Metadata> | LiveOffsetPage<Item>>
 
-export class OffsetPager<Item, Query extends OffsetQuery> {
+export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
   private readonly liveIdsByPage = new Map<string, string[]>()
   private generation = 0
   private query?: Omit<Query, 'limit' | 'offset'>
@@ -340,8 +342,8 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
   private queue = Promise.resolve()
 
   constructor(
-    private readonly state: AggregateCatalogState<Item>,
-    private readonly fetchPage: OffsetPageFetcher<Item, Query>
+    private readonly state: AggregateCatalogState<Item, Metadata>,
+    private readonly fetchPage: OffsetPageFetcher<Item, Query, Metadata>
   ) {}
 
   reset(query: Omit<Query, 'limit' | 'offset'>): Promise<void> {
@@ -352,7 +354,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     return this.enqueueRange(0, 0, this.beginQuery())
   }
 
-  restore(query: Omit<Query, 'limit' | 'offset'>, snapshot: AggregateCatalogSnapshot<Item>): void {
+  restore(query: Omit<Query, 'limit' | 'offset'>, snapshot: AggregateCatalogSnapshot<Item, Metadata>): void {
     this.generation += 1
     this.query = query
     this.queryKey = JSON.stringify(query)
@@ -362,30 +364,38 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.state.status = 'ready'
   }
 
-  snapshot(): AggregateCatalogSnapshot<Item> {
+  snapshot(): AggregateCatalogSnapshot<Item, Metadata> {
     return {
       pages: { ...this.state.pages },
       revision: this.state.revision,
       total: this.state.total,
       indexing: this.state.indexing,
+      metadata: this.state.metadata,
       liveIdsByPage: Object.fromEntries(this.liveIdsByPage),
     }
   }
 
-  private replaceSnapshot(snapshot: AggregateCatalogSnapshot<Item>): void {
+  private replaceSnapshot(snapshot: AggregateCatalogSnapshot<Item, Metadata>): void {
     this.liveIdsByPage.clear()
     for (const [key, ids] of Object.entries(snapshot.liveIdsByPage ?? {})) this.liveIdsByPage.set(key, ids)
     this.state.pages = { ...snapshot.pages }
     this.state.revision = snapshot.revision
     this.state.total = snapshot.total
     this.state.indexing = snapshot.indexing
+    this.state.metadata = snapshot.metadata
   }
 
   refresh(start: number, end: number): Promise<void> {
     if (!this.query || !this.state.total) return this.reload()
     const query = this.query
     const generation = ++this.generation
-    const fresh: AggregateCatalogState<Item> = { pages: {}, status: 'loading', error: '', revision: 0, total: 0 }
+    const fresh: AggregateCatalogState<Item, Metadata> = {
+      pages: {},
+      status: 'loading',
+      error: '',
+      revision: 0,
+      total: 0,
+    }
     const reader = new OffsetPager(fresh, this.fetchPage)
     this.state.status = 'refreshing'
     this.state.error = ''
@@ -401,6 +411,13 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
       this.state.status = fresh.status
     })()
     return this.queue
+  }
+
+  transition(query: Omit<Query, 'limit' | 'offset'>, start: number, end: number): Promise<void> {
+    if (!this.query || !this.state.total) return this.reset(query)
+    this.query = query
+    this.queryKey = JSON.stringify(query)
+    return this.refresh(start, end)
   }
 
   reload(): Promise<void> {
@@ -454,7 +471,8 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
           this.state.revision = page.revision
         }
 
-        this.state.indexing = 'kind' in page && page.indexing
+        this.state.indexing = page.indexing
+        this.state.metadata = 'kind' in page ? undefined : page.metadata
         this.state.pages[pageKey] = page.items
         this.state.total = page.total
       }
@@ -488,6 +506,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.state.error = ''
     this.state.pages = {}
     this.state.indexing = false
+    this.state.metadata = undefined
     this.state.revision = 0
     this.state.status = 'loading'
     this.state.total = 0
@@ -512,7 +531,10 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
 
 export class AggregatePager<Item> extends OffsetPager<Item, AggregateQuery> {}
 
-export function aggregateItemAt<Item>(state: AggregateCatalogState<Item>, index: number): Item | undefined {
+export function aggregateItemAt<Item>(
+  state: Pick<AggregateCatalogState<Item>, 'pages'>,
+  index: number
+): Item | undefined {
   const pageIndex = Math.floor(index / AGGREGATE_PAGE_SIZE)
   return state.pages[String(pageIndex)]?.[index % AGGREGATE_PAGE_SIZE]
 }

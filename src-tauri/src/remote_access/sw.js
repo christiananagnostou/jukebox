@@ -1,9 +1,8 @@
-import { AUDIO_CACHE, cachedAudioResponse, trimCache } from './data-cache.js'
+import { AUDIO_CACHE, LIBRARY_CACHE, cachedAudioResponse, trimCache } from './data-cache.js'
 
 /* MOBILE_SHELL */
 const buildShell = typeof BUILD_SHELL === 'undefined' ? null : BUILD_SHELL
 const CACHE_NAME = `jukebox-shell-${buildShell?.version || 'development'}`
-const LIBRARY_CACHE = 'jukebox-library-v1'
 const ART_CACHE = 'jukebox-art-v1'
 const SHELL_PATHS = new Set(
   buildShell?.paths || [
@@ -119,7 +118,7 @@ self.addEventListener('fetch', (event) => {
     const response = fetch(event.request)
     event.waitUntil(response.then((page) => rememberLocalSearch(url, page.clone())).catch(() => {}))
     event.respondWith(response)
-  } else if (/^\/api\/(tracks|albums|artists)$/.test(url.pathname)) {
+  } else if (/^\/api\/(tracks|albums|artists|catalog\/groups\/local)$/.test(url.pathname)) {
     event.respondWith(networkWithFallback(event.request, LIBRARY_CACHE, 40, true))
   } else if (url.pathname === '/api/artwork' || /^\/api\/tracks\/[^/]+\/artwork$/.test(url.pathname)) {
     event.respondWith(

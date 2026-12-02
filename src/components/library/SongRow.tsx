@@ -1,11 +1,14 @@
 import { component$, useComputed$, type QRL } from '@builder.io/qwik'
 
 import type { ListItemStyle, Song } from '~/App'
-import { artistCredits, trackMetadataDestinations } from '~/services/library-destination'
+import { artistCredits, trackMetadataDestinations, type GroupDestination } from '~/services/library-destination'
+import type { CatalogCopy } from '~/services/catalog-groups'
+import type { MusicSource } from '~/services/music-sources'
 import { ArtistCredits } from './ArtistCredits'
 import MetadataLink from './MetadataLink'
 import { TrackSourceIcon } from './MusicSourceIcon'
 import { songDuration, type SongColumnId } from './columns'
+import { CopyChoices } from './CopyChoices'
 import { SONG_ROW_HEIGHT } from './SongTable'
 import { SoundBars } from '../Shared/SoundBars'
 import { Star0 } from '../svg/Star0'
@@ -31,12 +34,34 @@ interface SongRowProps {
   onPlay$: QRL<() => void>
   onRate$?: QRL<(rating: Song['favorRating']) => void>
   onQueue$?: QRL<() => void>
+  sourceGutter?: boolean
+  playingSourceId?: string
+  copies?: { origins: CatalogCopy[]; sources: MusicSource[] }
+  artistDestination?: GroupDestination
+  albumDestination?: GroupDestination
+  onPlayCopy$?: QRL<(copy: CatalogCopy) => void>
 }
 
 export const SongRow = component$<SongRowProps>(
-  ({ index, song, columns, style, playing, selected, onPlay$, onRate$, onQueue$ }) => {
+  ({
+    index,
+    song,
+    columns,
+    style,
+    playing,
+    selected,
+    onPlay$,
+    onRate$,
+    onQueue$,
+    sourceGutter,
+    playingSourceId,
+    copies,
+    artistDestination,
+    albumDestination,
+    onPlayCopy$,
+  }) => {
     const nextRating = useComputed$(() => ((song.favorRating + 1) % 3) as Song['favorRating'])
-    const destinations = useComputed$(() => trackMetadataDestinations(song))
+    const albumLink = useComputed$(() => albumDestination ?? trackMetadataDestinations(song).album)
 
     return (
       <div
@@ -51,9 +76,11 @@ export const SongRow = component$<SongRowProps>(
         <span role="cell">
           <SoundBars show={Boolean(playing)} />
         </span>
-        <span role="cell" class="songs-source">
-          <TrackSourceIcon id={song.id} />
-        </span>
+        {sourceGutter !== false && (
+          <span role="cell" class="songs-source">
+            <TrackSourceIcon id={song.id} />
+          </span>
+        )}
         {columns.map((column) => (
           <span key={column} role="cell" class="songs-cell" data-column={column}>
             {column === 'title' && (
@@ -68,17 +95,26 @@ export const SongRow = component$<SongRowProps>(
               </button>
             )}
 
-            {column === 'artist' && <ArtistCredits credits={artistCredits(song)} class="truncate" fallback="-" />}
+            {column === 'artist' && (
+              <ArtistCredits
+                credits={
+                  artistDestination ? [{ name: song.artist, destination: artistDestination }] : artistCredits(song)
+                }
+                class="truncate"
+                fallback="-"
+              />
+            )}
 
             {column === 'album' &&
-              (destinations.value.album ? (
-                <MetadataLink destination={destinations.value.album} class="truncate" title={`Open ${song.album}`}>
+              (albumLink.value ? (
+                <MetadataLink destination={albumLink.value} class="truncate" title={`Open ${song.album}`}>
                   {song.album}
                 </MetadataLink>
               ) : (
                 <span class="truncate">{song.album || '-'}</span>
               ))}
             {column === 'duration' && songDuration(song.duration)}
+            {column === 'source' && <TrackSourceIcon id={playingSourceId || song.id} />}
             {column === 'track' && (song.trackNumber || '-')}
             {column === 'hertz' && (song.sampleRate || '-')}
             {column === 'date' && (song.date || '-')}
@@ -119,6 +155,9 @@ export const SongRow = component$<SongRowProps>(
                   <path d="M4 6h12M4 11h12M4 16h7M17 14v8M13 18h8" />
                 </svg>
               </button>
+            )}
+            {column === 'queue' && copies && copies.origins.length > 1 && (
+              <CopyChoices name={song.title} copies={copies.origins} sources={copies.sources} onPlay$={onPlayCopy$} />
             )}
           </span>
         ))}

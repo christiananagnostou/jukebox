@@ -7,6 +7,7 @@ import {
   cancelLibraryRefresh,
   isLibraryRefreshActive,
   libraryRefreshProgress,
+  libraryRefreshSummary,
   listLibraryRefreshes,
   listLibraryRoots,
   setLibraryRootEnabled,
@@ -164,6 +165,15 @@ describe('library refresh presentation', () => {
   it('uses preparation progress when it exists', () => {
     expect(libraryRefreshProgress(refresh('running'))).toEqual({ processed: 12, total: 0 })
     expect(libraryRefreshProgress(refresh('preparing', true))).toEqual({ processed: 7, total: 10 })
+  })
+
+  it('reports what the last successful refresh did', () => {
+    expect(libraryRefreshSummary(refresh('failed'))).toBeUndefined()
+    const finished = refresh('completed')
+    expect(libraryRefreshSummary(finished)).toBe('Checked 12 audio files. Library is up to date.')
+    expect(libraryRefreshSummary({ ...finished, scan: { ...finished.scan, discovered: 1, updated: 1 } })).toBe(
+      'Checked 1 audio file. Library updated.'
+    )
   })
 
   it('maps watcher states to concise labels', () => {
