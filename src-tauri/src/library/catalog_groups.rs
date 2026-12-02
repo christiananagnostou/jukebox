@@ -795,7 +795,12 @@ impl LibraryState {
                         name: album.name.clone(),
                         artist: album.credit.clone(),
                         artist_id: index.artist_id(&album.artists, &album.credit),
-                        year: album.year,
+                        year: album.year.or_else(|| {
+                            selection
+                                .members()
+                                .iter()
+                                .find_map(|&copy| index.copies.albums[copy].year)
+                        }),
                         track_count: distinct_count(
                             &track_members,
                             &index.track_groups,

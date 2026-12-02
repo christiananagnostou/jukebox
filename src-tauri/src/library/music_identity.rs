@@ -161,6 +161,9 @@ pub(super) struct EditionEvidence {
 
 impl EditionEvidence {
     pub fn matches(&self, other: &Self) -> bool {
+        if matches!((self.year, other.year), (Some(left), Some(right)) if left != right) {
+            return false;
+        }
         if let (Some(left), Some(right)) = (&self.release_id, &other.release_id) {
             return left == right;
         }
@@ -168,8 +171,7 @@ impl EditionEvidence {
             || self.credit.is_empty()
             || self.title != other.title
             || self.credit != other.credit
-            || self.year.is_none()
-            || self.year != other.year
+            || (self.year.is_none() && other.year.is_none())
             || !self.complete
             || !other.complete
             || self.tracks.len() != other.tracks.len()
@@ -281,6 +283,10 @@ mod tests {
         copy.tracks.swap(0, 1);
         copy.year = Some(2017);
         assert!(!original.matches(&copy));
+        copy.year = None;
+        assert!(original.matches(&copy));
+        assert!(copy.matches(&original));
+        assert!(!copy.matches(&copy));
         copy.year = Some(2003);
         copy.tracks[1].title = "evening live".into();
         assert!(!original.matches(&copy));
@@ -298,6 +304,8 @@ mod tests {
         copy.release_id = original.release_id.clone();
         copy.tracks.pop();
         assert!(original.matches(&copy));
+        copy.year = Some(2017);
+        assert!(!original.matches(&copy));
         copy.tracks[0].recording_id = Some("recording-b".into());
         assert!(!original.tracks[0].matches(&copy.tracks[0]));
     }

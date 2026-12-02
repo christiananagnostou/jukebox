@@ -388,26 +388,26 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
         let source = state.session(true).await.unwrap().source_id("a1");
         state.catalog = Some(catalog::Catalog::new(library.clone()));
 
-        for (id, title, folder, year, track, identity) in [
-            ("local-a", "Café de Rosas", "release", "2001", 1, "{}"),
-            ("local-b", "First Light", "release", "2001", 2, "{}"),
-            ("local-c", "Café de Rosas", "bonus", "1999", 1, "{}"),
-            ("local-d", "A different song", "bonus", "1999", 2, "{}"),
+        for (id, title, folder, year, track, compilation) in [
+            ("local-a", "Café de Rosas", "release", "2001", 1, true),
+            ("local-b", "First Light", "release", "1998", 2, true),
+            ("local-c", "Café de Rosas", "bonus", "1999", 1, false),
+            ("local-d", "A different song", "bonus", "1999", 2, false),
         ] {
             sqlx::query(
                 "INSERT INTO songs
                  (id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
                   trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating,
-                  dateAdded, visualsPath, music_identity)
-                 VALUES (?, ?, 'track.flac', ?, 'Café de Rosas', 'Alina Verdán', '', 0, 0, ?, '',
-                         2, ?, 'flac', '2:00', '44100', 1, 0, 0, '', '', ?)",
+                  dateAdded, visualsPath)
+                 VALUES (?, ?, 'track.flac', ?, 'Café de Rosas', 'Alina Verdán', '', 0, ?, ?, '',
+                         2, ?, 'flac', '2:00', '44100', 1, 0, 0, '', '')",
             )
             .bind(id)
             .bind(format!("/synthetic/{folder}/{id}.flac"))
             .bind(title)
+            .bind(compilation)
             .bind(year)
             .bind(track)
-            .bind(identity)
             .execute(&pool)
             .await
             .unwrap();
@@ -464,6 +464,7 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
         let none = serde_json::Value::Null;
         let artists = read("artists", "alina ver", true, 0, 50, none.clone(), false).await;
         assert_eq!(artists["total"], 1);
+        assert_eq!(artists["items"][0]["trackCount"], 4);
         let artist = serde_json::json!({"kind":"artist", "id":artists["items"][0]["id"]});
         let albums = read("albums", "", true, 0, 1, artist.clone(), false).await;
         assert_eq!(albums["total"], 2);
@@ -473,6 +474,8 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
         assert_eq!(editions[0]["year"], 1999);
         assert_eq!(editions[0]["copies"].as_array().unwrap().len(), 1);
         let original = editions[1];
+        assert_eq!(original["year"], 2001);
+        assert_eq!(original["artist"], "Alina Verdán");
         assert_eq!(original["copies"].as_array().unwrap().len(), 2);
         assert_eq!(original["copies"][0]["sourceId"], "local");
         assert_eq!(original["copies"][1]["sourceId"], source);
