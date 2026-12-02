@@ -1,4 +1,4 @@
-name: Ubuntu Tauri benchmark
+name: Ubuntu packaging overlap benchmark
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ubuntu-rpm-pairs-${{ github.ref }}
+  group: ubuntu-overlap-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -15,8 +15,59 @@ env:
   RUST_TOOLCHAIN: '1.93.0'
 
 jobs:
-  rpm:
-    name: Compare RPM compression on one binary
+  tauri:
+    name: Ubuntu serial control
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev \
+            pkg-config \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+      - name: Install dependencies
+        run: npm ci
+      - name: Rust format check
+        run: cargo fmt --all -- --check
+        working-directory: src-tauri
+      - name: Build embedded mobile Qwik assets
+        run: npm run build.mobile
+      - name: Rust tests
+        run: cargo test --locked
+        working-directory: src-tauri
+      - name: Rust lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: src-tauri
+      - name: Tauri build
+        run: npm run tauri build
+      - name: Verify all Linux packages and portability
+        run: |
+          bundle=src-tauri/target/release/bundle
+          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+          npm run check:bundle-portability -- src-tauri/target/release/Jukebox "$bundle"
+
+  overlap:
+    name: Ubuntu overlapping Rust checks and bundles
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -49,69 +100,27 @@ jobs:
             src-tauri -> target
       - name: Install dependencies
         run: npm ci
-      - name: Compile portable release binary once
+      - name: Rust format check
+        run: cargo fmt --all -- --check
+        working-directory: src-tauri
+      - name: Tauri build (Ubuntu)
         run: npm run tauri build -- --no-bundle
-      - name: Time three pairs from the same binary
+      - name: Package and verify Ubuntu
         run: |
-          bundle_dir=src-tauri/target/release/bundle/rpm
-          for sample in 1 2 3; do
-            if test "$sample" = 2; then order="zstd gzip"; else order="gzip zstd"; fi
-            for method in $order; do
-              if test "$method" = zstd; then
-                set -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}'
-              else
-                set --
-              fi
-              /usr/bin/time -f "rpm $method sample=$sample seconds=%e" npm run tauri bundle -- --bundles rpm "$@"
-              set -- "$bundle_dir"/*.rpm
-              test "$#" = 1
-              mv "$1" "$RUNNER_TEMP/jukebox-$method-$sample.rpm"
-            done
-          done
-      - name: Compare unpacked RPM payloads
+          npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+          bundle_pid=$!
+          rust_status=0
+          (
+            cd src-tauri &&
+              cargo test --locked &&
+              cargo clippy --locked --all-targets -- -D warnings
+          ) || rust_status=$?
+          bundle_status=0
+          wait "$bundle_pid" || bundle_status=$?
+          test "$rust_status" -eq 0
+          test "$bundle_status" -eq 0
+      - name: Verify all Linux packages and portability
         run: |
-          python3 - "$RUNNER_TEMP" <<'PYCODE'
-          from pathlib import Path
-          import gzip, hashlib, struct, subprocess, sys
-
-          def files(path, compressor):
-              data = path.read_bytes()
-              offset = 96
-              for padding in (True, False):
-                  assert data[offset:offset+4] == bytes.fromhex("8eade801")
-                  indexes, length = struct.unpack_from(">II", data, offset + 8)
-                  offset += 16 + 16 * indexes + length
-                  if padding:
-                      offset += -offset % 8
-              payload = data[offset:]
-              if compressor == "gzip":
-                  assert payload[:2] == bytes.fromhex("1f8b")
-                  archive = gzip.decompress(payload)
-              else:
-                  assert payload[:4] == bytes.fromhex("28b52ffd")
-                  archive = subprocess.run(["zstd", "-qdc"], input=payload, capture_output=True, check=True).stdout
-              records = {}
-              offset = 0
-              while True:
-                  assert archive[offset:offset+6] in (b"070701", b"070702")
-                  entries = [int(archive[i:i+8], 16) for i in range(offset+6, offset+110, 8)]
-                  offset += 110
-                  name = archive[offset:offset + entries[11] - 1]
-                  if name == b"TRAILER!!!":
-                      break
-                  offset += entries[11]
-                  offset += -offset % 4
-                  content = archive[offset:offset+entries[6]]
-                  records[name] = (*entries[1:4], hashlib.sha256(content).hexdigest())
-                  offset += len(content)
-                  offset += -offset % 4
-              return records
-
-          root = Path(sys.argv[1])
-          for sample in range(1, 4):
-              baseline = root / f"jukebox-gzip-{sample}.rpm"
-              candidate = root / f"jukebox-zstd-{sample}.rpm"
-              original_files = files(baseline, "gzip")
-              assert original_files and original_files == files(candidate, "zstd")
-              print(f"sample {sample}: {len(original_files)} identical payload entries, {baseline.stat().st_size} -> {candidate.stat().st_size} bytes")
-          PYCODE
+          bundle=src-tauri/target/release/bundle
+          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+          npm run check:bundle-portability -- src-tauri/target/release/Jukebox "$bundle"
