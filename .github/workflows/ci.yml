@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -35,7 +35,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: false
+          key: ${{ matrix.os == 'macos-26' && 'macos-26' || '' }}
+          save-if: ${{ matrix.os == 'macos-26' }}
           workspaces: |
             src-tauri -> target
       - name: Install dependencies
@@ -53,7 +54,7 @@ jobs:
         run: time npm run tauri build
       - name: Verify baseline packages
         run: |
-          lipo -verify_arch arm64 src-tauri/target/release/bundle/macos/Jukebox.app/Contents/MacOS/Jukebox
+          lipo src-tauri/target/release/bundle/macos/Jukebox.app/Contents/MacOS/Jukebox -verify_arch arm64
           hdiutil verify src-tauri/target/release/bundle/dmg/*_aarch64.dmg
           npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
           stat -f '%z %N' src-tauri/target/release/Jukebox src-tauri/target/release/bundle/dmg/*_aarch64.dmg
@@ -81,7 +82,7 @@ jobs:
           test "$bundle_status" -eq 0
       - name: Verify candidate packages
         run: |
-          lipo -verify_arch arm64 src-tauri/target/release/bundle/macos/Jukebox.app/Contents/MacOS/Jukebox
+          lipo src-tauri/target/release/bundle/macos/Jukebox.app/Contents/MacOS/Jukebox -verify_arch arm64
           hdiutil verify src-tauri/target/release/bundle/dmg/*_aarch64.dmg
           npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
           stat -f '%z %N' src-tauri/target/release/Jukebox src-tauri/target/release/bundle/dmg/*_aarch64.dmg
