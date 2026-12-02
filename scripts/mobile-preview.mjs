@@ -27,6 +27,56 @@ const jellyfinTracks = [0, 1].map((i) => ({
   duration: '0:30',
   trackNumber: i + 1,
 }))
+const jellyfinAlbum = {
+  id: `${jellyfinSource}_aa`,
+  name: 'Server album',
+  kind: 'albums',
+  artist: 'Server artist',
+}
+const jellyfinArtist = { ...jellyfinAlbum, id: `${jellyfinSource}_ab`, name: 'Server artist', kind: 'artists' }
+const matchesTerms = (query, ...fields) =>
+  query.split(/\s+/).every((term) => fields.join(' ').toLowerCase().includes(term))
+function jellyfinPage(kind, q, offset = 0, limit = 50) {
+  if (indexing && q) return { items: [], total: 0, indexing: true }
+  const songs = jellyfinTracks.filter((song) => matchesTerms(q, song.name, song.album, song.artist))
+  const album = songs.length || matchesTerms(q, jellyfinAlbum.name, jellyfinAlbum.artist)
+  const artist = songs.length || matchesTerms(q, jellyfinArtist.name)
+  const matches =
+    kind === 'tracks' ? songs : kind === 'albums' ? (album ? [jellyfinAlbum] : []) : artist ? [jellyfinArtist] : []
+  return { items: matches.slice(offset, offset + limit), total: matches.length, revision: 1 }
+}
+function localPage(kind, q, offset = 0, limit = 50, artist = null) {
+  const library = largeLibrary ? tracks : tracks.slice(0, 6)
+  const songs = library.filter((track) => matchesTerms(q, track.title, track.album, track.artist))
+  if (kind === 'tracks')
+    return {
+      items: songs.slice(offset, offset + limit),
+      nextCursor: offset + limit < songs.length ? String(offset + limit) : null,
+      revision: 1,
+    }
+  const matches =
+    kind === 'artists'
+      ? [...new Set(songs.map((song) => song.artist))].map((name) => ({
+          name,
+          value: name,
+          albumCount: 1,
+          trackCount: library.filter((track) => track.artist === name).length,
+        }))
+      : songs.some((song) => !artist || artist === song.artist) || (!artist && matchesTerms(q, 'Together'))
+        ? [
+            {
+              name: 'Together',
+              value: 'Together',
+              artist: 'Various Artists',
+              artistValue: '',
+              date: '2026',
+              trackCount: library.length,
+              isCompilation: true,
+            },
+          ]
+        : []
+  return { items: matches.slice(offset, offset + limit), total: matches.length, revision: 1 }
+}
 const wave = Buffer.alloc(44 + 8000 * 2 * 30)
 wave.write('RIFF')
 wave.writeUInt32LE(wave.length - 8, 4)
@@ -43,6 +93,7 @@ wave.writeUInt32LE(wave.length - 44, 40)
 let offline = false
 let jellyfinExpired = false
 let largeLibrary = false
+let indexing = false
 const csp =
   "default-src 'none'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 http
@@ -64,6 +115,11 @@ http
         res.end('ok')
         return
       }
+      if (url.pathname === '/test/jellyfin-index' && req.method === 'POST') {
+        indexing = url.searchParams.get('pending') === '1'
+        res.end('ok')
+        return
+      }
       if (offline) {
         res.writeHead(503)
         res.end('Test host unavailable')
@@ -72,6 +128,28 @@ http
       if (req.method !== 'GET') {
         res.writeHead(405)
         res.end()
+        return
+      }
+      if (url.pathname === '/api/catalog/search') {
+        const kind = url.searchParams.get('kind')
+        const q = (url.searchParams.get('q') ?? '').toLowerCase()
+        if (url.searchParams.get('sources') !== jellyfinSource || !['tracks', 'albums', 'artists'].includes(kind)) {
+          res.writeHead(400)
+          res.end('{}')
+          return
+        }
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('Content-Type', 'application/json')
+        res.end(
+          JSON.stringify({
+            local: localPage(kind, q),
+            jellyfin: {
+              [jellyfinSource]: jellyfinExpired
+                ? { code: 'disconnected', message: 'Jellyfin is disconnected' }
+                : jellyfinPage(kind, q),
+            },
+          })
+        )
         return
       }
       if (url.pathname.startsWith('/api/jellyfin/')) {
@@ -106,26 +184,16 @@ http
             res.end('{}')
             return
           }
-          const items = (
-            kind === 'tracks'
-              ? jellyfinTracks
-              : [
-                  {
-                    id: `${jellyfinSource}_${kind === 'albums' ? 'aa' : 'ab'}`,
-                    name: kind === 'albums' ? 'Server album' : 'Server artist',
-                    kind,
-                    album: '',
-                    artist: 'Server artist',
-                    duration: '',
-                    trackNumber: 0,
-                  },
-                ]
-          ).filter((item) => item.name.toLowerCase().includes(search))
           const album = url.searchParams.get('album')
           const artist = url.searchParams.get('artist')
-          const matches = (!album || album === 'aa') && (!artist || artist === 'ab') ? items : []
+          const offset = Number(url.searchParams.get('offset') ?? 0)
+          const limit = Number(url.searchParams.get('limit') ?? 50)
+          const matches =
+            (!album || album === 'aa') && (!artist || artist === 'ab')
+              ? jellyfinPage(kind, search, offset, limit)
+              : { items: [], total: 0, revision: 1 }
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify({ items: matches, total: matches.length }))
+          res.end(JSON.stringify(matches))
           return
         }
       }
@@ -152,43 +220,18 @@ http
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('x-jukebox-catalog-revision', '1')
         const q = (url.searchParams.get('q') || '').toLowerCase()
+        const limit = Number(url.searchParams.get('limit') || 50)
         if (url.pathname === '/api/tracks') {
-          const matches = (largeLibrary ? tracks : tracks.slice(0, 6)).filter((track) =>
-            track.title.toLowerCase().includes(q)
-          )
           const offset = Number(url.searchParams.get('cursor') || 0)
-          const limit = Number(url.searchParams.get('limit') || 50)
-          if (offset + limit < matches.length) res.setHeader('x-jukebox-next-cursor', String(offset + limit))
-          res.end(JSON.stringify(matches.slice(offset, offset + limit)))
+          const { items, nextCursor } = localPage('tracks', q, offset, limit)
+          if (nextCursor) res.setHeader('x-jukebox-next-cursor', nextCursor)
+          res.end(JSON.stringify(items))
           return
         }
+        const offset = Number(url.searchParams.get('offset') || 0)
         res.end(
           JSON.stringify(
-            url.pathname === '/api/artists'
-              ? {
-                  items: 'first artist'.includes(q)
-                    ? [{ name: 'First artist', value: 'First artist', albumCount: 1, trackCount: 6 }]
-                    : [],
-                  total: Number('first artist'.includes(q)),
-                  revision: 1,
-                }
-              : {
-                  items: 'together'.includes(q)
-                    ? [
-                        {
-                          name: 'Together',
-                          value: 'Together',
-                          artist: 'Various Artists',
-                          artistValue: '',
-                          date: '2026',
-                          trackCount: 6,
-                          isCompilation: true,
-                        },
-                      ]
-                    : [],
-                  total: Number('together'.includes(q)),
-                  revision: 1,
-                }
+            localPage(url.pathname.slice('/api/'.length), q, offset, limit, url.searchParams.get('artist'))
           )
         )
         return

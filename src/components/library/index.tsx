@@ -31,7 +31,7 @@ export const CatalogSongs = component$(() => {
   const preferenceError = useSignal('')
   const actionError = useSignal('')
   const direction = useComputed$(() => (store.sorting === 'title-desc' ? 'desc' : 'asc'))
-  const { layout, state, sources, query, pending, errors, loadRange, refresh } = useCombinedCatalog<Song>(
+  const { layout, state, sources, query, pending, indexing, errors, loadRange, refresh } = useCombinedCatalog<Song>(
     $(async (source, request) =>
       source.kind === 'local'
         ? await queryTracks({ ...catalogQuery(request.q, request.sort), offset: request.offset, limit: request.limit })
@@ -203,6 +203,7 @@ export const CatalogSongs = component$(() => {
         state={state}
         onRetry$={refresh}
         pending={pending.value}
+        indexing={indexing.value}
         count={count.value}
         noun="songs"
         search={query.value.q}

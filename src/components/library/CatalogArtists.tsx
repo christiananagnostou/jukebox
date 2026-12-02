@@ -32,31 +32,32 @@ export const CatalogArtists = component$(() => {
   const store = useContext(StoreContext)
   const navigate = useNavigate()
   const direction = useComputed$(() => (store.sorting === 'artist-desc' ? 'desc' : 'asc'))
-  const { state, layout, sources, query, pending, errors, loadRange, refresh } = useCombinedCatalog<CatalogArtist>(
-    $(async (source, request) => {
-      if (source.kind === 'jellyfin') {
-        return queryJellyfinCatalog(source, 'artists', request, (artist) => ({
-          key: artist.id,
-          name: artist.name,
-          source: source.kind,
-          destination: jellyfinDestination('artist', artist.id),
-        }))
-      }
-      const page = await queryArtists(request)
-      return {
-        ...page,
-        items: page.items.map((artist) => ({
-          key: artist.value,
-          name: artist.name,
-          source: source.kind,
-          trackCount: artist.trackCount,
-          destination: artistDestination(artist.value),
-        })),
-      }
-    }),
-    direction,
-    { noun: 'artists' }
-  )
+  const { state, layout, sources, query, pending, indexing, errors, loadRange, refresh } =
+    useCombinedCatalog<CatalogArtist>(
+      $(async (source, request) => {
+        if (source.kind === 'jellyfin') {
+          return queryJellyfinCatalog(source, 'artists', request, (artist) => ({
+            key: artist.id,
+            name: artist.name,
+            source: source.kind,
+            destination: jellyfinDestination('artist', artist.id),
+          }))
+        }
+        const page = await queryArtists(request)
+        return {
+          ...page,
+          items: page.items.map((artist) => ({
+            key: artist.value,
+            name: artist.name,
+            source: source.kind,
+            trackCount: artist.trackCount,
+            destination: artistDestination(artist.value),
+          })),
+        }
+      }),
+      direction,
+      { noun: 'artists' }
+    )
   const scope = useComputed$(() => JSON.stringify([query.value, sources.value.map(({ id }) => id)]))
   const total = useComputed$(() => layout.value.total)
   const { cursor } = useCatalogCursor(
@@ -84,6 +85,7 @@ export const CatalogArtists = component$(() => {
         state={state}
         onRetry$={refresh}
         pending={pending.value}
+        indexing={indexing.value}
         count={total.value}
         noun="artists"
         search={query.value.q}

@@ -129,7 +129,15 @@ const LibrarySection = component$<{ section: SourceSection; view: View; preview:
             Loading…
           </p>
         )}
-        {read.state === 'ready' && !page?.rows.length && (
+        {read.state === 'ready' && page?.indexing && (
+          <div class="library-message">
+            <span role="status">Jellyfin is building its search index.</span>
+            <button class="quiet-action" type="button" onClick$={() => runtime.value?.library.retry(source.id)}>
+              Check results
+            </button>
+          </div>
+        )}
+        {read.state === 'ready' && !page?.indexing && !page?.rows.length && (
           <p class="library-message">No matching {view === 'tracks' ? 'songs' : view}.</p>
         )}
         {read.state === 'error' && (

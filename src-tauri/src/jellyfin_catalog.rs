@@ -299,6 +299,7 @@ impl Catalog {
             items,
             total,
             revision: Some(snapshot),
+            indexing: false,
         }))
     }
 }

@@ -8,6 +8,7 @@ export const CatalogFeedback = component$<{
   state: Record<string, Pick<AggregateCatalogState<unknown>, 'error'>>
   onRetry$: QRL<(source: MusicSource) => void>
   pending: boolean
+  indexing: boolean
   count: number
   noun: 'songs' | 'albums' | 'artists'
   search: string
@@ -23,11 +24,16 @@ export const CatalogFeedback = component$<{
         </button>
       </div>
     ))}
+    {props.indexing && (
+      <p class="source-browse-message" role="status">
+        Jellyfin is building its search index.
+      </p>
+    )}
     {props.pending ? (
       <span class="sr-only" role="status">
         Loading {props.noun}…
       </span>
-    ) : props.count === 0 && props.errors.length === 0 ? (
+    ) : props.count === 0 && props.errors.length === 0 && !props.indexing ? (
       <p class="source-browse-message">
         {props.search ? `No ${props.noun} match your search.` : `No ${props.noun} available.`}
       </p>

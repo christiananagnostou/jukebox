@@ -74,6 +74,7 @@ export interface AggregatePage<Item> {
 
 export interface LiveOffsetPage<Item> {
   kind: 'live'
+  indexing?: boolean
   items: Item[]
   itemIds: string[]
   total: number
@@ -320,7 +321,10 @@ interface OffsetQuery {
   offset: number
 }
 
-export type AggregateCatalogSnapshot<Item> = Pick<AggregateCatalogState<Item>, 'pages' | 'total' | 'revision'> & {
+export type AggregateCatalogSnapshot<Item> = Pick<
+  AggregateCatalogState<Item>,
+  'pages' | 'total' | 'revision' | 'indexing'
+> & {
   liveIdsByPage?: Record<string, string[]>
 }
 
@@ -363,6 +367,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
       pages: { ...this.state.pages },
       revision: this.state.revision,
       total: this.state.total,
+      indexing: this.state.indexing,
       liveIdsByPage: Object.fromEntries(this.liveIdsByPage),
     }
   }
@@ -373,6 +378,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.state.pages = { ...snapshot.pages }
     this.state.revision = snapshot.revision
     this.state.total = snapshot.total
+    this.state.indexing = snapshot.indexing
   }
 
   refresh(start: number, end: number): Promise<void> {
@@ -448,6 +454,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
           this.state.revision = page.revision
         }
 
+        this.state.indexing = 'kind' in page && page.indexing
         this.state.pages[pageKey] = page.items
         this.state.total = page.total
       }
@@ -480,6 +487,7 @@ export class OffsetPager<Item, Query extends OffsetQuery> {
     this.liveIdsByPage.clear()
     this.state.error = ''
     this.state.pages = {}
+    this.state.indexing = false
     this.state.revision = 0
     this.state.status = 'loading'
     this.state.total = 0

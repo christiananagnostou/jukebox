@@ -9,7 +9,7 @@ import {
   resolveMusicScope,
 } from '../services/music-sources'
 import type { MusicScope, MusicSource } from '../services/music-sources'
-import { CatalogError, MobileCatalog } from './catalog'
+import { CatalogError, MobileCatalog, type MixedSearchPage } from './catalog'
 import { destinationSourceId } from './model'
 import type { BrowseLocation, CatalogRow, LibraryModel, SectionRead, View } from './model'
 
@@ -20,6 +20,7 @@ export class LibraryController {
   private catalog
   private disposed = false
   private reads = new Map<string, AbortController>()
+  private searchRead?: AbortController
   private discovery?: AbortController
   private history: Frame[] = []
   private indexes = new Map<string, Map<string, number>>()
@@ -153,7 +154,7 @@ export class LibraryController {
     const query = [...value.trim()].slice(0, LIBRARY_SEARCH_MAX_LENGTH).join('')
     if (query === this.state.query) return
     this.state.query = query
-    return this.restart()
+    return this.restart(true)
   }
 
   refresh() {
@@ -168,6 +169,7 @@ export class LibraryController {
 
   retry(id: string) {
     const section = this.state.sections.find(({ source }) => source.id === id)
+    if (section?.read.state === 'ready' && section.read.page.indexing) return this.read(section.source, 'refresh')
     if (section?.read.state !== 'error') return
     this.catalog.invalidate(section.source)
     return this.read(section.source, section.read.retry)
@@ -214,12 +216,26 @@ export class LibraryController {
     this.cancelReads(targetIds)
     for (const id of this.indexes.keys()) if (!targetIds.has(id)) this.indexes.delete(id)
     this.state.sections = expected.map((source) => previous.get(source.id) ?? { source, read: { state: 'loading' } })
-    return Promise.all(
-      expected.flatMap((source) => (mode === 'refresh' || !previous.has(source.id) ? [this.read(source, mode)] : []))
-    )
+    const pending = expected.filter((source) => mode === 'refresh' || !previous.has(source.id))
+    const { location, query, view } = this.state
+    const remote = pending.filter((source) => source.kind === 'jellyfin')
+    if (query && location.kind === 'catalog' && remote.length && pending.some((source) => source.kind === 'local')) {
+      this.searchRead?.abort()
+      const request = new AbortController()
+      this.searchRead = request
+      const batch = this.catalog
+        .search(remote, view, query, request.signal)
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.searchRead === request) this.searchRead = undefined
+        })
+      return Promise.all(pending.map((source) => this.read(source, mode, batch)))
+    }
+    return Promise.all(pending.map((source) => this.read(source, mode)))
   }
 
   private cancelReads(keep?: Set<string>) {
+    if (!keep) this.searchRead?.abort()
     for (const [id, request] of this.reads) {
       if (keep?.has(id)) continue
       request.abort()
@@ -244,7 +260,7 @@ export class LibraryController {
     if (section) section.read = read
   }
 
-  private async read(source: MusicSource, mode: Read): Promise<void> {
+  private async read(source: MusicSource, mode: Read, batch?: Promise<MixedSearchPage | undefined>): Promise<void> {
     const s = this.state
     const id = source.id
     const section = s.sections.find(({ source }) => source.id === id)
@@ -260,12 +276,11 @@ export class LibraryController {
       previous ? { state: mode === 'append' ? 'paging' : 'refreshing', page: previous } : { state: 'loading' }
     )
     try {
-      const page = await this.catalog.page(
-        source,
-        { location: s.location, view: s.view, search: s.query },
-        next,
-        request.signal
-      )
+      const shared = batch && (await batch)
+      if (!current()) return
+      const page = shared
+        ? this.catalog.searchPage(shared, source, s.view)
+        : await this.catalog.page(source, { location: s.location, view: s.view, search: s.query }, next, request.signal)
       if (!current()) return
       const indexes = next ? this.indexes.get(id) : undefined
       const overlaps = page.rows.some(({ key }) => indexes?.has(key))
@@ -300,7 +315,7 @@ export class LibraryController {
         state: 'error',
         message: error instanceof CatalogError ? error.message : 'Could not load the library.',
         retry: denied || mode !== 'append' ? 'refresh' : 'append',
-        page: denied ? undefined : previous,
+        page: denied || previous?.indexing ? undefined : previous,
       })
       if (denied) {
         this.indexes.delete(id)

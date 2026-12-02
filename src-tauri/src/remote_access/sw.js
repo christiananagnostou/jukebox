@@ -79,6 +79,22 @@ const networkWithFallback = async (request, cacheName, limit, offline = false) =
   }
 }
 
+const rememberLocalSearch = async (url, response) => {
+  const kind = url.searchParams.get('kind')
+  if (!response.ok || !['tracks', 'albums', 'artists'].includes(kind)) return
+  const { local } = await response.json()
+  if (!Array.isArray(local?.items) || !Number.isSafeInteger(local.revision)) return
+  const params = new URLSearchParams({ limit: '50', q: url.searchParams.get('q') ?? '' })
+  const headers = {}
+  if (kind === 'tracks') {
+    headers['x-jukebox-catalog-revision'] = String(local.revision)
+    if (local.nextCursor) headers['x-jukebox-next-cursor'] = local.nextCursor
+  } else params.set('offset', '0')
+  const cache = await caches.open(LIBRARY_CACHE)
+  await cache.put(`/api/${kind}?${params}`, Response.json(kind === 'tracks' ? local.items : local, { headers }))
+  await trimCache(cache, 40)
+}
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return
@@ -99,6 +115,10 @@ self.addEventListener('fetch', (event) => {
         return fetch(event.request)
       })()
     )
+  } else if (url.pathname === '/api/catalog/search') {
+    const response = fetch(event.request)
+    event.waitUntil(response.then((page) => rememberLocalSearch(url, page.clone())).catch(() => {}))
+    event.respondWith(response)
   } else if (/^\/api\/(tracks|albums|artists)$/.test(url.pathname)) {
     event.respondWith(networkWithFallback(event.request, LIBRARY_CACHE, 40, true))
   } else if (url.pathname === '/api/artwork' || /^\/api\/tracks\/[^/]+\/artwork$/.test(url.pathname)) {

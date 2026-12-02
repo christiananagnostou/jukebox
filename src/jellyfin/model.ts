@@ -53,6 +53,7 @@ export interface JellyfinQuery {
 export interface JellyfinPage {
   items: JellyfinItem[]
   total: number
+  indexing?: boolean
   revision?: number
 }
 

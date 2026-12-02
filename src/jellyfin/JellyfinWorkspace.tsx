@@ -60,7 +60,7 @@ import { JellyfinWorkspaceContext } from './workspace'
 const DETAIL_LOADING_DELAY_MS = 200
 
 function emptyCatalog(): AggregateCatalogState<JellyfinItem> {
-  return { error: '', pages: {}, revision: 0, status: 'loading', total: 0 }
+  return { error: '', pages: {}, revision: 0, status: 'loading', total: 0, indexing: false }
 }
 
 export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((props) => {
@@ -658,7 +658,12 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           connection.connected &&
           state.library &&
           state.viewKey === jellyfinScopeKey(state) &&
-          catalog.total === 0 && (
+          catalog.total === 0 &&
+          (catalog.indexing ? (
+            <p class="source-browse-message" role="status">
+              Jellyfin is building its search index.
+            </p>
+          ) : (
             <div class="jellyfin-empty">
               <h2>{state.search ? 'No matching music' : 'No music here yet'}</h2>
               <p>{state.search ? 'Try a different search.' : 'Check this collection in Jellyfin.'}</p>
@@ -668,7 +673,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                 </button>
               )}
             </div>
-          )}
+          ))}
         {showResults && (
           <div class="jellyfin-virtual-results">
             {state.kind === 'albums' ? (

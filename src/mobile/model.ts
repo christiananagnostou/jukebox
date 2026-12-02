@@ -44,6 +44,7 @@ export interface BrowsePage {
   revision: string
   total?: number
   offline: boolean
+  indexing?: boolean
 }
 
 export type SectionRead =
