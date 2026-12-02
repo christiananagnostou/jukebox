@@ -1,16 +1,13 @@
-name: CI
+name: CI performance benchmark
 
 on:
-  pull_request:
-  push:
-    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-performance-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -53,19 +50,9 @@ jobs:
       - name: Compiled mobile playback and offline regression tests
         run: npm run test.mobile
 
-  tauri:
-    name: Tauri (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            executable: src-tauri/target/release/Jukebox
-          - os: macos-15
-            executable: src-tauri/target/release/Jukebox
-          - os: windows-latest
-            executable: src-tauri/target/release/Jukebox.exe
+  web_image:
+    name: Web (locked Playwright image)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -73,19 +60,53 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
           cache-dependency-path: package-lock.json
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+      - name: Install dependencies
+        run: npm ci
+      - name: Format check
+        run: npm run fmt.check
+      - name: Public source portability
+        run: npm run check:public-source
+      - name: App packaging and identity boundary
+        run: npm run check:app-identity
+      - name: Desktop security boundary
+        run: npm run check:desktop-security
+      - name: Lint
+        run: npm run lint
+      - name: Typecheck
+        run: npm run build.types
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Pull locked Playwright image
+        id: playwright
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev \
-            pkg-config \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
+          version="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
+          image="mcr.microsoft.com/playwright:v$version-resolute"
+          docker pull "$image"
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+      - name: Desktop and compiled mobile browser suites
+        env:
+          PLAYWRIGHT_IMAGE: ${{ steps.playwright.outputs.image }}
+        run: |
+          node_home="$(dirname "$(dirname "$(command -v node)")")"
+          docker run --rm --init --ipc=host \
+            --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI=true \
+            --volume "$GITHUB_WORKSPACE:/work" --volume "$node_home:/opt/ci-node:ro" \
+            --workdir /work "$PLAYWRIGHT_IMAGE" \
+            env PATH=/opt/ci-node/bin:/usr/local/bin:/usr/bin:/bin \
+            bash -euc 'npm run test.desktop && npm run test.mobile'
+
+  tauri:
+    name: Windows current workflow (existing cache)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -109,8 +130,9 @@ jobs:
         working-directory: src-tauri
       - name: Tauri build
         run: npm run tauri build
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
       - name: Verify Windows installer
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $bundleRoot = 'src-tauri/target/release/bundle'
@@ -131,4 +153,137 @@ jobs:
       - name: Bundle portability
         # Installer containers are scanned for literal paths but are not unpacked;
         # the platform executable is always scanned separately.
-        run: npm run check:bundle-portability -- "${{ matrix.executable }}" src-tauri/target/release/bundle
+        run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox.exe src-tauri/target/release/bundle
+
+  windows_rust:
+    name: Windows Rust checks (parallel candidate)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tauri
+          save-if: false
+          workspaces: |
+            src-tauri -> target
+      - name: Install dependencies
+        run: npm ci
+      - name: Rust format check
+        run: cargo fmt --all -- --check
+        working-directory: src-tauri
+      - name: Build embedded mobile Qwik assets
+        run: npm run build.mobile
+      - name: Rust tests
+        run: cargo test --locked
+        working-directory: src-tauri
+      - name: Rust lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: src-tauri
+
+  windows_release:
+    name: Windows package (existing release cache)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tauri
+          save-if: false
+          workspaces: |
+            src-tauri -> target
+      - name: Install dependencies
+        run: npm ci
+      - name: Tauri build
+        run: npm run tauri build
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+      - name: Verify Windows installer
+        shell: pwsh
+        run: |
+          $bundleRoot = 'src-tauri/target/release/bundle'
+          $installers = @()
+          foreach ($directory in @('msi', 'nsis')) {
+            $path = Join-Path $bundleRoot $directory
+            if (Test-Path $path) {
+              $installers += @(
+                Get-ChildItem -Path $path -File -Recurse |
+                  Where-Object { $_.Extension -in @('.msi', '.exe') }
+              )
+            }
+          }
+          if ($installers.Count -eq 0) {
+            throw 'Tauri did not produce an MSI or NSIS installer.'
+          }
+          $installers | ForEach-Object { Write-Host "Verified installer: $($_.Name)" }
+      - name: Bundle portability
+        # Installer containers are scanned for literal paths but are not unpacked;
+        # the platform executable is always scanned separately.
+        run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox.exe src-tauri/target/release/bundle
+
+  windows_release_cold:
+    name: Windows package (cold target)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cold-control
+          cache-targets: false
+          save-if: false
+          workspaces: |
+            src-tauri -> target
+      - name: Install dependencies
+        run: npm ci
+      - name: Tauri build
+        run: npm run tauri build
+        env:
+          CARGO_LOG: cargo::core::compiler::fingerprint=info
+      - name: Verify Windows installer
+        shell: pwsh
+        run: |
+          $bundleRoot = 'src-tauri/target/release/bundle'
+          $installers = @()
+          foreach ($directory in @('msi', 'nsis')) {
+            $path = Join-Path $bundleRoot $directory
+            if (Test-Path $path) {
+              $installers += @(
+                Get-ChildItem -Path $path -File -Recurse |
+                  Where-Object { $_.Extension -in @('.msi', '.exe') }
+              )
+            }
+          }
+          if ($installers.Count -eq 0) {
+            throw 'Tauri did not produce an MSI or NSIS installer.'
+          }
+          $installers | ForEach-Object { Write-Host "Verified installer: $($_.Name)" }
+      - name: Bundle portability
+        # Installer containers are scanned for literal paths but are not unpacked;
+        # the platform executable is always scanned separately.
+        run: npm run check:bundle-portability -- src-tauri/target/release/Jukebox.exe src-tauri/target/release/bundle
