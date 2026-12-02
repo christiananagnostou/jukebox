@@ -1,6 +1,6 @@
 import { component$ } from '@builder.io/qwik'
 
-import type { ArtistCredit } from '~/services/library-destination'
+import { libraryDestinationHref, type ArtistCredit } from '~/services/library-destination'
 import MetadataLink from './MetadataLink'
 
 export const ArtistCredits = component$<{
@@ -10,7 +10,7 @@ export const ArtistCredits = component$<{
 }>((props) => (
   <span class={props.class}>
     {props.credits.map((credit, index) => (
-      <span key={index}>
+      <span key={`${index}:${credit.destination ? libraryDestinationHref(credit.destination) : credit.name}`}>
         {index > 0 && ', '}
         {credit.destination ? (
           <MetadataLink destination={credit.destination} title={`Open ${credit.name}`}>

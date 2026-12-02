@@ -2,6 +2,55 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { finishSourceDiscovery, finishSourceQuery, mockDesktop, recordedCalls } from './fixtures'
 
+test('aligns album headings and track cells for both local and Jellyfin albums', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true })
+  for (const [album, song] of [
+    ['Local Album 1', 'Play Local Song 1 by Local Artist 1'],
+    ['Album 1', 'Play Track 1 by Fixture artist'],
+  ]) {
+    await page.goto('/albums/')
+    await page.getByRole('link', { name: `Open album ${album}`, exact: true }).click()
+    const table = page.getByRole('table', { name: album, exact: true })
+    await expect(table.getByRole('button', { name: song, exact: true })).toBeVisible()
+    const geometry = await table.evaluate((element) => {
+      const bounds = (selector: string) =>
+        Array.from(element.querySelectorAll(selector), (cell) => {
+          const { x, y, width } = cell.getBoundingClientRect()
+          return { x, y, width }
+        })
+      return {
+        headings: bounds('.songs-header .songs-column-heading'),
+        cells: bounds('.songs-row:first-child [data-column]:not([data-column="queue"])'),
+      }
+    })
+    expect(geometry.headings).toHaveLength(4)
+    expect(geometry.cells).toHaveLength(4)
+    for (const columns of [geometry.headings, geometry.cells]) {
+      for (let i = 0; i < columns.length; i += 1) {
+        expect(columns[i].width).toBeGreaterThan(0)
+        expect(columns[i].y).toBeCloseTo(columns[0].y, 0)
+        if (i > 0) expect(columns[i].x).toBeGreaterThan(columns[i - 1].x)
+      }
+    }
+    for (let i = 0; i < geometry.headings.length; i += 1) {
+      expect(Math.abs(geometry.headings[i].x - geometry.cells[i].x)).toBeLessThanOrEqual(8)
+    }
+  }
+})
+
+test('refreshes the Jellyfin catalog without replacing the visible artist list', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true })
+  await page.goto('/artists/')
+  const artist = page.getByRole('link', { name: 'Open artist Local Artist 1', exact: true })
+  const refresh = page.getByRole('button', { name: 'Refresh music', exact: true })
+  await expect(artist).toBeVisible()
+  await refresh.click()
+  await expect(artist).toBeVisible()
+  await expect(page.getByText('Jellyfin music refreshed.')).toBeVisible()
+  await expect(refresh).toBeEnabled()
+  expect((await recordedCalls(page)).filter(({ command }) => command === 'jellyfin_refresh_catalog')).toHaveLength(1)
+})
+
 test('keeps one artist and album edition while offering a physical copy and a persistent setting', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true, groupedCopies: true })
   await page.goto('/artists/')

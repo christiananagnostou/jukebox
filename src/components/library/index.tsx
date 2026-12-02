@@ -16,15 +16,21 @@ import { AGGREGATE_PAGE_SIZE, aggregateItemAt } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
+import { RefreshMusic } from './RefreshMusic'
 import type { ArtistView } from './CollectionControls'
 import type { QRL } from '@builder.io/qwik'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
 import { SongRow } from './SongRow'
 import { SongTable, SONG_ROW_HEIGHT } from './SongTable'
 import { bindColumnResize } from './column-resize'
-import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, columnPreferences } from './columns'
-
-const ALBUM_COLUMNS = ['track', 'title', 'album', 'duration', 'source'] as const
+import {
+  albumColumnLayout,
+  COLUMN_STORAGE_KEY,
+  MAX_COLUMN_WIDTH,
+  SONG_COLUMNS,
+  columnLayout,
+  columnPreferences,
+} from './columns'
 
 export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
   (props) => {
@@ -55,12 +61,15 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
       return { ...preferences, source: { ...preferences.source, visible } }
     })
     const columns = useComputed$(() => {
-      const headings = album.value
-        ? ALBUM_COLUMNS.filter((id) => id !== 'source' || display.value.source.visible).map((id) =>
-            SONG_COLUMNS.find((column) => column.id === id)!
-          )
+      const layout = album.value ? albumColumnLayout(display.value.source.visible) : undefined
+      const headings = layout
+        ? layout.ids.map((id) => SONG_COLUMNS.find((column) => column.id === id)!)
         : SONG_COLUMNS.filter((column) => display.value[column.id].visible)
-      return { headings, ids: [...headings.map(({ id }) => id), 'queue' as const] }
+      return {
+        headings,
+        ids: [...headings.map(({ id }) => id), 'queue' as const],
+        style: layout?.style ?? columnLayout(display.value),
+      }
     })
     const headingArtwork = useComputed$(() => {
       const first = aggregateItemAt(state, 0)
@@ -147,10 +156,8 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
     return (
       <section
         class={props.collection ? 'songs-library focused-collection' : 'songs-library'}
-        data-album-songs={album.value || undefined}
-        data-source-column={display.value.source.visible || undefined}
         ref={root}
-        style={album.value ? undefined : columnLayout(display.value)}
+        style={columns.value.style}
       >
         {props.collection ? (
           <GroupedCollectionHeader
@@ -165,11 +172,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
           />
         ) : (
           <PageToolbar title="Songs">
-            {sources.value.some((source) => source.kind === 'jellyfin') && (
-              <button type="button" onClick$={refresh}>
-                Refresh music
-              </button>
-            )}
+            {sources.value.some((source) => source.kind === 'jellyfin') && <RefreshMusic onReload$={refresh} />}
             <details class="songs-column-menu">
               <summary>Columns</summary>
               <div class="songs-column-options">

@@ -686,16 +686,6 @@ body {
   color: var(--app-text);
 }
 
-.songs-library[data-album-songs='true'] {
-  --song-grid: 24px 54px minmax(0, 1.35fr) minmax(0, 1fr) 82px var(--album-source-column,) var(--song-action-width);
-  --song-min-width: 420px;
-}
-
-.songs-library[data-album-songs='true'][data-source-column='true'] {
-  --album-source-column: 64px;
-  --song-min-width: 484px;
-}
-
 .songs-column-menu {
   position: relative;
   font-size: 0.8125rem;

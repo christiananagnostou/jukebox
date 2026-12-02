@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { columnLayout, columnPreferences, columnWidth, SONG_COLUMNS, songDuration } from './columns'
+import { albumColumnLayout, columnLayout, columnPreferences, columnWidth, SONG_COLUMNS, songDuration } from './columns'
 
 describe('song column preferences', () => {
   it('defaults to essential listening metadata', () => {
@@ -48,6 +48,14 @@ describe('song column preferences', () => {
     expect(songDuration('0:03:24.000')).toBe('03:24')
     expect(songDuration('1:05:24.200')).toBe('1:05:24')
     expect(songDuration('3:24')).toBe('3:24')
+    expect(songDuration('0:48')).toBe('0:48')
     expect(songDuration('')).toBe('-')
+  })
+
+  it('reserves a source column only when the album shows its source', () => {
+    expect(albumColumnLayout(false).ids).toEqual(['track', 'title', 'album', 'duration'])
+    expect(albumColumnLayout(false).style['--song-grid']).not.toContain(' 64px')
+    expect(albumColumnLayout(true).ids).toEqual(['track', 'title', 'album', 'duration', 'source'])
+    expect(albumColumnLayout(true).style['--song-grid']).toContain(' 64px var(--song-action-width)')
   })
 })

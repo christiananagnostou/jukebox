@@ -15,6 +15,7 @@ import { CopyChoices } from './CopyChoices'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
+import { RefreshMusic } from './RefreshMusic'
 
 export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
   (props) => {
@@ -57,11 +58,7 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
         ) : (
           <>
             <PageToolbar title="Albums">
-              {sources.value.some((source) => source.kind === 'jellyfin') && (
-                <button type="button" onClick$={refresh}>
-                  Refresh music
-                </button>
-              )}
+              {sources.value.some((source) => source.kind === 'jellyfin') && <RefreshMusic onReload$={refresh} />}
             </PageToolbar>
             <LibraryScopeNotice />
           </>

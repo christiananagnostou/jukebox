@@ -51,6 +51,8 @@ test('a late Jellyfin rating cannot overwrite the new track and remote scopes ne
     .toBe(true)
   await page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true }).click()
   await expect(drawer.getByRole('link', { name: 'Local Song 1', exact: true })).toBeVisible()
+  await expect(drawer.getByRole('link', { name: 'Local Artist 1', exact: true }))
+    .toHaveAttribute('href', '/artists/view/#artist=Local+Artist+1')
   await finishFavoriteRating(page)
   await expect(drawer.getByRole('button', { name: 'Set favorite rating to 2', exact: true })).toBeEnabled()
   await expect(drawer.getByRole('button', { name: 'Set favorite rating to 0', exact: true })).toHaveCount(0)

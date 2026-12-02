@@ -11,6 +11,7 @@ import { libraryDestinationHref } from '~/services/library-destination'
 import { BrowseRow, BROWSE_ROW_HEIGHT } from './BrowseRow'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
+import { RefreshMusic } from './RefreshMusic'
 
 const artistHref = (group: string) => libraryDestinationHref({ kind: 'artist', group })
 
@@ -32,11 +33,7 @@ export const CatalogArtists = component$(() => {
   return (
     <section class="source-browse-full">
       <PageToolbar title="Artists">
-        {sources.value.some((source) => source.kind === 'jellyfin') && (
-          <button type="button" onClick$={refresh}>
-            Refresh music
-          </button>
-        )}
+        {sources.value.some((source) => source.kind === 'jellyfin') && <RefreshMusic onReload$={refresh} />}
       </PageToolbar>
       <LibraryScopeNotice />
       <GroupedCatalogFeedback

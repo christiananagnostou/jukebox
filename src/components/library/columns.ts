@@ -49,6 +49,27 @@ export function columnLayout(preferences: ColumnPreferences): Record<string, str
   }
 }
 
+const ALBUM_COLUMN_WIDTHS = {
+  track: '54px',
+  title: 'minmax(0, 1.35fr)',
+  album: 'minmax(0, 1fr)',
+  duration: '82px',
+  source: '64px',
+} as const
+
+export function albumColumnLayout(showSource: boolean) {
+  const ids = (Object.keys(ALBUM_COLUMN_WIDTHS) as (keyof typeof ALBUM_COLUMN_WIDTHS)[]).filter(
+    (id) => showSource || id !== 'source'
+  )
+  return {
+    ids,
+    style: {
+      '--song-grid': ['24px', ...ids.map((id) => ALBUM_COLUMN_WIDTHS[id]), 'var(--song-action-width)'].join(' '),
+      '--song-min-width': showSource ? '484px' : '420px',
+    },
+  }
+}
+
 export function songDuration(value: string): string {
-  return value.replace(/\.\d+$/, '').replace(/^0:/, '') || '-'
+  return value.replace(/\.\d+$/, '').replace(/^0:(?=\d+:)/, '') || '-'
 }
