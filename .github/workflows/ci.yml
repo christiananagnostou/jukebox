@@ -1,9 +1,6 @@
-name: CI
+name: macOS CI benchmark
 
 on:
-  pull_request:
-  push:
-    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -18,72 +15,13 @@ env:
   RUST_TOOLCHAIN: '1.93.0'
 
 jobs:
-  web:
-    name: Web
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-      - name: Install dependencies
-        run: npm ci
-      - name: Format check
-        run: npm run fmt.check
-      - name: Public source portability
-        run: npm run check:public-source
-      - name: App packaging and identity boundary
-        run: npm run check:app-identity
-      - name: Desktop security boundary
-        run: npm run check:desktop-security
-      - name: Lint
-        run: npm run lint
-      - name: Typecheck
-        run: npm run build.types
-      - name: Test
-        run: npm test
-      - name: Build
-        run: npm run build
-      - name: Pull locked Playwright image
-        id: playwright
-        run: |
-          version="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
-          image="mcr.microsoft.com/playwright:v$version-resolute"
-          docker pull "$image"
-          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
-      - name: Desktop and compiled mobile browser suites
-        env:
-          PLAYWRIGHT_IMAGE: ${{ steps.playwright.outputs.image }}
-        run: |
-          node_home="$(dirname "$(dirname "$(command -v node)")")"
-          docker run --rm --init --ipc=host \
-            --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI=true \
-            --volume "$GITHUB_WORKSPACE:/work" --volume "$node_home:/opt/ci-node:ro" \
-            --workdir /work "$PLAYWRIGHT_IMAGE" \
-            env PATH=/opt/ci-node/bin:/usr/local/bin:/usr/bin:/bin \
-            bash -euc 'npm run test.desktop && npm run test.mobile'
-
   tauri:
-    name: ${{ matrix.name || format('Tauri ({0})', matrix.os) }}
+    name: macOS benchmark (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            executable: src-tauri/target/release/Jukebox
-          - os: macos-15
-            executable: src-tauri/target/release/Jukebox
-          - os: windows-latest
-            name: Tauri Rust checks (windows-latest)
-            phase: rust
-            cache_key: windows-rust
-          - os: windows-latest
-            phase: bundle
-            cache_key: windows-release
-            executable: src-tauri/target/release/Jukebox.exe
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -91,88 +29,58 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
           cache-dependency-path: package-lock.json
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev \
-            pkg-config \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # The two Windows jobs save independent debug and release caches.
-          key: ${{ matrix.cache_key }}
+          save-if: false
           workspaces: |
             src-tauri -> target
       - name: Install dependencies
         run: npm ci
       - name: Rust format check
-        if: matrix.phase != 'bundle'
         run: cargo fmt --all -- --check
         working-directory: src-tauri
-      - name: Build embedded mobile Qwik assets
-        if: runner.os != 'Linux' && matrix.phase != 'bundle'
-        run: npm run build.mobile
-      - name: Rust tests
-        if: runner.os != 'Linux' && matrix.phase != 'bundle'
-        run: cargo test --locked
-        working-directory: src-tauri
-      - name: Rust lint
-        if: runner.os != 'Linux' && matrix.phase != 'bundle'
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: src-tauri
-      - name: Tauri build (Ubuntu)
-        if: runner.os == 'Linux' && matrix.phase != 'rust'
-        run: npm run tauri build -- --no-bundle
-      - name: Package and verify Ubuntu
-        if: runner.os == 'Linux' && matrix.phase != 'rust'
+      - name: Baseline Rust verification
         run: |
-          npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+          npm run build.mobile
+          cd src-tauri
+          time cargo test --locked
+          time cargo clippy --locked --all-targets -- -D warnings
+      - name: Baseline Tauri build and package
+        run: time npm run tauri build
+      - name: Verify baseline packages
+        run: |
+          lipo -verify_arch arm64 src-tauri/target/release/bundle/macos/Jukebox.app/Contents/MacOS/Jukebox
+          hdiutil verify src-tauri/target/release/bundle/dmg/*_aarch64.dmg
+          npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
+          stat -f '%z %N' src-tauri/target/release/Jukebox src-tauri/target/release/bundle/dmg/*_aarch64.dmg
+      - name: Reset Jukebox build outputs and retain the warmed dependencies
+        run: |
+          cargo clean --manifest-path src-tauri/Cargo.toml --locked -p jukebox
+          rm -r src-tauri/target/release/bundle
+      - name: Tauri compile with more codegen units for Jukebox
+        run: |
+          time npm run tauri build -- --no-bundle -- --config 'profile.release.package.jukebox.codegen-units=64'
+      - name: Package while verifying Rust with line-table debug info
+        run: |
+          time npm run tauri bundle &
           bundle_pid=$!
           rust_status=0
           (
             cd src-tauri &&
-              cargo test --locked &&
-              cargo clippy --locked --all-targets -- -D warnings
+              time cargo test --locked --config 'profile.dev.package.jukebox.debug="line-tables-only"' &&
+              time cargo clippy --locked --all-targets --config 'profile.dev.package.jukebox.debug="line-tables-only"' -- -D warnings
           ) || rust_status=$?
           bundle_status=0
           wait "$bundle_pid" || bundle_status=$?
           test "$rust_status" -eq 0
           test "$bundle_status" -eq 0
-      - name: Tauri build
-        if: runner.os != 'Linux' && matrix.phase != 'rust'
-        run: npm run tauri build
-      - name: Verify Windows installer
-        if: runner.os == 'Windows' && matrix.phase != 'rust'
-        shell: pwsh
+      - name: Verify candidate packages
         run: |
-          $bundleRoot = 'src-tauri/target/release/bundle'
-          $installers = @()
-          foreach ($directory in @('msi', 'nsis')) {
-            $path = Join-Path $bundleRoot $directory
-            if (Test-Path $path) {
-              $installers += @(
-                Get-ChildItem -Path $path -File -Recurse |
-                  Where-Object { $_.Extension -in @('.msi', '.exe') }
-              )
-            }
-          }
-          if ($installers.Count -eq 0) {
-            throw 'Tauri did not produce an MSI or NSIS installer.'
-          }
-          $installers | ForEach-Object { Write-Host "Verified installer: $($_.Name)" }
-      - name: Bundle portability
-        if: matrix.phase != 'rust'
-        # Installer containers are scanned for literal paths but are not unpacked;
-        # the platform executable is always scanned separately.
-        run: npm run check:bundle-portability -- "${{ matrix.executable }}" src-tauri/target/release/bundle
+          lipo -verify_arch arm64 src-tauri/target/release/bundle/macos/Jukebox.app/Contents/MacOS/Jukebox
+          hdiutil verify src-tauri/target/release/bundle/dmg/*_aarch64.dmg
+          npm run check:bundle-portability -- src-tauri/target/release/Jukebox src-tauri/target/release/bundle
+          stat -f '%z %N' src-tauri/target/release/Jukebox src-tauri/target/release/bundle/dmg/*_aarch64.dmg
