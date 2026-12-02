@@ -236,6 +236,25 @@ impl Catalog {
     }
 
     pub async fn discard_inactive(&self, source: &str) -> Result<(), JellyfinError> {
+        // A large cascade can block concurrent reads while SQLite spills dirty pages.
+        const CLEANUP_BATCH: u32 = 256;
+        loop {
+            let deleted = sqlx::query(
+                "DELETE FROM jellyfin_catalog_items WHERE rowid IN (
+                    SELECT item.rowid FROM jellyfin_catalog_snapshots AS snapshot
+                    JOIN jellyfin_catalog_items AS item ON item.snapshot_id = snapshot.id
+                    WHERE snapshot.source_id = ? AND snapshot.active = 0 LIMIT ?
+                )",
+            )
+            .bind(source)
+            .bind(CLEANUP_BATCH)
+            .execute(&self.pool)
+            .await
+            .map_err(storage_error)?;
+            if deleted.rows_affected() < u64::from(CLEANUP_BATCH) {
+                break;
+            }
+        }
         sqlx::query("DELETE FROM jellyfin_catalog_snapshots WHERE source_id = ? AND active = 0")
             .bind(source)
             .execute(&self.pool)

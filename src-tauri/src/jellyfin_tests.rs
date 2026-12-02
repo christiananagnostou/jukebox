@@ -250,7 +250,7 @@ fn index_fixture_page(kind: &str, q: &HashMap<String, String>, version: u8) -> R
         .into_iter()
         .map(|(id, name)| serde_json::json!({"Id":id,"Name":name,"Type":kind}))
         .collect(),
-        "Audio" if version == 4 => (0..205)
+        "Audio" if version == 4 => (0..305)
             .map(|i| serde_json::json!({"Id":format!("{i:x}"),"Type":"Audio","Name":format!("Song {i:03}")}))
             .collect(),
         _ => INDEX_TRACKS
@@ -729,7 +729,7 @@ fn restored_session_initializes_the_index_before_the_first_local_query() {
 }
 
 #[test]
-fn refresh_accepts_gzip_and_only_counts_first_and_last_sync_pages() {
+fn refresh_handles_compressed_pages_and_removes_the_previous_snapshot() {
     tauri::async_runtime::block_on(async {
         let (mut state, fixture, task) = fixture(true).await;
         fixture.index_fixture.store(4, Ordering::SeqCst);
@@ -739,17 +739,32 @@ fn refresh_accepts_gzip_and_only_counts_first_and_last_sync_pages() {
             .await
             .unwrap();
         state.catalog = Some(catalog::Catalog::new(
-            crate::library::LibraryState::from_pool(pool),
+            crate::library::LibraryState::from_pool(pool.clone()),
         ));
         let status = state.refresh_catalog().await.unwrap();
         assert_eq!(status.indexed_libraries, 1);
         assert_eq!(
             *fixture.index_track_reads.lock().unwrap(),
-            [(0, true), (100, false), (200, true)]
+            [(0, true), (100, false), (200, false), (300, true)]
         );
         let page = state.query(self::tracks("a1"), true).await.unwrap();
-        assert_eq!(page.total, 205);
+        assert_eq!(page.total, 305);
         assert_eq!(page.revision, Some(status.revision));
+
+        let refreshed = state.refresh_catalog().await.unwrap();
+        let rows: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT snapshot_id, COUNT(*) FROM jellyfin_catalog_items GROUP BY snapshot_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, [(refreshed.revision, 305)]);
+        assert!(refreshed.revision > status.revision);
+        let docs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM jellyfin_catalog_documents")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(docs, 305);
         task.abort();
     });
 }
