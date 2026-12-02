@@ -137,7 +137,16 @@ fn extract_meta_tags(format: &mut dyn FormatReader) -> HashMap<String, String> {
     if let Some(metadata) = format.metadata().current() {
         for tag in metadata.tags().iter().filter(|tag| tag.is_known()) {
             if let Some(key) = tag.std_key {
-                meta_tags.insert(format!("{key:?}"), tag.value.to_string());
+                let value = tag.value.to_string();
+                let name = format!("{key:?}");
+                if key == symphonia::core::meta::StandardTagKey::MusicBrainzArtistId {
+                    let stored = meta_tags.entry(name).or_insert_with(|| value.clone());
+                    if *stored != value {
+                        stored.clear();
+                    }
+                } else {
+                    meta_tags.insert(name, value);
+                }
             }
         }
     }

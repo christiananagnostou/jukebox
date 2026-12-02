@@ -1,4 +1,5 @@
 use crate::diagnostics::DiagnosticsState;
+use crate::library::catalog_groups::{BrowseKind, GroupCollection, GroupedQuery};
 use crate::library::{
     AggregateQuery as LibraryAggregateQuery, AlbumPage as LibraryAlbumPage,
     ArtistPage as LibraryArtistPage, LibraryError, LibraryState, TrackQuery as LibraryTrackQuery,
@@ -12,7 +13,7 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
@@ -105,7 +106,7 @@ struct RemoteAggregateQuery {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RemoteTrackSummary {
+pub(crate) struct RemoteTrackSummary {
     id: String,
     file: String,
     title: String,
@@ -440,6 +441,8 @@ fn router(state: HttpState) -> Router {
         .route("/api/artists", get(list_artists))
         .route("/api/albums", get(list_albums))
         .route("/api/catalog/search", get(catalog_search::search))
+        .route("/api/catalog/groups", post(grouped_catalog))
+        .route("/api/catalog/groups/local", get(local_grouped_catalog))
         .route("/api/artwork", get(album_artwork))
         .route("/api/tracks/{id}/artwork", get(track_artwork))
         .route("/api/tracks/{id}/stream", get(stream_track))
@@ -472,6 +475,75 @@ async fn jellyfin_libraries(
     )
         .into_response())
 }
+
+async fn grouped_catalog(
+    State(state): State<HttpState>,
+    Json(query): Json<GroupedQuery>,
+) -> Result<Response, ApiError> {
+    mobile_groups(state, query).await
+}
+
+#[derive(Deserialize)]
+struct LocalGroupedQuery {
+    view: BrowseKind,
+    kind: Option<String>,
+    group: Option<String>,
+    copy: Option<String>,
+    q: Option<String>,
+    offset: Option<u32>,
+}
+
+async fn local_grouped_catalog(
+    State(state): State<HttpState>,
+    Query(query): Query<LocalGroupedQuery>,
+) -> Result<Response, ApiError> {
+    let collection = match (query.kind.as_deref(), query.group) {
+        (Some("artist"), Some(id)) if query.copy.is_none() => Some(GroupCollection::Artist { id }),
+        (Some("album"), Some(id)) => Some(GroupCollection::Album {
+            id,
+            copy_id: query.copy,
+        }),
+        (None, None) if query.copy.is_none() => None,
+        _ => {
+            return Err(ApiError::library(LibraryError::invalid_query(
+                "Invalid library collection.",
+            )))
+        }
+    };
+    mobile_groups(
+        state,
+        GroupedQuery {
+            source_ids: vec!["local".to_owned()],
+            view: query.view,
+            collection,
+            q: query.q.unwrap_or_default(),
+            offset: query.offset.unwrap_or_default(),
+            ..GroupedQuery::default()
+        },
+    )
+    .await
+}
+
+async fn mobile_groups(state: HttpState, mut query: GroupedQuery) -> Result<Response, ApiError> {
+    query.collapse = match &state.music_root {
+        MusicRootSource::App(app) => {
+            app.state::<AppState>()
+                .settings
+                .read()
+                .map_err(|_| ApiError::internal())?
+                .collapse_duplicate_copies
+        }
+        #[cfg(test)]
+        _ => query.collapse,
+    };
+    let page = state
+        .library
+        .grouped_catalog(&state.jellyfin(), query, true)
+        .await
+        .map_err(ApiError::library)?;
+    api_json(page)
+}
+
 async fn jellyfin_items(
     State(state): State<HttpState>,
     Query(query): Query<crate::jellyfin::MusicQuery>,

@@ -1,3 +1,4 @@
+use super::catalog_groups::{BrowseKind, GroupedQuery};
 use super::collections::{BuiltInCollectionKind, BuiltInCollectionQuery};
 use super::facets::{FacetQuery, TrackFacet};
 use super::query::TrackAvailability;
@@ -15,6 +16,63 @@ const QUERY_SAMPLES: usize = 20;
 const QUERY_P95_BUDGET: Duration = Duration::from_millis(100);
 const PREPARATION_BUDGET: Duration = Duration::from_secs(5);
 const PUBLISH_BUDGET: Duration = Duration::from_secs(5);
+
+#[test]
+#[ignore = "opt-in 100k-track grouped catalog benchmark"]
+fn grouped_100k_library_performance() {
+    tauri::async_runtime::block_on(async {
+        let (_directory, pool, _) = reference_fixture().await;
+        let library = LibraryState::from_pool(pool);
+        let jellyfin = crate::jellyfin::JellyfinState::default();
+        for search in ["", "needle"] {
+            let query = GroupedQuery {
+                source_ids: vec!["local".to_owned()],
+                view: BrowseKind::Tracks,
+                q: search.to_owned(),
+                ..GroupedQuery::default()
+            };
+            let start = Instant::now();
+            let page = library
+                .grouped_catalog(&jellyfin, query.clone(), false)
+                .await
+                .unwrap();
+            let cold = start.elapsed();
+            let output = serde_json::to_value(page).unwrap();
+            let total = output["total"].as_u64().unwrap() as u32;
+            assert!(total > query.limit);
+            if search.is_empty() {
+                assert_eq!(u64::from(total), REFERENCE_TRACKS as u64);
+            }
+            let mut samples = Vec::with_capacity(QUERY_SAMPLES);
+            for position in 0..QUERY_SAMPLES {
+                let offset = (total - query.limit) * position as u32 / (QUERY_SAMPLES as u32 - 1);
+                let start = Instant::now();
+                let page = library
+                    .grouped_catalog(
+                        &jellyfin,
+                        GroupedQuery {
+                            offset,
+                            ..query.clone()
+                        },
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                samples.push(start.elapsed());
+                let output = serde_json::to_value(page).unwrap();
+                assert_eq!(output["total"], total);
+                assert_eq!(
+                    output["items"].as_array().unwrap().len(),
+                    query.limit as usize
+                );
+            }
+            samples.sort_unstable();
+            let p95 = samples[QUERY_SAMPLES * 95 / 100 - 1];
+            println!("grouped_100k search={search:?} first={cold:?} warm_page_p95={p95:?}");
+            assert!(p95 <= QUERY_P95_BUDGET, "grouped warm p95 {p95:?}");
+        }
+    });
+}
 
 #[derive(Debug)]
 struct QueryBudget {

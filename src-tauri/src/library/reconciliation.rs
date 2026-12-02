@@ -13,7 +13,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant as TokioInstant;
 
-pub(super) const METADATA_VERSION: i64 = 2;
+pub(super) const METADATA_VERSION: i64 = 3;
 const QUERY_BATCH_SIZE: i64 = 1_000;
 const WRITE_BATCH_SIZE: usize = 100;
 const FINGERPRINT_SAMPLE_SIZE: usize = 64 * 1024;
@@ -68,6 +68,7 @@ struct PreparedMetadata {
     sample_rate: String,
     side: i64,
     visuals_path: String,
+    music_identity: String,
 }
 
 trait MetadataSource: Send + Sync {
@@ -445,7 +446,7 @@ impl ReconciliationService {
                    trackTotal, trackNumber, codec, duration, sampleRate, side, startTime,
                    favorRating, dateAdded, visualsPath, root_id, normalized_path, file_size,
                    modified_at_ns, quick_fingerprint, availability, last_seen_scan_id,
-                   metadata_version
+                   metadata_version, music_identity
                  )
                  SELECT
                    COALESCE(same_path.id, metadata.matched_song_id, metadata.candidate_id),
@@ -456,7 +457,7 @@ impl ReconciliationService {
                    strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), metadata.visuals_path, ?,
                    metadata.normalized_path,
                    observed.file_size, observed.modified_at_ns, metadata.quick_fingerprint,
-                   'available', ?, ?
+                   'available', ?, ?, metadata.music_identity
                  FROM library_scan_metadata AS metadata
                  JOIN library_scan_files AS observed
                    ON observed.scan_id = metadata.scan_id
@@ -490,7 +491,8 @@ impl ReconciliationService {
                    quick_fingerprint = excluded.quick_fingerprint,
                    availability = excluded.availability,
                    last_seen_scan_id = excluded.last_seen_scan_id,
-                   metadata_version = excluded.metadata_version",
+                   metadata_version = excluded.metadata_version,
+                   music_identity = excluded.music_identity",
             )
             .bind(root_id)
             .bind(scan_id)
@@ -934,7 +936,7 @@ impl ReconciliationService {
             "INSERT INTO library_scan_metadata (
                scan_id, normalized_path, candidate_id, quick_fingerprint, path, file,
                title, album, artist, genre, bpm, compilation, date, encoder,
-               track_total, track_number, codec, duration, sample_rate, side, visuals_path
+               track_total, track_number, codec, duration, sample_rate, side, visuals_path, music_identity
              ) ",
         );
         query.push_values(batch, |mut row, metadata| {
@@ -958,7 +960,8 @@ impl ReconciliationService {
                 .push_bind(&metadata.duration)
                 .push_bind(&metadata.sample_rate)
                 .push_bind(metadata.side)
-                .push_bind(&metadata.visuals_path);
+                .push_bind(&metadata.visuals_path)
+                .push_bind(&metadata.music_identity);
         });
         query
             .build()
@@ -1102,6 +1105,10 @@ fn prepare_file(
             .and_then(|value| value.parse().ok())
             .unwrap_or_default(),
         visuals_path,
+        music_identity: serde_json::to_string(&super::music_identity::MusicIdentity::from_tags(
+            &extracted.meta_tags,
+        ))
+        .map_err(|_| ())?,
     })
 }
 

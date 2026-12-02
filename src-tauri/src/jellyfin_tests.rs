@@ -371,6 +371,139 @@ fn tracks(library: &str) -> MusicQuery {
 }
 
 #[test]
+fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
+    tauri::async_runtime::block_on(async {
+        use crate::library::LibraryState;
+        use tower::ServiceExt;
+
+        let (mut state, fixture, upstream) = fixture(true).await;
+        fixture.index_fixture.store(1, Ordering::SeqCst);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let library = LibraryState::from_pool(pool.clone());
+        library.ensure_initialized().await.unwrap();
+        let source = state.session(true).await.unwrap().source_id("a1");
+        state.catalog = Some(catalog::Catalog::new(library.clone()));
+
+        for (id, title, folder, year, track, identity) in [
+            ("local-a", "Café de Rosas", "release", "2001", 1, "{}"),
+            ("local-b", "First Light", "release", "2001", 2, "{}"),
+            ("local-c", "Café de Rosas", "bonus", "1999", 1, "{}"),
+            ("local-d", "A different song", "bonus", "1999", 2, "{}"),
+        ] {
+            sqlx::query(
+                "INSERT INTO songs
+                 (id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
+                  trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating,
+                  dateAdded, visualsPath, music_identity)
+                 VALUES (?, ?, 'track.flac', ?, 'Café de Rosas', 'Alina Verdán', '', 0, 0, ?, '',
+                         2, ?, 'flac', '2:00', '44100', 1, 0, 0, '', '', ?)",
+            )
+            .bind(id)
+            .bind(format!("/synthetic/{folder}/{id}.flac"))
+            .bind(title)
+            .bind(year)
+            .bind(track)
+            .bind(identity)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // FTS row IDs are independent of song row IDs after a metadata edit.
+        sqlx::query("UPDATE songs SET title = 'First Light' WHERE id = 'local-b'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        state.refresh_catalog().await.unwrap();
+        fixture.calls.lock().unwrap().clear();
+        let app = crate::remote_access::fixture_router(library.clone(), state.clone());
+        let read = |view: &str,
+                    q: &str,
+                    collapse,
+                    offset,
+                    limit,
+                    collection: serde_json::Value,
+                    local_only| {
+            let source_ids = if local_only {
+                vec!["local"]
+            } else {
+                vec!["local", source.as_str()]
+            };
+            let request = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/catalog/groups")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "sourceIds": source_ids, "view": view, "q": q, "collapse": collapse,
+                        "offset": offset, "limit": limit, "collection": collection
+                    })
+                    .to_string(),
+                ))
+                .unwrap();
+            let app = app.clone();
+            async move {
+                let result = app.oneshot(request).await.unwrap();
+                let (parts, body) = result.into_parts();
+                let bytes = to_bytes(body, 100_000).await.unwrap();
+                assert_eq!(
+                    parts.status,
+                    StatusCode::OK,
+                    "{}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                assert_eq!(parts.headers["cache-control"], "no-store");
+                let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                assert!(!String::from_utf8_lossy(&bytes).contains("/synthetic/"));
+                page
+            }
+        };
+        let none = serde_json::Value::Null;
+        let artists = read("artists", "alina ver", true, 0, 50, none.clone(), false).await;
+        assert_eq!(artists["total"], 1);
+        let artist = serde_json::json!({"kind":"artist", "id":artists["items"][0]["id"]});
+        let albums = read("albums", "", true, 0, 1, artist.clone(), false).await;
+        assert_eq!(albums["total"], 2);
+        let second = read("albums", "", true, 1, 1, artist.clone(), false).await;
+        let mut editions = [&albums["items"][0], &second["items"][0]];
+        editions.sort_by_key(|item| item["year"].as_u64());
+        assert_eq!(editions[0]["year"], 1999);
+        assert_eq!(editions[0]["copies"].as_array().unwrap().len(), 1);
+        let original = editions[1];
+        assert_eq!(original["copies"].as_array().unwrap().len(), 2);
+        assert_eq!(original["copies"][0]["sourceId"], "local");
+        assert_eq!(original["copies"][1]["sourceId"], source);
+        let original_id = &original["id"];
+        let edition = serde_json::json!({"kind":"album", "id":original_id});
+        let first = read("tracks", "", true, 0, 1, edition.clone(), false).await;
+        let second = read("tracks", "", true, 1, 1, edition.clone(), false).await;
+        assert_eq!(first["total"], 2);
+        assert_eq!(second["total"], 2);
+        assert_eq!(first["revision"], second["revision"]);
+        assert_eq!(first["items"][0]["track"]["id"], "local-a");
+        assert_eq!(second["items"][0]["track"]["id"], "local-b");
+        assert_eq!(second["items"][0]["copies"].as_array().unwrap().len(), 2);
+        let searched = read("tracks", "first lig", true, 0, 1, none.clone(), true).await;
+        assert_eq!(searched["items"][0]["track"]["id"], "local-b");
+        assert_eq!(searched["total"], 1);
+        let expanded = read("albums", "", false, 0, 50, artist, false).await;
+        assert_eq!(expanded["total"], 3);
+        let remote_album = &original["copies"][1]["id"];
+        let explicit = serde_json::json!({"kind":"album", "id":original_id, "copyId":remote_album});
+        let exact = read("tracks", "", true, 0, 50, explicit.clone(), false).await;
+        assert_eq!(exact["items"][0]["copies"][0]["sourceId"], source);
+        let hidden = read("tracks", "", true, 0, 50, explicit, true).await;
+        assert_eq!(hidden["total"], 0);
+        assert_eq!(hidden["collection"], serde_json::Value::Null);
+        assert!(fixture.calls.lock().unwrap().is_empty());
+        upstream.abort();
+    });
+}
+
+#[test]
 fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
     tauri::async_runtime::block_on(async {
         use crate::library::{AggregateQuery, LibraryState, TrackQuery};

@@ -49,6 +49,12 @@ struct RootLease {
     checked: Instant,
 }
 
+pub(crate) struct GroupCatalogAccess {
+    session: Session,
+    pub(crate) sources: Vec<MusicLibrary>,
+    pub(crate) unavailable: bool,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogStatus {
@@ -71,6 +77,38 @@ impl SessionAccess {
 }
 
 impl JellyfinState {
+    pub(crate) async fn group_catalog_access(
+        &self,
+        selected: &[String],
+        mobile: bool,
+    ) -> Result<GroupCatalogAccess, JellyfinError> {
+        let session = self.session(mobile).await?;
+        let available = self.catalog_libraries(&session, false).await?;
+        let sources: Vec<_> = available
+            .iter()
+            .filter(|source| selected.contains(&source.source_id))
+            .cloned()
+            .collect();
+        let unavailable = sources.len() != selected.len();
+        self.finish(&session, Ok(())).await?;
+        Ok(GroupCatalogAccess {
+            session,
+            sources,
+            unavailable,
+        })
+    }
+
+    pub(crate) async fn check_group_catalog_access(
+        &self,
+        access: &GroupCatalogAccess,
+    ) -> Result<(), JellyfinError> {
+        self.finish(&access.session, Ok(())).await?;
+        for source in &access.sources {
+            Self::require_catalog_lease(&access.session, &source.id).await?;
+        }
+        Ok(())
+    }
+
     fn notify_catalog(&self, event: CatalogEvent) {
         if let Some(app) = &self.catalog_updates {
             let _ = app.emit(CATALOG_EVENT, event);
@@ -331,7 +369,8 @@ impl JellyfinState {
             let current = catalog.snapshot(source).await?;
             if !force
                 && current.is_some_and(|snapshot| {
-                    now.saturating_sub(snapshot.refreshed_at) < INDEX_REFRESH_SECONDS
+                    snapshot.metadata_version == super::catalog::METADATA_VERSION
+                        && now.saturating_sub(snapshot.refreshed_at) < INDEX_REFRESH_SECONDS
                 })
             {
                 continue;
@@ -381,6 +420,7 @@ impl JellyfinState {
                 .query(&[
                     ("SortBy", "DateCreated,SortName"),
                     ("SortOrder", "Ascending"),
+                    ("Fields", "ProviderIds"),
                     (
                         "EnableTotalRecordCount",
                         if count_total { "true" } else { "false" },
