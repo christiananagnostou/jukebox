@@ -6,9 +6,7 @@
   },
   "private": true,
   "scripts": {
-    "build": "qwik build",
-    "build.client": "vite build",
-    "build.server": "vite build -c adapters/static/vite.config.ts && npm run build.mobile",
+    "build": "node scripts/build.mjs",
     "build.mobile": "node scripts/build-mobile.mjs",
     "build.types": "tsc --incremental --noEmit",
     "check:app-identity": "node scripts/check-app-identity.mjs",
@@ -36,7 +34,6 @@
     "@types/node": "^22.18.0",
     "autoprefixer": "^10.5.4",
     "happy-dom": "^20.14.0",
-    "ignore": "5.3.2",
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "postcss": "^8.5.26",

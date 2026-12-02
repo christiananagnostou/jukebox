@@ -26,9 +26,7 @@ Desktop dev:
 
 Frontend build:
 
-- npm run build
-- npm run build.client # used by qwik build
-- npm run build.server # used by qwik build
+- npm run build # builds desktop and mobile assets and checks types and lint
 - npm run build.mobile # statically rendered private PWA embedded by Rust
 
 Typecheck:
