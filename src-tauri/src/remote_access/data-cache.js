@@ -1,4 +1,5 @@
 export const AUDIO_CACHE = 'jukebox-audio-v1'
+export const LIBRARY_CACHE = 'jukebox-library-v1'
 export const MAX_OFFLINE_TRACKS = 5
 export const MAX_OFFLINE_TRACK_BYTES = 32 * 1024 * 1024
 

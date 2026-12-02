@@ -77,8 +77,8 @@ test('an exact local album keeps its own search filter and opens directly', asyn
   await expect(search).toHaveAttribute('placeholder', 'Search this album')
   await search.fill('detail term')
   await expect.poll(async () => (await recordedCalls(page)).some((call) =>
-    call.command === 'query_tracks' && (call.args.query as { q: string; album: string }).q === 'detail term' &&
-    (call.args.query as { q: string; album: string }).album === 'Local Album 1'
+    call.command === 'query_grouped_catalog' && (call.args.query as { q: string }).q === 'detail term' &&
+    (call.args.query as { collection?: { kind: string } }).collection?.kind === 'album'
   )).toBe(true)
   await page.goBack()
   await expect(search).toHaveValue('browse term')
@@ -99,7 +99,7 @@ test('opens a local artist at albums and keeps the track view and Play all track
   const firstAlbum = page.getByRole('main').getByRole('link', { name: 'Open album Local Album 1', exact: true })
   await expect(firstAlbum).toBeVisible()
   await expect.poll(async () => (await recordedCalls(page)).some(({ command, args }) =>
-    command === 'query_albums' && (args.query as { artist?: string }).artist === 'Local Artist 1'
+    command === 'query_grouped_catalog' && (args.query as { collection?: { kind: string } }).collection?.kind === 'artist'
   )).toBe(true)
 
   await tracks.click()

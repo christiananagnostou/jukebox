@@ -1,10 +1,11 @@
-import { createLibraryClient } from '../../src-tauri/src/remote_access/data-cache.js'
+import { createLibraryClient, LIBRARY_CACHE } from '../../src-tauri/src/remote_access/data-cache.js'
 import { normalizeTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import { parseJellyfinId } from '../jellyfin/model'
 import type { JellyfinLibrary, JellyfinPage } from '../jellyfin/model'
 import type { JellyfinMusicSource, MusicSource } from '../services/music-sources'
+import type { GroupCollection, GroupPage, GroupWindow } from '../services/catalog-groups'
 import { mobileJellyfinTrack } from './model'
-import type { Album, Artist, BrowseLocation, BrowsePage, CatalogRow, View } from './model'
+import type { Album, Artist, BrowseLocation, BrowsePage, CatalogRow, CatalogSource, View } from './model'
 
 const PAGE_SIZE = 50
 
@@ -12,18 +13,6 @@ export interface CatalogQuery {
   location: BrowseLocation
   view: View
   search: string
-}
-
-type LocalSearchPage = {
-  items: unknown[]
-  revision: number
-  total?: number
-  nextCursor?: string | null
-}
-
-export interface MixedSearchPage {
-  local: LocalSearchPage
-  jellyfin: Record<string, JellyfinPage | { code: string; message: string }>
 }
 
 export class CatalogError extends Error {
@@ -107,7 +96,8 @@ function jellyfinPage(source: JellyfinMusicSource, view: View, offset: number, p
 export class MobileCatalog {
   private local
   private remote = new Map<string, { sourceId: string; expires: number; page: BrowsePage }>()
-  private mixed = new Map<string, { expires: number; page: MixedSearchPage }>()
+  private groups = new Map<string, { expires: number; page: BrowsePage }>()
+  private offlineWarmup = new Set<string>()
   private remoteGeneration = 0
 
   constructor(private fetcher: typeof fetch) {
@@ -121,7 +111,7 @@ export class MobileCatalog {
 
   clearRemote(sourceId?: string) {
     ++this.remoteGeneration
-    this.mixed.clear()
+    this.groups.clear()
     if (!sourceId) this.remote.clear()
     else for (const [path, entry] of this.remote) if (entry.sourceId === sourceId) this.remote.delete(path)
   }
@@ -130,11 +120,165 @@ export class MobileCatalog {
     if (source.kind === 'jellyfin') this.clearRemote(source.id)
     else {
       this.local.clear()
-      this.mixed.clear()
+      this.groups.clear()
     }
   }
 
-  private async remoteJson<T>(path: string, signal: AbortSignal): Promise<T> {
+  async groupedPage(
+    source: Extract<CatalogSource, { kind: 'grouped' }>,
+    query: CatalogQuery,
+    next: string | null,
+    signal: AbortSignal
+  ): Promise<BrowsePage> {
+    const offset = Number(next ?? 0)
+    const destination = query.location.kind === 'collection' ? query.location.destination : undefined
+    const collection: GroupCollection | undefined =
+      destination && 'group' in destination
+        ? destination.kind === 'artist'
+          ? { kind: 'artist', id: destination.group }
+          : { kind: 'album', id: destination.group, copyId: destination.copyId }
+        : undefined
+    const sourceIds = source.sources.map(({ id }) => id)
+    const local = sourceIds.length === 1 && sourceIds[0] === 'local'
+    const window: GroupWindow = {
+      sourceIds,
+      collection,
+      collapse: true,
+      view: query.view,
+      direction: 'asc',
+      sort: 'default',
+      q: query.search,
+      offset,
+      limit: PAGE_SIZE,
+    }
+    const params = new URLSearchParams({ view: query.view, offset: String(offset), q: query.search })
+    if (collection) {
+      params.set('kind', collection.kind)
+      params.set('group', collection.id)
+      if (collection.kind === 'album' && collection.copyId) params.set('copy', collection.copyId)
+    }
+    const localPath = `/api/catalog/groups/local?${params}`
+    const key = JSON.stringify(window)
+    const saved = this.groups.get(key)
+    if (saved && Date.now() < saved.expires && !signal.aborted) return saved.page
+    const generation = this.remoteGeneration
+    const fallback = local && !collection && !next
+    const { page, offline } = await this.request(
+      local ? localPath : '/api/catalog/groups',
+      signal,
+      async (response) => {
+        if (fallback && [404, 503].includes(response.status)) return { page: undefined, offline: false }
+        assertResponse(response, !local)
+        return {
+          page: (await response.json()) as GroupPage,
+          offline: response.headers.get('x-jukebox-offline') === 'true',
+        }
+      },
+      local
+        ? undefined
+        : {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: key,
+          }
+    )
+    if (!page) return this.page(source.sources[0], query, next, signal)
+    if (!Array.isArray(page.items) || !Number.isSafeInteger(page.revision))
+      throw new CatalogError('unavailable', 'Could not load the grouped library.')
+    const rows: CatalogRow[] = page.items.map((item) => {
+      if (item.kind !== query.view) throw new Error('Unexpected library response.')
+      switch (item.kind) {
+        case 'artists':
+          return {
+            kind: 'artists',
+            key: item.id,
+            group: { kind: 'artist', group: item.id },
+            artist: { name: item.name, value: item.id, albumCount: item.albumCount, trackCount: item.trackCount },
+          }
+        case 'albums': {
+          const copy = item.copies[0]
+          if (!copy || item.copies.some(({ sourceId }) => !sourceIds.includes(sourceId)))
+            throw new Error('Album source is outside the library.')
+          const remote = copy.sourceId !== 'local'
+          const cover = remote
+            ? `/api/jellyfin/${encodeURIComponent(copy.id)}/artwork`
+            : item.coverTrack
+              ? `/api/tracks/${encodeURIComponent(item.coverTrack)}/artwork`
+              : undefined
+          return {
+            kind: 'albums',
+            key: page.collapse ? item.id : copy.id,
+            group: { kind: 'album', group: item.id, copyId: page.collapse ? undefined : copy.id },
+            album: {
+              name: item.name,
+              value: item.id,
+              artist: item.artist,
+              artistValue: '',
+              date: String(item.year ?? ''),
+              trackCount: item.trackCount,
+            },
+            copies: item.copies,
+            cover,
+            showSource: !page.collapse || (remote && sourceIds.length > 1),
+          }
+        }
+        case 'tracks': {
+          const track = 'kind' in item.track ? mobileJellyfinTrack(item.track) : normalizeTrack(item.track)
+          if (
+            item.copies.some(({ sourceId }) => !sourceIds.includes(sourceId)) ||
+            item.copies[0]?.id !== track.id ||
+            Boolean(track.remoteState) !== (item.copies[0].sourceId !== 'local')
+          )
+            throw new Error('Song source is outside the library.')
+          return { kind: 'tracks', key: track.id, track, copies: item.copies, showSource: !page.collapse }
+        }
+      }
+    })
+    const result = {
+      ...offsetPage(offset, rows, page.total, String(page.revision), offline),
+      indexing: page.indexing,
+      sourceUnavailable: page.sourceUnavailable,
+      copies: page.collection?.copies,
+      grouped: true,
+    }
+    if (
+      !signal.aborted &&
+      generation === this.remoteGeneration &&
+      !offline &&
+      !page.indexing &&
+      !page.sourceUnavailable
+    ) {
+      this.groups.delete(key)
+      this.groups.set(key, { expires: Date.now() + 15_000, page: result })
+      if (this.groups.size > 12) this.groups.delete(this.groups.keys().next().value!)
+    }
+    if (!signal.aborted && !local && !collection && !offset && !query.search && sourceIds.includes('local'))
+      void this.warmLocalFirstPage(localPath)
+    return result
+  }
+
+  private async warmLocalFirstPage(path: string) {
+    if (typeof navigator === 'undefined' || !navigator.serviceWorker?.controller || this.offlineWarmup.has(path)) return
+    this.offlineWarmup.add(path)
+    try {
+      const cache = await caches.open(LIBRARY_CACHE)
+      if (await cache.match(path)) return
+      const fetcher = this.fetcher
+      const response = await fetcher(path)
+      await response.body?.cancel()
+    } catch {
+      // Browsing works when offline storage is unavailable.
+    } finally {
+      this.offlineWarmup.delete(path)
+    }
+  }
+
+  private async request<T>(
+    path: string,
+    signal: AbortSignal,
+    read: (response: Response) => Promise<T>,
+    init?: RequestInit
+  ): Promise<T> {
     const request = new AbortController()
     const abort = () => request.abort()
     if (signal.aborted) abort()
@@ -142,65 +286,25 @@ export class MobileCatalog {
     const timeout = setTimeout(abort, 8000)
     const fetcher = this.fetcher
     try {
-      const response = await fetcher(path, { cache: 'no-store', signal: request.signal })
-      assertResponse(response, true)
-      return await response.json()
+      const response = await fetcher(path, { ...init, cache: 'no-store', signal: request.signal })
+      return await read(response)
     } finally {
       clearTimeout(timeout)
       signal.removeEventListener('abort', abort)
     }
   }
 
+  private remoteJson<T>(path: string, signal: AbortSignal): Promise<T> {
+    return this.request(path, signal, async (response) => {
+      assertResponse(response, true)
+      return await response.json()
+    })
+  }
+
   async libraries(signal: AbortSignal): Promise<JellyfinLibrary[]> {
     const libraries = await this.remoteJson<JellyfinLibrary[]>('/api/jellyfin/libraries', signal)
     if (!Array.isArray(libraries)) throw new Error('Invalid music-library response.')
     return libraries.filter((library) => library && typeof library.name === 'string' && typeof library.id === 'string')
-  }
-
-  async search(sources: JellyfinMusicSource[], view: View, q: string, signal: AbortSignal): Promise<MixedSearchPage> {
-    const params = new URLSearchParams({ kind: view, q, sources: sources.map(({ id }) => id).join(',') })
-    const path = `/api/catalog/search?${params}`
-    const stored = this.mixed.get(path)
-    if (stored && Date.now() < stored.expires) return stored.page
-    const generation = this.remoteGeneration
-    const page = await this.remoteJson<MixedSearchPage>(path, signal)
-    if (!page.local || !page.jellyfin) throw new Error('Invalid catalog search response.')
-    if (
-      !signal.aborted &&
-      generation === this.remoteGeneration &&
-      sources.every(({ id }) => {
-        const result = page.jellyfin[id]
-        return result && !('code' in result) && !result.indexing
-      })
-    ) {
-      this.mixed.delete(path)
-      this.mixed.set(path, { page, expires: Date.now() + 20_000 })
-      const first = this.mixed.keys().next()
-      if (this.mixed.size > 8 && !first.done) this.mixed.delete(first.value)
-    }
-    return page
-  }
-
-  searchPage(result: MixedSearchPage, source: MusicSource, view: View): BrowsePage {
-    if (source.kind === 'local') {
-      const { items, total, nextCursor, revision } = result.local
-      return view === 'tracks'
-        ? localTrackPage(items, String(revision), nextCursor ?? null, false)
-        : offsetPage(0, aggregateRows(view, items as (Album | Artist)[]), total ?? -1, String(revision))
-    }
-    const page = result.jellyfin[source.id]
-    if (!page) throw new Error('The Jellyfin search response did not include this library.')
-    if ('code' in page) {
-      if (page.code === 'disconnected' || page.code === 'expired')
-        throw new CatalogError('disconnected', 'Enable mobile sharing in desktop Library settings.')
-      if (page.code === 'access_denied' || page.code === 'item_missing')
-        throw new CatalogError(
-          'denied',
-          'This Jellyfin library is unavailable. Check access in desktop Library settings.'
-        )
-      throw new CatalogError('unavailable', page.message)
-    }
-    return jellyfinPage(source, view, 0, page)
   }
 
   async page(source: MusicSource, query: CatalogQuery, next: string | null, signal: AbortSignal): Promise<BrowsePage> {
@@ -238,7 +342,7 @@ export class MobileCatalog {
     }
 
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), q: search })
-    if (destination && !('source' in destination)) {
+    if (destination && !('source' in destination) && !('group' in destination)) {
       if (destination.kind === 'album') {
         params.set('album', destination.album)
         params.set('compilation', String(!destination.artist))

@@ -1,5 +1,6 @@
 import {
   MAX_QUEUE_LENGTH,
+  appendQueue,
   clampSeekTarget,
   clearPersistedSession,
   clearQueue,
@@ -21,6 +22,7 @@ import { AUDIO_CACHE, saveOfflineTrack } from '../../src-tauri/src/remote_access
 import { mobileJellyfinTrack, streamUrl, trackArtwork } from './model'
 import type { PlayerModel, PlayerTrack, Recovery } from './model'
 import type { JellyfinItem } from '../jellyfin/model'
+import type { MobileQueueContinuation } from './library'
 
 export const SESSION_KEY = 'jukebox.private-player.session'
 /** One stable HTMLAudioElement for the whole PWA lifetime. UI navigation never owns transport. */
@@ -36,6 +38,8 @@ export class PlayerController {
   private resumePosition = 0
   private destroyed = false
   private downloadPending = false
+  private continuation?: MobileQueueContinuation
+  private nextPage?: { controller: AbortController; work: Promise<boolean> }
   constructor(
     readonly state: PlayerModel,
     readonly audio: HTMLAudioElement,
@@ -71,8 +75,11 @@ export class PlayerController {
       if (this.endedHandled || !audio.ended) return
       this.endedHandled = true
       const next = endTrack(state.queue)
-      if (next === state.queue || next.currentIndex === null) this.feedback('End of queue')
-      else void this.playAt(next.currentIndex)
+      if (next !== state.queue && next.currentIndex !== null) void this.playAt(next.currentIndex)
+      else
+        void this.next().then((advanced) => {
+          if (!advanced && audio.ended && this.state.feedback.heading === 'Now playing') this.feedback('End of queue')
+        })
     })
     this.listen(audio, 'loadedmetadata', () => {
       if (this.resumePosition) {
@@ -237,6 +244,7 @@ export class PlayerController {
     this.checkpoint()
   }
   jellyfinAccessLost() {
+    this.resetContinuation()
     const remoteActive = Boolean(this.state.active?.remoteState)
     this.revokeRemoteAccess()
     if (remoteActive)
@@ -247,6 +255,7 @@ export class PlayerController {
       ])
   }
   offline() {
+    this.resetContinuation()
     this.revokeRemoteAccess()
     this.feedback('Offline', 'Saved songs are available on this device.', this.state.active ? ['retry'] : [])
   }
@@ -279,9 +288,11 @@ export class PlayerController {
     ++this.playAttempt
     this.audio.pause()
   }
-  select(tracks: PlayerTrack[], index: number) {
+  select(tracks: PlayerTrack[], index: number, continuation?: MobileQueueContinuation) {
     if (!Number.isInteger(index) || index < 0 || index >= tracks.length) return Promise.resolve(false)
     const start = Math.floor(index / MAX_QUEUE_LENGTH) * MAX_QUEUE_LENGTH
+    this.resetContinuation()
+    this.setContinuation(continuation)
     this.state.queue = replaceQueue(this.state.queue, tracks.slice(start, start + MAX_QUEUE_LENGTH))
     return this.playAt(index - start)
   }
@@ -293,12 +304,67 @@ export class PlayerController {
     if (!track) return Promise.resolve(false)
     this.source(track)
     this.checkpoint()
+    if (selected.queue.length - index <= 3) void this.prefetchNext()
     return this.play()
   }
-  next() {
+  async next() {
     const next = nextTrack(this.state.queue)
     if (next !== this.state.queue && next.currentIndex !== null) return this.playAt(next.currentIndex)
-    return Promise.resolve(false)
+    const epoch = this.epoch
+    const attempt = this.playAttempt
+    if (!this.continuation || !(await this.prefetchNext()) || epoch !== this.epoch || attempt !== this.playAttempt)
+      return false
+    const index = this.state.queue.currentIndex
+    if (index === null || index + 1 >= this.state.queue.queue.length) return false
+    return this.playAt(index + 1)
+  }
+
+  private resetContinuation() {
+    this.nextPage?.controller.abort()
+    this.nextPage = undefined
+    this.setContinuation(undefined)
+  }
+
+  private setContinuation(continuation?: MobileQueueContinuation) {
+    this.continuation = continuation
+    this.state.canLoadMore = Boolean(continuation)
+  }
+
+  private prefetchNext(): Promise<boolean> {
+    if (this.nextPage) return this.nextPage.work
+    const continuation = this.continuation
+    if (!continuation) return Promise.resolve(false)
+    const controller = new AbortController()
+    const work = Promise.resolve().then(async () => {
+      try {
+        const { tracks, next } = await continuation.read(controller.signal)
+        if (controller.signal.aborted || this.continuation !== continuation || !tracks.length) return false
+        const queue = this.state.queue
+        const overflow = Math.max(0, queue.queue.length + tracks.length - MAX_QUEUE_LENGTH)
+        const current = queue.currentIndex
+        if (current === null || overflow > current) return false
+        this.state.queue = appendQueue(
+          overflow
+            ? {
+                queue: queue.queue.slice(overflow),
+                currentIndex: current - overflow,
+              }
+            : queue,
+          tracks
+        )
+        this.setContinuation(next)
+        this.checkpoint()
+        return true
+      } catch {
+        if (!controller.signal.aborted && this.audio.ended)
+          this.feedback('Queue could not continue', 'Select a song from the library to continue.')
+        return false
+      } finally {
+        if (this.nextPage?.controller === controller) this.nextPage = undefined
+      }
+    })
+    this.nextPage = { controller, work }
+    return work
   }
   previous() {
     if (this.audio.currentTime > 3 || this.state.queue.currentIndex === 0) {
@@ -343,6 +409,7 @@ export class PlayerController {
     this.checkpoint()
   }
   clear() {
+    this.resetContinuation()
     this.state.queue = clearQueue(this.state.queue)
     this.stop()
     this.feedback('Queue empty')
@@ -514,6 +581,7 @@ export class PlayerController {
   dispose() {
     this.checkpoint()
     this.destroyed = true
+    this.resetContinuation()
     ++this.epoch
     this.cancelRemoteCheck()
     this.cleanups.forEach((cleanup) => cleanup())

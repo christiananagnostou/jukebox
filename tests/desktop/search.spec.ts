@@ -41,11 +41,10 @@ test('a spaced artist prefix finds songs, albums and artists from both sources',
   await expect.poll(async () => {
     const calls = await recordedCalls(page)
     return calls.filter(({ command, args }) => {
-      const query = args.query as { q?: string; search?: string } | undefined
-      return (command === 'query_tracks' && query?.q === 'Alina V') ||
-        (command === 'jellyfin_query' && query?.search === 'Alina V')
+      const query = args.query as { q?: string; sourceIds: string[] } | undefined
+      return command === 'query_grouped_catalog' && query?.q === 'Alina V' && query.sourceIds.length === 2
     }).length
-  }).toBe(2)
+  }).toBe(1)
 
   await nav.getByRole('link', { name: 'Albums', exact: true }).click()
   await expect(search).toHaveValue(rawTerm)
@@ -58,8 +57,8 @@ test('a spaced artist prefix finds songs, albums and artists from both sources',
   await expect(search).toHaveValue(rawTerm)
   const artist = main.getByRole('link', { name: 'Open artist Alina Verdan', exact: true })
   await expect(artist).toHaveCount(2)
-  await expect(artist.filter({ has: page.getByRole('img', { name: 'On this device', exact: true }) })).toBeVisible()
-  await expect(artist.filter({ has: page.getByRole('img', { name: 'Jellyfin', exact: true }) })).toBeVisible()
+  // These credits share a name. The fixture has no shared edition to corroborate a match.
+  await expect(artist.getByRole('img')).toHaveCount(0)
 
   await nav.getByRole('link', { name: 'Songs', exact: true }).click()
   await search.fill('alina verdan')

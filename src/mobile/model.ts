@@ -1,7 +1,8 @@
 import { createPlayerState, normalizeTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import type { PlayerTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import { parseJellyfinId, type JellyfinItem } from '../jellyfin/model'
-import type { LibraryDestination } from '../services/library-destination'
+import type { GroupDestination, LibraryDestination } from '../services/library-destination'
+import type { CatalogCopy } from '../services/catalog-groups'
 import { createMusicSources, LOCAL_SOURCE } from '../services/music-sources'
 import type { MusicSource } from '../services/music-sources'
 
@@ -34,9 +35,17 @@ export type BrowseLocation =
   | { kind: 'collection'; destination: LibraryDestination; label: string }
 
 export type CatalogRow =
-  | { kind: 'tracks'; key: string; track: PlayerTrack }
-  | { kind: 'albums'; key: string; album: Album }
-  | { kind: 'artists'; key: string; artist: Artist }
+  | { kind: 'tracks'; key: string; track: PlayerTrack; copies?: CatalogCopy[]; showSource?: boolean }
+  | {
+      kind: 'albums'
+      key: string
+      album: Album
+      group?: GroupDestination
+      copies?: CatalogCopy[]
+      cover?: string
+      showSource?: boolean
+    }
+  | { kind: 'artists'; key: string; artist: Artist; group?: GroupDestination }
 
 export interface BrowsePage {
   rows: CatalogRow[]
@@ -45,6 +54,9 @@ export interface BrowsePage {
   total?: number
   offline: boolean
   indexing?: boolean
+  sourceUnavailable?: boolean
+  copies?: CatalogCopy[]
+  grouped?: boolean
 }
 
 export type SectionRead =
@@ -53,9 +65,11 @@ export type SectionRead =
   | { state: 'error'; message: string; retry: 'refresh' | 'append'; page?: BrowsePage }
 
 export interface SourceSection {
-  source: MusicSource
+  source: CatalogSource
   read: SectionRead
 }
+
+export type CatalogSource = MusicSource | { kind: 'grouped'; id: 'grouped'; label: string; sources: MusicSource[] }
 
 export interface LibraryModel {
   sources: ReturnType<typeof createMusicSources>
@@ -83,6 +97,7 @@ export const initialPlayer = () => ({
   position: 0,
   duration: 0,
   ready: false,
+  canLoadMore: false,
   scrubbing: false,
   preview: 0,
   feedback: { heading: 'Now playing', message: '', actions: [] } as Feedback,
@@ -127,6 +142,7 @@ export const libraryTitle = (state: LibraryModel) =>
   state.view === 'tracks' ? 'Songs' : state.view === 'albums' ? 'Albums' : 'Artists'
 
 export function destinationSourceId(destination: LibraryDestination) {
+  if ('group' in destination) return 'grouped'
   if (!('source' in destination)) return LOCAL_SOURCE.id
   const id = parseJellyfinId(destination.id)
   return id ? `jf_${id.key}_${id.library}` : undefined

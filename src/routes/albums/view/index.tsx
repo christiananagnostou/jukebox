@@ -3,14 +3,18 @@ import { Link, type DocumentHead, useLocation } from '@builder.io/qwik-city'
 
 import JellyfinWorkspace from '~/jellyfin/JellyfinWorkspace'
 import FocusedCollectionView from '~/components/library/FocusedCollectionView'
+import { GroupedCollection } from '~/components/library/GroupedCollection'
 import {
   libraryDestinationParameters,
+  parseGroupDestination,
   parseJellyfinDestination,
   parseLibraryDestination,
 } from '~/services/library-destination'
 
 export default component$(() => {
   const location = useLocation()
+  const group = parseGroupDestination(location.url, 'album')
+  if (group) return <GroupedCollection key={group.group} destination={group} />
   if (parseJellyfinDestination(location.url, 'album')) return <JellyfinWorkspace collectionKind="album" />
   const destination = parseLibraryDestination(libraryDestinationParameters(location.url), 'album')
 

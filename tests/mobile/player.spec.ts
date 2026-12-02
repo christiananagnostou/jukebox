@@ -11,9 +11,9 @@ test('Qwik resumes under strict CSP, navigates without replacing audio, and reta
     if (message.type() === 'error') errors.push(message.text())
   })
   await page.goto('/')
-  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
+  await expect(page.locator('.album-item').filter({ hasText: 'Together' })).toBeVisible()
   await expect(page.locator('#view-title')).toHaveText('Albums')
-  await page.getByRole('region', { name: 'On your computer' }).locator('.album-item').click()
+  await page.locator('.album-item').filter({ hasText: 'Together' }).click()
   await expect(page.locator('[data-track-id]')).toHaveCount(6)
   await page.locator('[data-track-id="0"]').click()
   await page.waitForFunction(() => {
@@ -22,13 +22,11 @@ test('Qwik resumes under strict CSP, navigates without replacing audio, and reta
   })
   const audio = await page.locator('audio').elementHandle()
   await page.locator('[data-view="artists"]').click()
-  const firstArtist = page
-    .getByRole('region', { name: 'On your computer' })
-    .locator('.artist-item')
+  const firstArtist = page.locator('.artist-item')
     .filter({ hasText: 'First artist' })
   await expect(firstArtist).toBeVisible()
   await firstArtist.click()
-  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
+  await expect(page.locator('.album-item').filter({ hasText: 'Together' })).toBeVisible()
   expect(await audio!.evaluate((element) => element === document.querySelector('audio') && !element.paused)).toBe(true)
   await page.locator('#mini-player [data-transport="next"]').click()
   await expect(page.locator('#mini-title')).toHaveText('Song 2')
@@ -76,21 +74,31 @@ test('saved audio and all Qwik screens work after an unavailable-host reload', a
   browserName,
 }) => {
   await page.goto('/')
-  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
+  await expect(page.locator('.album-item').filter({ hasText: 'Together' })).toBeVisible()
   await page.evaluate(() => navigator.serviceWorker.ready)
   await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  await expect(page.locator('.album-item')).toHaveCount(2)
+  const refreshed = page.waitForResponse((response) =>
+    response.url().endsWith('/api/catalog/groups') && response.request().postDataJSON()?.view === 'albums')
   await page.locator('#refresh-library').click()
+  await refreshed
   await page.locator('[data-view="artists"]').click()
-  await expect(page.getByRole('region', { name: 'On your computer' }).getByRole('button', { name: /First artist/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /First artist/ })).toBeVisible()
   await page.locator('[data-view="tracks"]').click()
   await page.locator('[data-track-id="0"]').click()
   await page.locator('#open-player').click()
   await page.locator('#save-offline').click()
   await expect(page.locator('#save-offline')).toHaveText('Remove offline copy')
+  await expect.poll(() => page.evaluate(async () => {
+    const cache = await caches.open('jukebox-library-v1')
+    const paths = (await cache.keys()).map(({ url }) => new URL(url))
+    return ['albums', 'artists', 'tracks'].every((view) =>
+      paths.some((url) => url.pathname === '/api/catalog/groups/local' && url.searchParams.get('view') === view))
+  })).toBe(true)
   if (browserName === 'chromium') await context.setOffline(true)
   else await request.post('/test/network?offline=1')
   await page.reload()
-  await expect(page.getByRole('region', { name: 'On your computer' }).locator('.album-item')).toBeVisible()
+  await expect(page.locator('.album-item').filter({ hasText: 'Together' })).toBeVisible()
   await expect(page.locator('#status')).toContainText('Offline')
   await page.locator('[data-view="artists"]').click()
   await expect(page.getByRole('region', { name: 'On your computer' }).getByRole('button', { name: /First artist/ })).toBeVisible()
@@ -118,7 +126,7 @@ test('virtualizes Songs past 500 and starts playback from the exact tapped resul
   for (let cursor = 50; cursor <= 550; cursor += 50) {
     const response = page.waitForResponse(
       (response) =>
-        response.url().includes('/api/tracks?') && new URL(response.url()).searchParams.get('cursor') === String(cursor)
+        response.url().includes('/api/catalog/groups/local?') && new URL(response.url()).searchParams.get('offset') === String(cursor)
     )
     await page.locator('.load-more').scrollIntoViewIfNeeded()
     await response

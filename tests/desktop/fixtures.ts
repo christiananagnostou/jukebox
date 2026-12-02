@@ -8,6 +8,7 @@ type FixtureWindow = Window & {
   finishCollectionCheck?: () => void
   finishPlaybackLookup?: () => void
   finishSourceQuery?: () => void
+  finishSourceDiscovery?: () => void
   finishFavoriteRating?: () => void
   finishProviderPlaylists?: () => void
   expireJellyfinOnNextRead?: () => void
@@ -30,6 +31,7 @@ type DesktopFixtureOptions = {
   transcodedJellyfin?: boolean
   truncatedJellyfinLoads?: number
   searchMetadata?: boolean
+  groupedCopies?: boolean
 }
 
 const audio = Buffer.alloc(44 + 8000 * 2 * 30)
@@ -101,6 +103,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     let connected =
       !(mixedPlaylists || mixedCollections) || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
     let catalogRevision = 0
+    let holdDiscovery = Boolean(holdFirstSourceQuery)
     let expireJellyfinOnNextRead = false
     const calls: RecordedCall[] = []
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -120,7 +123,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       id,
       ...audioTimeline,
       kind: 'tracks',
-      name: id === firstTrackId ? 'Track 1' : 'Track 2',
+      name: id === firstTrackId ? (options.groupedCopies ? 'Local Song 1' : 'Track 1') : 'Track 2',
       album: 'Album 1',
       artist: 'Artist 1',
       albumId: firstAlbumId,
@@ -178,6 +181,18 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     function searchPage<Item>(items: Item[], offset: number, limit: number) {
       return { total: items.length, items: items.slice(offset, offset + limit), revision: 1 }
     }
+    const groupId = (kind: string, remote: boolean, index: number) =>
+      `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
+    const settingsKey = 'jukebox.fixture-settings'
+    let settings = JSON.parse(
+      localStorage.getItem(settingsKey) ??
+        JSON.stringify({
+          closeOnX: false,
+          musicFolder: '/music/fixture',
+          remoteAccessEnabled: true,
+          collapseDuplicateCopies: true,
+        })
+    )
     const savedKey = 'jukebox.fixture-playlist-entries'
     const saved = mixedPlaylists ? localStorage.getItem(savedKey) : null
     function authoredEntry(songId: string, position: number) {
@@ -229,16 +244,20 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const invoke = async (command: string, args: Record<string, unknown> = {}) => {
       const call: RecordedCall = { command, args, bytes: 0, started: performance.now() }
       calls.push(call)
-      const reply = async () => {
+      const reply = async (command = call.command, args = call.args): Promise<unknown> => {
         switch (command) {
           case 'get_settings':
-            return { settings: { closeOnX: false, musicFolder: '/music/fixture', remoteAccessEnabled: true } }
+            return { settings }
+          case 'set_settings':
+            settings = args.settings
+            localStorage.setItem(settingsKey, JSON.stringify(settings))
+            return { settings }
           case 'list_library_roots':
             return [{ id: 1 }]
           case 'list_library_refreshes':
             return []
           case 'resolve_playback_tracks':
-            return mixedPlaylists || mixedCollections
+            return mixedPlaylists || mixedCollections || options.groupedCopies
               ? (args.trackIds as string[]).map((id) => localTrack(Number(id.split('-').at(-1))))
               : []
           case 'authorize_playback_asset':
@@ -361,6 +380,126 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               localTrack(offset + index, q)
             )
             return { items, total, revision: 1 }
+          }
+          case 'query_grouped_catalog': {
+            const { sourceIds, view, collection, collapse, q, offset, limit } = args.query as {
+              sourceIds: string[]
+              view: 'albums' | 'artists' | 'tracks'
+              collection?: { kind: 'album' | 'artist'; id: string; copyId?: string }
+              collapse: boolean
+              q: string
+              offset: number
+              limit: number
+            }
+            const ordinal = collection ? Number.parseInt(collection.id.split('_').at(-1)!, 16) : 0
+            const remoteCollection = ordinal >= 100_000
+            const includesLocal =
+              sourceIds.includes('local') && (!collection || !remoteCollection || options.groupedCopies)
+            const includesRemote =
+              connected &&
+              sourceIds.includes(fixtureSourceId) &&
+              (!collection || remoteCollection || options.groupedCopies) &&
+              !collection?.copyId?.startsWith('local-')
+            const localEnabled = includesLocal && !collection?.copyId?.startsWith('jf_')
+            if (holdFirstSourceQuery && includesRemote && !collection) {
+              holdFirstSourceQuery = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishSourceQuery = resolve
+              })
+            }
+            const localPage = localEnabled
+              ? ((await reply(`query_${view}`, {
+                  query: {
+                    q,
+                    offset: 0,
+                    limit: collection ? 12 : 10_000,
+                  },
+                })) as { items: Record<string, unknown>[] })
+              : { items: [] }
+            const remotePage = includesRemote
+              ? ((await reply('jellyfin_query', {
+                  query: {
+                    kind: view,
+                    search: q,
+                    offset: 0,
+                    limit: collection ? 12 : 10_000,
+                    album: collection?.kind === 'album' ? 'ab00' : '',
+                  },
+                })) as { items: Record<string, unknown>[] })
+              : { items: [] }
+            const index = ordinal % 100_000
+            const heading =
+              collection && (localEnabled || includesRemote)
+                ? {
+                    name:
+                      options.groupedCopies && collection.kind === 'artist'
+                        ? 'Local Artist 1'
+                        : `${remoteCollection ? '' : 'Local '}${collection.kind === 'album' ? 'Album' : 'Artist'} ${index + 1}`,
+                    artist: remoteCollection ? 'Fixture artist' : 'Local Artist 1',
+                    artistId: groupId('artist', remoteCollection, 0),
+                    copies:
+                      collection.kind === 'album'
+                        ? [
+                            ...(includesLocal ? [{ id: `local-album-${index}`, sourceId: 'local' }] : []),
+                            ...(includesRemote ? [{ id: firstAlbumId, sourceId: fixtureSourceId }] : []),
+                          ]
+                        : [],
+                  }
+                : null
+            function grouped(row: Record<string, unknown>, remote: boolean, index: number) {
+              const matching = options.groupedCopies && index === 0
+              const id = groupId(view.slice(0, -1), remote && !matching, index)
+              const sourceId = remote ? fixtureSourceId : 'local'
+              const copy = {
+                id: remote
+                  ? String(row.id)
+                  : String(row.id ?? `local-${view === 'albums' ? 'album' : 'artist'}-${index}`),
+                sourceId,
+              }
+              const copies = [copy]
+              if (!remote && matching && collapse && includesRemote) {
+                copies.push({ id: view === 'tracks' ? firstTrackId : firstAlbumId, sourceId: fixtureSourceId })
+              }
+              const shared = { kind: view, id, copies }
+              if (view === 'tracks')
+                return {
+                  ...shared,
+                  track: matching && remote ? { ...row, name: String(localTrack(0).title) } : row,
+                  artistId: groupId('artist', remote && !matching, 0),
+                  albumId: groupId('album', remote && !matching, 0),
+                }
+              const name = matching && remote ? (view === 'albums' ? 'Local Album 1' : 'Local Artist 1') : row.name
+              return {
+                ...shared,
+                name,
+                trackCount: row.trackCount ?? 12,
+                albumCount: row.albumCount ?? 1,
+                artist: row.artist,
+                artistId: groupId('artist', remote && !matching, 0),
+                cover: row.artwork ?? row.visualsPath,
+                year: 2001,
+              }
+            }
+            const items = Array.from({ length: Math.max(localPage.items.length, remotePage.items.length) }).flatMap(
+              (_, index) => {
+                const local = localPage.items[index]
+                const remote = remotePage.items[index]
+                return [
+                  ...(local ? [grouped(local, false, index)] : []),
+                  ...(remote && !(local && options.groupedCopies && (collapse || view === 'artists') && index === 0)
+                    ? [grouped(remote, true, index)]
+                    : []),
+                ]
+              }
+            )
+            return {
+              items: items.slice(offset, offset + limit),
+              total: items.length,
+              revision: sourceIds.length * 2 + Number(collapse),
+              indexing: false,
+              collection: heading,
+              collapse,
+            }
           }
           case 'query_artists': {
             if (!exposeSources) return emptyPage
@@ -634,6 +773,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             await wait(200)
             return { refreshing: false, indexedLibraries: 1, totalLibraries: 1, revision: ++catalogRevision }
           case 'jellyfin_libraries':
+            if (holdDiscovery) {
+              holdDiscovery = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishSourceDiscovery = resolve
+              })
+            }
             return [{ id: 'a1', name: 'Fixture music', ...(exposeSources && { sourceId: 'jf_aa10aa10aa10aa10_a1' }) }]
           case 'jellyfin_collection': {
             const { kind, id } = args as { kind: 'album' | 'artist'; id: string }
@@ -781,6 +926,11 @@ export function finishCollectionCheck(page: Page) {
 
 export async function finishPlaybackLookup(page: Page) {
   await page.evaluate(() => (window as FixtureWindow).finishPlaybackLookup?.())
+}
+
+export async function finishSourceDiscovery(page: Page) {
+  await page.waitForFunction(() => Boolean((window as FixtureWindow).finishSourceDiscovery))
+  await page.evaluate(() => (window as FixtureWindow).finishSourceDiscovery?.())
 }
 
 export async function finishSourceQuery(page: Page) {

@@ -61,6 +61,7 @@ export interface Settings {
   closeOnX: boolean
   musicFolder: string
   remoteAccessEnabled: boolean
+  collapseDuplicateCopies: boolean
 }
 
 export interface SettingsWarning {
@@ -77,6 +78,7 @@ export interface BootstrapState {
   libraryStatus: 'loading' | 'ready' | 'error'
   libraryError: string
   settingsWarning: string
+  settingsReady?: boolean
 }
 
 export interface RemoteAccessStatus {
@@ -119,9 +121,10 @@ export interface LibraryCatalogState {
   total: number
 }
 
-export interface AggregateCatalogState<Item> {
+export interface AggregateCatalogState<Item, Metadata = never> {
   error: string
   indexing?: boolean
+  metadata?: Metadata
   pages: Record<string, Item[]>
   revision: number
   status: 'loading' | 'refreshing' | 'ready' | 'error'

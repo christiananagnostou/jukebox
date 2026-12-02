@@ -32,6 +32,7 @@ export default component$(() => {
   const storeActions = useContext(StoreActionsContext)
   const state = useStore({
     confirmClear: false,
+    savingDisplay: false,
     error: '',
     refreshes: {} as Record<string, LibraryRefresh>,
     roots: [] as LibraryRoot[],
@@ -186,6 +187,30 @@ export default component$(() => {
         <Link href="/import/">Import music</Link>
       </div>
       <JellyfinConnection />
+      <section class="settings-control-group" aria-labelledby="library-display-heading">
+        <header class="settings-group-header">
+          <div>
+            <h2 id="library-display-heading">Library display</h2>
+            <p>Show matching album editions and songs once. You can still pick a specific copy.</p>
+          </div>
+        </header>
+        <label class="settings-action-row">
+          <input
+            type="checkbox"
+            checked={store.settings.collapseDuplicateCopies}
+            disabled={!store.bootstrap.settingsReady || state.savingDisplay}
+            onChange$={async (_, input) => {
+              const collapseDuplicateCopies = !store.settings.collapseDuplicateCopies
+              state.savingDisplay = true
+              state.error = ''
+              if (!(await saveSettings({ ...store.settings, collapseDuplicateCopies })))
+                input.checked = store.settings.collapseDuplicateCopies
+              state.savingDisplay = false
+            }}
+          />
+          Collapse duplicate copies
+        </label>
+      </section>
       <section class="settings-control-group" aria-labelledby="music-folders-heading">
         <header class="settings-group-header">
           <div>

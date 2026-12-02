@@ -1,4 +1,9 @@
-import { libraryDestinationParameters, parseJellyfinDestination, parseLibraryDestination } from './library-destination'
+import {
+  libraryDestinationParameters,
+  parseGroupDestination,
+  parseJellyfinDestination,
+  parseLibraryDestination,
+} from './library-destination'
 
 export const CATALOG_SEARCH_KEY = 'catalog'
 export const FOLDERS_SEARCH_KEY = 'folders'
@@ -22,6 +27,10 @@ export function librarySearchScope(url: URL): SearchScope | undefined {
 
   for (const kind of ['album', 'artist'] as const) {
     const placeholder = kind === 'album' ? 'Search this album' : 'Search this artist'
+    if (path === `/${kind}s/view`) {
+      const group = parseGroupDestination(url, kind)
+      if (group) return { key: JSON.stringify(group), placeholder }
+    }
     if (path === `/jellyfin/${kind}` || path === `/${kind}s/view`) {
       const entity = parseJellyfinDestination(url, kind)
       if (entity) return { key: `jellyfin:${kind}:${entity.id}`, placeholder }

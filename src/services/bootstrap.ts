@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: Settings = {
   closeOnX: false,
   musicFolder: '',
   remoteAccessEnabled: false,
+  collapseDuplicateCopies: true,
 }
 
 export interface LibraryBootstrapResult {

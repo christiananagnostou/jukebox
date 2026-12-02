@@ -1,9 +1,11 @@
 import { component$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 import { computeVirtualRange } from '../../components/Shared/virtual-range'
+import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { MobileContext } from '../context'
 import { detail, trackArtwork } from '../model'
 import type { CatalogRow } from '../model'
 import { Artwork } from './primitives'
+import { MobileCopyChoices } from './copies'
 
 const OVERSCAN = 6
 
@@ -66,24 +68,34 @@ export const SongList = component$<{
       {(props.preview ? props.rows : props.rows.slice(range.value.startIndex, range.value.endIndex + 1)).map((row) => {
         if (row.kind !== 'tracks') return null
         const { track } = row
+        const playing = player.active?.id === track.id || row.copies?.some(({ id }) => id === player.active?.id)
         return (
-          <button
-            key={row.key}
-            class={`item song-item ${player.active?.id === track.id ? 'is-current' : ''}`}
-            data-track-id={track.id}
-            data-source-id={props.sourceId}
-            data-browse-generation={props.generation}
-            data-player-action="track"
-            type="button"
-            disabled={!player.ready}
-          >
-            <Artwork url={trackArtwork(track)} />
-            <span class="item-copy">
-              <strong>{track.title || track.file}</strong>
-              <span>{detail([track.artist, track.album], 'Unknown artist')}</span>
-            </span>
-            <span class="item-duration">{track.duration}</span>
-          </button>
+          <div class="catalog-song-row" key={row.key}>
+            <button
+              class={`item song-item ${playing ? 'is-current' : ''}`}
+              data-track-id={track.id}
+              data-source-id={props.sourceId}
+              data-browse-generation={props.generation}
+              data-player-action="track"
+              type="button"
+              disabled={!player.ready}
+            >
+              <Artwork url={trackArtwork(track)} />
+              <span class="item-copy">
+                <strong>{track.title || track.file}</strong>
+                <span>{detail([track.artist, track.album], 'Unknown artist')}</span>
+              </span>
+              <span class="item-duration">{track.duration}</span>
+              {row.showSource && <TrackSourceIcon id={playing ? (player.active?.id ?? track.id) : track.id} />}
+            </button>
+            {row.copies && row.copies.length > 1 && (
+              <MobileCopyChoices
+                title={track.title}
+                copies={row.copies}
+                playback={{ id: track.id, sourceId: props.sourceId, generation: props.generation }}
+              />
+            )}
+          </div>
         )
       })}
       <div ref={after} aria-hidden="true" />

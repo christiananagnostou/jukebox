@@ -1,5 +1,6 @@
 import { component$, useContext } from '@builder.io/qwik'
 import type { Signal } from '@builder.io/qwik'
+import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { artistCredits, trackMetadataDestinations } from '../../services/library-destination'
 import { MobileContext } from '../context'
 import { detail, formatTime, trackArtwork } from '../model'
@@ -175,9 +176,10 @@ export const NowPlaying = component$<{
         </div>
         <Artwork id="now-art" class="large-art" url={trackArtwork(player.active)} eager />
         <div class="playing-copy full-copy" aria-live="polite">
-          <strong id="now-playing">
-            {player.active ? player.active.title || player.active.file : 'Nothing playing'}
-          </strong>
+          <div class="now-playing-name">
+            <strong id="now-playing">{track ? track.title || track.file : 'Nothing playing'}</strong>
+            {track && track.remoteState !== 'unverified' && <TrackSourceIcon id={track.id} />}
+          </div>
           {credits.map(({ name, destination }, index) =>
             destination ? (
               <button

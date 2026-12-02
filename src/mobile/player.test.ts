@@ -66,6 +66,35 @@ afterEach(() => {
 const start = (fetcher: typeof fetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('x'))) =>
   (controller = new PlayerController(state, audio, localStorage, fetcher))
 describe('persistent mobile audio controller', () => {
+  it('extends playback at a catalog boundary and retains the exact chosen copy in the checkpoint', async () => {
+    start()
+    const pin = mobileJellyfinTrack(remote)
+    const read = vi.fn(async () => ({ tracks: tracks.slice(1) }))
+    await controller.select([pin], 0, { read })
+    await controller.next()
+    expect(read).toHaveBeenCalledOnce()
+    expect(state.active?.id).toBe('two')
+    const saved = JSON.parse(localStorage.getItem(SESSION_KEY)!)
+    expect(saved.queue[0]).toEqual({ source: 'jellyfin', id: pin.id })
+    expect(saved.currentIndex).toBe(1)
+  })
+
+  it('discards a continuation when a newer tap replaces playback', async () => {
+    start()
+    let complete!: (page: { tracks: PlayerTrack[] }) => void
+    const pending = new Promise<{ tracks: PlayerTrack[] }>((resolve) => {
+      complete = resolve
+    })
+    const read = vi.fn(() => pending)
+    await controller.select([tracks[0]], 0, { read })
+    const previous = controller.next()
+    await controller.select([tracks[2]], 0)
+    complete({ tracks: [tracks[1]] })
+    expect(await previous).toBe(false)
+    expect(state.active?.id).toBe('three')
+    expect(state.queue.queue.map(({ id }) => id)).toEqual(['three'])
+  })
+
   it('starts audio synchronously and updates the full reactive snapshot', async () => {
     start()
     const playing = controller.select(tracks, 0)

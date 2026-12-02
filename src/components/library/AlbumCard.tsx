@@ -39,6 +39,7 @@ interface AlbumCardProps {
   busy?: boolean
   albumDestination?: LibraryDestination
   artistDestination?: LibraryDestination
+  sourceKind?: 'local' | 'jellyfin' | 'hidden'
   onPlay$: QRL<() => void>
 }
 
@@ -82,7 +83,14 @@ export const AlbumCard = component$<AlbumCardProps>((props) => (
       />
       <div class="album-card-meta">
         <span>{props.year || 'Year unknown'}</span>
-        <MusicSourceIcon kind={props.albumDestination && 'source' in props.albumDestination ? 'jellyfin' : 'local'} />
+        <Slot name="copies" />
+        {props.sourceKind !== 'hidden' && (
+          <MusicSourceIcon
+            kind={
+              props.sourceKind ?? (props.albumDestination && 'source' in props.albumDestination ? 'jellyfin' : 'local')
+            }
+          />
+        )}
       </div>
     </div>
   </article>

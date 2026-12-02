@@ -2,6 +2,7 @@
 import http from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { resolve, extname, sep } from 'node:path'
+import { createHash } from 'node:crypto'
 
 const root = resolve('.mobile-dist')
 const port = process.argv.includes('--ephemeral-port') ? 0 : 45324
@@ -47,7 +48,9 @@ function jellyfinPage(kind, q, offset = 0, limit = 50) {
 }
 function localPage(kind, q, offset = 0, limit = 50, artist = null) {
   const library = largeLibrary ? tracks : tracks.slice(0, 6)
-  const songs = library.filter((track) => matchesTerms(q, track.title, track.album, track.artist))
+  const songs = library.filter(
+    (track) => (!artist || track.artist === artist) && matchesTerms(q, track.title, track.album, track.artist)
+  )
   if (kind === 'tracks')
     return {
       items: songs.slice(offset, offset + limit),
@@ -77,6 +80,75 @@ function localPage(kind, q, offset = 0, limit = 50, artist = null) {
         : []
   return { items: matches.slice(offset, offset + limit), total: matches.length, revision: 1 }
 }
+
+const groupId = (kind, id) => `${kind}_${createHash('md5').update(id).digest('hex')}`
+const localGroupAlbum = groupId('album', 'Together')
+const remoteGroupAlbum = groupId('album', jellyfinAlbum.id)
+const remoteGroupArtist = groupId('artist', jellyfinArtist.id)
+function groupedPage({ sourceIds, view, collection, q, offset, limit }) {
+  const remote = sourceIds.includes(jellyfinSource) && !jellyfinExpired
+  const local = sourceIds.includes('local')
+  let localArtist = null
+  if (collection?.kind === 'artist') {
+    localArtist = ['First artist', 'Guest artist'].find((name) => groupId('artist', name) === collection.id)
+  }
+  const includeLocal =
+    local && (!collection || localArtist || collection.id === localGroupAlbum) && !collection?.copyId?.startsWith('jf_')
+  const includeRemote =
+    remote &&
+    (!collection ||
+      [remoteGroupAlbum, remoteGroupArtist].includes(collection.id) ||
+      (copiesEnabled && collection.id === localGroupAlbum)) &&
+    collection?.copyId !== 'local-together'
+  const held = includeRemote && indexing && Boolean(q)
+  const localRows = includeLocal
+    ? localPage(view, q, 0, 1000, localArtist).items.map((item) => {
+        if (view === 'tracks')
+          return {
+            kind: view,
+            id: groupId('track', item.id),
+            track: item,
+            copies: [{ id: item.id, sourceId: 'local' }],
+          }
+        return {
+          kind: view,
+          id: groupId(view.slice(0, -1), item.value),
+          ...item,
+          copies: [{ id: 'local-together', sourceId: 'local' }],
+          coverTrack: '0',
+        }
+      })
+    : []
+  const remoteRows =
+    includeRemote && !held
+      ? jellyfinPage(view, q).items.map((item) => {
+          const origin = { id: item.id, sourceId: jellyfinSource }
+          const id = groupId(view.slice(0, -1), item.id)
+          if (view === 'tracks') return { kind: view, id, track: item, copies: [origin] }
+          return {
+            kind: view,
+            id,
+            name: item.name,
+            artist: item.artist,
+            trackCount: 2,
+            albumCount: 1,
+            copies: [origin],
+          }
+        })
+      : []
+  if (copiesEnabled && localRows.length && remoteRows.length && (view === 'albums' || view === 'tracks')) {
+    localRows[0].copies.push(remoteRows.shift().copies[0])
+  }
+  const rows = [...localRows, ...remoteRows]
+  return {
+    items: rows.slice(offset, offset + limit),
+    total: rows.length,
+    revision: 10 + Number(includeRemote),
+    collapse: true,
+    sourceUnavailable: jellyfinExpired && sourceIds.includes(jellyfinSource),
+    indexing: held,
+  }
+}
 const wave = Buffer.alloc(44 + 8000 * 2 * 30)
 wave.write('RIFF')
 wave.writeUInt32LE(wave.length - 8, 4)
@@ -94,6 +166,7 @@ let offline = false
 let jellyfinExpired = false
 let largeLibrary = false
 let indexing = false
+let copiesEnabled = false
 const csp =
   "default-src 'none'; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'"
 http
@@ -120,9 +193,38 @@ http
         res.end('ok')
         return
       }
+      if (url.pathname === '/test/copies' && req.method === 'POST') {
+        copiesEnabled = url.searchParams.get('enabled') === '1'
+        res.end('ok')
+        return
+      }
       if (offline) {
         res.writeHead(503)
         res.end('Test host unavailable')
+        return
+      }
+      if (url.pathname === '/api/catalog/groups' || url.pathname === '/api/catalog/groups/local') {
+        const params = url.searchParams
+        const query = url.pathname.endsWith('/local')
+          ? {
+              sourceIds: ['local'],
+              view: params.get('view'),
+              q: params.get('q'),
+              offset: Number(params.get('offset')),
+              limit: 50,
+              collection: params.has('group')
+                ? {
+                    kind: params.get('kind'),
+                    id: params.get('group'),
+                    copyId: params.get('copy'),
+                  }
+                : undefined,
+            }
+          : JSON.parse(await Array.fromAsync(req).then((chunks) => Buffer.concat(chunks).toString('utf8')))
+        query.q = String(query.q || '').toLowerCase()
+        res.setHeader('Cache-Control', 'no-store')
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(groupedPage(query)))
         return
       }
       if (req.method !== 'GET') {

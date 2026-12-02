@@ -42,11 +42,13 @@ export default component$(() => {
         closeOnX: false,
         musicFolder: '',
         remoteAccessEnabled: false,
+        collapseDuplicateCopies: true,
       },
       bootstrap: {
         libraryStatus: 'loading',
         libraryError: '',
         settingsWarning: '',
+        settingsReady: false,
       },
       sync: {
         status: 'idle',
@@ -129,6 +131,7 @@ export default component$(() => {
       }
     }
 
+    store.bootstrap.settingsReady = true
     if (!store.bootstrap.settingsWarning && store.settings.musicFolder) {
       try {
         const roots = await listLibraryRoots()

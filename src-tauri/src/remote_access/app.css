@@ -280,6 +280,68 @@ h2 {
 .song-item {
   height: var(--song-row-height);
 }
+
+.catalog-song-row,
+.album-copy-meta,
+.now-playing-name,
+.catalog-view-toggle,
+.copy-dialog header,
+.copy-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.album-copy-meta {
+  justify-content: space-between;
+}
+
+.album-copy-meta > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.music-source-icon {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--muted);
+}
+
+.copy-trigger {
+  min-width: var(--control-height);
+  min-height: var(--control-height);
+}
+
+.copy-dialog {
+  inset: 0;
+  width: min(320px, calc(100% - 32px));
+  max-height: 70vh;
+  height: fit-content;
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+}
+
+.copy-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.copy-dialog header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.copy-option {
+  min-height: 44px;
+  width: 100%;
+  text-align: left;
+}
 .item {
   width: 100%;
   display: flex;
@@ -460,7 +522,7 @@ nav button {
 nav button[aria-pressed='true'] {
   color: var(--primary-hover);
 }
-dialog {
+#now-playing-panel {
   padding: 0;
   margin: 0;
   width: 100%;
@@ -492,11 +554,11 @@ dialog {
 }
 @media (prefers-reduced-motion: reduce) {
   html,
-  dialog {
+  #now-playing-panel {
     scroll-behavior: auto;
   }
 }
-dialog::backdrop {
+#now-playing-panel::backdrop {
   background: var(--canvas);
 }
 .player-screen {
@@ -722,14 +784,14 @@ audio {
   .catalog-items[data-layout='albums'] {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  dialog {
+  #now-playing-panel {
     width: 520px;
     max-height: 94dvh;
     margin: auto;
     border: 1px solid var(--border);
     border-radius: 16px;
   }
-  dialog::backdrop {
+  #now-playing-panel::backdrop {
     background: color-mix(in srgb, var(--canvas) 80%, transparent);
   }
 }

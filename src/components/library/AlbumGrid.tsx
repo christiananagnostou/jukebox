@@ -32,7 +32,7 @@ export const AlbumGrid = component$<AlbumGridProps>((props) => {
       const available = element.clientWidth - ALBUM_GRID_GAP
       if (available <= 0) return
       grid.columns = albumGridColumns(available - ALBUM_GRID_GAP)
-      grid.rowHeight = available / grid.columns - ALBUM_GRID_GAP + CARD_DETAILS_HEIGHT
+      grid.rowHeight = available / grid.columns + CARD_DETAILS_HEIGHT
     }
     measure()
     const observer = new ResizeObserver(measure)

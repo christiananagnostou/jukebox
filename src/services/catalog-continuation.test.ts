@@ -9,6 +9,7 @@ import {
   readCatalogContinuation,
 } from './catalog-continuation'
 import type { TrackPageFetcher } from './library-client'
+import type { GroupPage, GroupQuery, GroupWindow } from './catalog-groups'
 
 const song = (index: number) => ({ id: `track-${index}` }) as Song
 const local = { kind: 'local', query: { direction: 'desc', q: 'concert', sort: 'title' }, revision: 5 } as const
@@ -170,5 +171,69 @@ describe('combined catalog playback', () => {
         'library changed'
       )
     }
+  })
+})
+
+describe('grouped catalog playback', () => {
+  const query: GroupQuery = {
+    ...local.query,
+    view: 'tracks',
+    collapse: true,
+    sourceIds: ['local', jellyfin.query.sourceId],
+  }
+  const order = { kind: 'grouped', revision: 25, query } as const
+  const response = (visible: Song[], revision = order.revision): GroupPage => ({
+    items: visible.map((track) => ({
+      kind: 'tracks',
+      id: track.id,
+      copies: [{ id: track.id, sourceId: 'local' }],
+      track,
+    })),
+    total: visible.length,
+    revision,
+    indexing: false,
+    collapse: true,
+    sourceUnavailable: false,
+    collection: null,
+  })
+
+  it('retains a pinned physical track and follows the captured visible order through page boundaries', async () => {
+    for (let seed = 1; seed <= 128; seed++) {
+      const next = (value: number) => (Math.imul(value, 1664525) + 1013904223) >>> 0
+      let random = next(seed)
+      const remoteOnly = Array.from({ length: (random % 349) + 2 }, () => {
+        random = next(random)
+        return random >>> 31 === 1
+      })
+      const initialOffset = next(random) % 301
+      const visible = remoteOnly.map((remote, index) => (remote ? remoteTrack(index) : localTrack(index)))
+      const start = initialOffset % (visible.length - 1)
+      const pinned = remoteTrack(999)
+      const chosen = [pinned]
+      let continuation = captureCatalogContinuation(order, visible.length, start, chosen)
+      const all = response(visible)
+      const readGrouped = vi.fn(async (window: GroupWindow) => {
+        expect(window).toMatchObject(query)
+        return { ...all, items: all.items.slice(window.offset, window.offset + window.limit) }
+      })
+      while (continuation) {
+        const page = await readCatalogContinuation(continuation, chosen.length, { readGrouped })
+        if (page.state !== 'page') throw new Error('Expected a continuation page.')
+        chosen.push(...page.songs)
+        continuation = page.next
+      }
+      expect(chosen.map(({ id }) => id)).toEqual([pinned, ...visible.slice(start + 1)].map(({ id }) => id))
+    }
+  })
+
+  it('rejects a changed revision even when the count stays the same', async () => {
+    const visible = [localTrack(0), remoteTrack(1)]
+    const plan = captureCatalogContinuation(order, visible.length, 0, visible.slice(0, 1))!
+    const page = response(visible)
+    await expect(
+      readCatalogContinuation(plan, 1, {
+        readGrouped: async () => ({ ...page, revision: 27, items: page.items.slice(1) }),
+      })
+    ).rejects.toThrow('library changed')
   })
 })

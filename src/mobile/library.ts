@@ -1,4 +1,5 @@
-import { MAX_QUEUE_LENGTH } from '../../src-tauri/src/remote_access/player-core.js'
+import { MAX_QUEUE_LENGTH, normalizeTrack } from '../../src-tauri/src/remote_access/player-core.js'
+import type { CatalogCopy } from '../services/catalog-groups'
 import type { LibraryDestination } from '../services/library-destination'
 import { LIBRARY_SEARCH_MAX_LENGTH } from '../services/library-search'
 import {
@@ -8,19 +9,22 @@ import {
   reduceMusicSources,
   resolveMusicScope,
 } from '../services/music-sources'
-import type { MusicScope, MusicSource } from '../services/music-sources'
-import { CatalogError, MobileCatalog, type MixedSearchPage } from './catalog'
+import type { MusicScope } from '../services/music-sources'
+import { CatalogError, MobileCatalog } from './catalog'
 import { destinationSourceId } from './model'
-import type { BrowseLocation, CatalogRow, LibraryModel, SectionRead, View } from './model'
+import type { BrowseLocation, CatalogRow, CatalogSource, LibraryModel, PlayerTrack, SectionRead, View } from './model'
 
 type Frame = Pick<LibraryModel, 'view' | 'location' | 'search' | 'query'>
 type Read = 'initial' | 'refresh' | 'append'
+
+export interface MobileQueueContinuation {
+  read: (signal: AbortSignal) => Promise<{ tracks: PlayerTrack[]; next?: MobileQueueContinuation }>
+}
 
 export class LibraryController {
   private catalog
   private disposed = false
   private reads = new Map<string, AbortController>()
-  private searchRead?: AbortController
   private discovery?: AbortController
   private history: Frame[] = []
   private indexes = new Map<string, Map<string, number>>()
@@ -106,7 +110,8 @@ export class LibraryController {
     } catch {
       // The in-memory preference remains usable.
     }
-    if (s.location.kind === 'catalog') return this.restart()
+    if (s.location.kind === 'catalog' || (s.location.kind === 'collection' && 'group' in s.location.destination))
+      return this.restart()
   }
 
   navigate(view: View) {
@@ -127,6 +132,13 @@ export class LibraryController {
 
   openCollection(destination: LibraryDestination, label: string) {
     return this.open({ kind: 'collection', destination, label }, destination.kind === 'album' ? 'tracks' : 'albums')
+  }
+
+  switchArtistView(view: 'albums' | 'tracks') {
+    const s = this.state
+    if (s.location.kind !== 'collection' || s.location.destination.kind !== 'artist' || s.view === view) return
+    s.view = view
+    return this.restart()
   }
 
   private open(location: BrowseLocation, view: View) {
@@ -171,28 +183,66 @@ export class LibraryController {
     const section = this.state.sections.find(({ source }) => source.id === id)
     if (section?.read.state === 'ready' && section.read.page.indexing) return this.read(section.source, 'refresh')
     if (section?.read.state !== 'error') return
-    this.catalog.invalidate(section.source)
+    this.invalidate(section.source)
     return this.read(section.source, section.read.retry)
   }
 
-  playbackSelection(generation: number, sourceId: string, id: string) {
+  playbackSelection(generation: number, sourceId: string, id: string, explicitCopyId?: string) {
     if (generation !== this.state.generation || this.state.view !== 'tracks') return
     const section = this.state.sections.find(({ source }) => source.id === sourceId)
     const index = this.indexes.get(sourceId)?.get(id)
     if (!section || index === undefined || !('page' in section.read) || !section.read.page) return
-    const { rows } = section.read.page
+    const { rows, revision, total, grouped } = section.read.page
     const row = rows[index]
     if (row?.kind !== 'tracks' || row.key !== id) return
     const start = Math.max(0, index - 25)
+    const end = Math.min(rows.length, start + MAX_QUEUE_LENGTH)
+    const tracks = rows.slice(start, end).flatMap((row) => (row.kind === 'tracks' ? [row.track] : []))
+    if (explicitCopyId && explicitCopyId !== row.track.id) {
+      const copy = row.copies?.find((copy: CatalogCopy) => copy.id === explicitCopyId)
+      if (!copy) return
+      tracks[index - start] = normalizeTrack({
+        ...row.track,
+        id: copy.id,
+        remoteState: copy.sourceId === 'local' ? undefined : 'authorized',
+        jellyfinAlbumId: undefined,
+        jellyfinArtists: undefined,
+      })
+    }
+    const source = section.source
+    const query = { location: this.state.location, view: this.state.view, search: this.state.query }
+    const continuation = (cursor: string): MobileQueueContinuation => ({
+      read: async (signal) => {
+        if (source.kind !== 'grouped') throw new Error('Playback order changed.')
+        const page = await this.catalog.groupedPage(source, query, cursor, signal)
+        if (page.revision !== revision || page.total !== total)
+          throw new CatalogError('changed', 'The library changed.')
+        return {
+          tracks: page.rows.flatMap((row) => (row.kind === 'tracks' ? [row.track] : [])),
+          next: page.next ? continuation(page.next) : undefined,
+        }
+      },
+    })
     return {
-      tracks: rows.slice(start, start + MAX_QUEUE_LENGTH).flatMap((row) => (row.kind === 'tracks' ? [row.track] : [])),
+      tracks,
       index: index - start,
+      continuation:
+        source.kind === 'grouped' &&
+        grouped &&
+        total !== undefined &&
+        end < total &&
+        section.read.state !== 'refreshing'
+          ? continuation(String(end))
+          : undefined,
     }
   }
 
-  private targetSources() {
+  private targetSources(): CatalogSource[] {
     const { location, sources } = this.state
-    if (location.kind === 'catalog') return resolveMusicScope(sources).sources
+    if (location.kind === 'catalog' || (location.kind === 'collection' && 'group' in location.destination)) {
+      const selected = resolveMusicScope(sources).sources
+      return selected.length ? [{ kind: 'grouped', id: 'grouped', label: 'Library', sources: selected }] : []
+    }
     const id = location.kind === 'source' ? location.sourceId : destinationSourceId(location.destination)
     return availableMusicSources(sources).filter((source) => source.id === id)
   }
@@ -213,29 +263,27 @@ export class LibraryController {
     const expected = this.targetSources()
     const targetIds = new Set(expected.map(({ id }) => id))
     const previous = new Map(this.state.sections.map((section) => [section.source.id, section]))
+    const scopeKey = (source: CatalogSource | undefined) =>
+      source?.kind === 'grouped' ? source.sources.map(({ id }) => id).join(',') : source?.id
     this.cancelReads(targetIds)
     for (const id of this.indexes.keys()) if (!targetIds.has(id)) this.indexes.delete(id)
-    this.state.sections = expected.map((source) => previous.get(source.id) ?? { source, read: { state: 'loading' } })
-    const pending = expected.filter((source) => mode === 'refresh' || !previous.has(source.id))
-    const { location, query, view } = this.state
-    const remote = pending.filter((source) => source.kind === 'jellyfin')
-    if (query && location.kind === 'catalog' && remote.length && pending.some((source) => source.kind === 'local')) {
-      this.searchRead?.abort()
-      const request = new AbortController()
-      this.searchRead = request
-      const batch = this.catalog
-        .search(remote, view, query, request.signal)
-        .catch(() => undefined)
-        .finally(() => {
-          if (this.searchRead === request) this.searchRead = undefined
-        })
-      return Promise.all(pending.map((source) => this.read(source, mode, batch)))
-    }
+    const changed = new Set(
+      expected.filter((source) => scopeKey(source) !== scopeKey(previous.get(source.id)?.source)).map(({ id }) => id)
+    )
+    this.state.sections = expected.map((source) => {
+      const old = previous.get(source.id)
+      const kept =
+        source.kind === 'grouped' &&
+        old?.source.kind === 'grouped' &&
+        old.source.sources.every(({ id }) => source.sources.some((candidate) => candidate.id === id))
+      const read = old && (!changed.has(source.id) || kept) ? old.read : { state: 'loading' as const }
+      return { source, read }
+    })
+    const pending = expected.filter((source) => mode === 'refresh' || changed.has(source.id))
     return Promise.all(pending.map((source) => this.read(source, mode)))
   }
 
   private cancelReads(keep?: Set<string>) {
-    if (!keep) this.searchRead?.abort()
     for (const [id, request] of this.reads) {
       if (keep?.has(id)) continue
       request.abort()
@@ -260,7 +308,12 @@ export class LibraryController {
     if (section) section.read = read
   }
 
-  private async read(source: MusicSource, mode: Read, batch?: Promise<MixedSearchPage | undefined>): Promise<void> {
+  private invalidate(source: CatalogSource) {
+    if (source.kind === 'grouped') this.catalog.clear()
+    else this.catalog.invalidate(source)
+  }
+
+  private async read(source: CatalogSource, mode: Read): Promise<void> {
     const s = this.state
     const id = source.id
     const section = s.sections.find(({ source }) => source.id === id)
@@ -276,16 +329,16 @@ export class LibraryController {
       previous ? { state: mode === 'append' ? 'paging' : 'refreshing', page: previous } : { state: 'loading' }
     )
     try {
-      const shared = batch && (await batch)
-      if (!current()) return
-      const page = shared
-        ? this.catalog.searchPage(shared, source, s.view)
-        : await this.catalog.page(source, { location: s.location, view: s.view, search: s.query }, next, request.signal)
+      const query = { location: s.location, view: s.view, search: s.query }
+      const page =
+        source.kind === 'grouped'
+          ? await this.catalog.groupedPage(source, query, next, request.signal)
+          : await this.catalog.page(source, query, next, request.signal)
       if (!current()) return
       const indexes = next ? this.indexes.get(id) : undefined
       const overlaps = page.rows.some(({ key }) => indexes?.has(key))
       if (next && previous && (overlaps || previous.revision !== page.revision || previous.total !== page.total)) {
-        this.catalog.invalidate(source)
+        this.invalidate(source)
         return this.read(source, 'refresh')
       }
       const seen = indexes ?? new Map<string, number>()
@@ -303,11 +356,11 @@ export class LibraryController {
       if (!current()) return
       if (error instanceof CatalogError && error.kind === 'disconnected') {
         this.disconnectJellyfin()
-        void this.reconcile()
+        await this.reconcile()
         return
       }
       if (error instanceof CatalogError && error.kind === 'changed' && mode === 'append') {
-        this.catalog.invalidate(source)
+        this.invalidate(source)
         return this.read(source, 'refresh')
       }
       const denied = error instanceof CatalogError && error.kind === 'denied'
@@ -319,7 +372,7 @@ export class LibraryController {
       })
       if (denied) {
         this.indexes.delete(id)
-        this.catalog.invalidate(source)
+        this.invalidate(source)
       }
     } finally {
       if (current()) this.reads.delete(id)

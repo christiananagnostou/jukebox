@@ -4,26 +4,31 @@ import { initialLibrary } from './model'
 import type { LibraryModel } from './model'
 
 const album = (name: string) => ({
+  kind: 'albums',
+  id: name,
   name,
-  value: name,
   artist: 'Various Artists',
-  artistValue: '',
-  date: '',
   trackCount: 2,
-  isCompilation: true,
+  copies: [{ id: name, sourceId: 'local' }],
 })
 const page = (name: string, revision = 1, total = 1, offline = false) =>
-  Response.json({ items: [album(name)], total, revision }, { headers: { 'x-jukebox-offline': String(offline) } })
-const songs = (start: number, count: number, cursor = '', revision = '1') =>
   Response.json(
-    Array.from({ length: count }, (_, index) => ({ id: String(start + index), title: `Song ${start + index}` })),
-    {
-      headers: { 'x-jukebox-catalog-revision': revision, 'x-jukebox-next-cursor': cursor },
-    }
+    { items: [album(name)], total, revision, collapse: true },
+    { headers: { 'x-jukebox-offline': String(offline) } }
   )
+const songs = (start: number, count: number, total = start + count, revision = 1) =>
+  Response.json({
+    items: Array.from({ length: count }, (_, index) => {
+      const id = String(start + index)
+      return { kind: 'tracks', id, track: { id, title: `Song ${id}` }, copies: [{ id, sourceId: 'local' }] }
+    }),
+    total,
+    revision,
+    collapse: true,
+  })
 
 function local(state: LibraryModel) {
-  const read = state.sections.find((section) => section.source.id === 'local')?.read
+  const read = state.sections.find((section) => section.source.id === 'grouped')?.read
   return read && 'page' in read ? read.page : undefined
 }
 
@@ -39,7 +44,7 @@ function setup(readLocal: (url: URL) => Response | Promise<Response>) {
 describe('mobile library', () => {
   it('opens exact compilation tracks with an independent search and restores the catalog query on Back', async () => {
     const { state, controller, fetcher } = setup((url) =>
-      url.pathname === '/api/albums' ? page('Compilation') : songs(0, 2)
+      url.searchParams.get('view') === 'albums' ? page('Compilation') : Response.json([])
     )
     state.search = 'old filter'
     await controller.initialize()
@@ -64,7 +69,7 @@ describe('mobile library', () => {
       fail = reject
     })
     const { state, controller, fetcher } = setup((url) =>
-      url.pathname === '/api/albums' ? deferred : Response.json({ items: [], total: 0, revision: 1 })
+      url.searchParams.get('view') === 'albums' ? deferred : Response.json({ items: [], total: 0, revision: 1 })
     )
     const initial = controller.initialize()
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
@@ -80,16 +85,16 @@ describe('mobile library', () => {
   it.each([true, false])('restarts a changed page without mixing revisions (stale cursor=%s)', async (conflict) => {
     let revision = 1
     const { state, controller } = setup((url) => {
-      if (url.searchParams.has('cursor')) {
+      if (Number(url.searchParams.get('offset')) > 0) {
         revision = 2
-        return conflict ? new Response(null, { status: 409 }) : songs(90, 1, '', '2')
+        return conflict ? new Response(null, { status: 409 }) : songs(90, 1, 4, 2)
       }
-      return revision === 1 ? songs(1, 3, 'continuation') : songs(99, 1, '', '2')
+      return revision === 1 ? songs(1, 3, 4) : songs(99, 1, 1, 2)
     })
     state.view = 'tracks'
     await controller.initialize()
     await vi.waitFor(async () => {
-      await controller.nextPage('local')
+      await controller.nextPage('grouped')
       expect(local(state)?.rows.map((row) => row.key)).toEqual(['99'])
     })
     expect(local(state)?.revision).toBe('2')
@@ -122,28 +127,28 @@ describe('mobile library', () => {
     await controller.search()
     state.search = 'draft'
     if (refresh) await controller.refresh()
-    else await controller.nextPage('local')
+    else await controller.nextPage('grouped')
     const localRequests = () =>
-      fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith('/api/albums'))
-    expect(localRequests().at(-1)).toBe(`/api/albums?limit=50&q=committed&offset=${refresh ? 0 : 1}`)
+      fetcher.mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith('/api/catalog/groups/local'))
+    expect(localRequests().at(-1)).toBe(`/api/catalog/groups/local?view=albums&offset=${refresh ? 0 : 1}&q=committed`)
     expect(state.search).toBe('draft')
     await controller.search()
-    expect(localRequests().at(-1)).toBe('/api/albums?limit=50&q=draft&offset=0')
+    expect(localRequests().at(-1)).toBe('/api/catalog/groups/local?view=albums&offset=0&q=draft')
   })
 
   it('loads beyond the checkpoint bound and selects the intended identity, independent of the rendered window', async () => {
     const total = 650
     const { state, controller } = setup((url) => {
-      const index = Number(url.searchParams.get('cursor') || '0')
-      return songs(index, 50, index + 50 < total ? String(index + 50) : '')
+      const index = Number(url.searchParams.get('offset') || '0')
+      return songs(index, 50, total)
     })
     state.view = 'tracks'
     await controller.initialize()
-    while (local(state)?.next) await controller.nextPage('local')
+    while (local(state)?.next) await controller.nextPage('grouped')
     expect(local(state)?.rows).toHaveLength(total)
     const current = state.generation
     for (const index of [0, 49, 499, 500, 649]) {
-      const selection = controller.playbackSelection(current, 'local', String(index))
+      const selection = controller.playbackSelection(current, 'grouped', String(index))
       expect(selection).toBeDefined()
       expect(selection!.tracks.length).toBeLessThanOrEqual(500)
       expect(selection!.tracks[selection!.index].id).toBe(String(index))
@@ -152,6 +157,6 @@ describe('mobile library', () => {
       )
     }
     await controller.navigate('albums')
-    expect(controller.playbackSelection(current, 'local', '500')).toBeUndefined()
+    expect(controller.playbackSelection(current, 'grouped', '500')).toBeUndefined()
   })
 })

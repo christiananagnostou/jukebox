@@ -2,6 +2,8 @@ import type { Song } from '~/App'
 import { catalogLayout, catalogRanges, catalogSlot, type CatalogSourceCount } from '~/services/combined-catalog'
 import { jellyfinBrowseCache, jellyfinSong, type JellyfinPage, type JellyfinQuery } from '~/services/jellyfin'
 import { queryTracks, type TrackPageFetcher, type TrackQueryScope } from '~/services/library-client'
+import { groupSong, type GroupQuery, type GroupPage, type GroupWindow } from '~/services/catalog-groups'
+import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 
 type LocalOrder = { kind: 'local'; query: TrackQueryScope; revision: number }
 type JellyfinOrder = { kind: 'jellyfin'; query: Omit<JellyfinQuery, 'offset' | 'limit'>; revision?: number }
@@ -11,6 +13,7 @@ export type CatalogPlaybackSource = CatalogSourceCount & {
   anchor?: { offset: number; id: string }
 }
 type MixedOrder = { kind: 'mixed'; sources: CatalogPlaybackSource[] }
+type GroupOrder = { kind: 'grouped'; query: GroupQuery; revision: number }
 
 export const MAX_PLAYBACK_CONTEXT_TRACKS = 10_000
 const MAX_PAGE_LIMIT = 100
@@ -22,14 +25,14 @@ export class CatalogOrderChanged extends Error {
 }
 
 export interface CatalogContinuation {
-  order: SourcePlaybackOrder | MixedOrder
+  order: SourcePlaybackOrder | MixedOrder | GroupOrder
   total: number
   anchor: string
   offset: number
 }
 
 export function captureCatalogContinuation(
-  order: SourcePlaybackOrder,
+  order: SourcePlaybackOrder | GroupOrder,
   total: number,
   offset: number,
   seed: ReadonlyArray<Song>
@@ -37,7 +40,12 @@ export function captureCatalogContinuation(
   const anchor = seed.at(-1)?.id
   const next = offset + seed.length
   if (!anchor || next >= total) return
-  return { order: { ...order, query: { ...order.query } } as SourcePlaybackOrder, total, offset: next, anchor }
+  return {
+    order: { ...order, query: { ...order.query } } as SourcePlaybackOrder | GroupOrder,
+    total,
+    offset: next,
+    anchor,
+  }
 }
 
 export function captureMixedContinuation(
@@ -77,9 +85,11 @@ export async function readCatalogContinuation(
   {
     readLocal = queryTracks,
     readJellyfin = (query) => jellyfinBrowseCache.load(query),
+    readGrouped = queryGroupedCatalog,
   }: {
     readLocal?: TrackPageFetcher
     readJellyfin?: (query: JellyfinQuery) => Promise<JellyfinPage>
+    readGrouped?: (query: GroupWindow) => Promise<GroupPage>
   } = {}
 ): Promise<ContinuationResult> {
   const { order, total, anchor, offset } = continuation
@@ -88,6 +98,16 @@ export async function readCatalogContinuation(
   if (remaining <= 0) return { state: 'finished', reason: 'limit' }
 
   const count = Math.min(MAX_PAGE_LIMIT - 1, remaining, total - offset)
+  if (order.kind === 'grouped') {
+    const page = await readGrouped({ ...order.query, offset, limit: count })
+    if (page.total !== total || page.revision !== order.revision || page.items.length !== count)
+      throw new CatalogOrderChanged()
+    const songs = page.items.map((item) => {
+      if (item.kind !== 'tracks') throw new CatalogOrderChanged()
+      return groupSong(item)
+    })
+    return { state: 'page', songs, next: captureCatalogContinuation(order, total, offset, songs) }
+  }
   const read = async (
     source: SourcePlaybackOrder,
     sourceTotal: number,
