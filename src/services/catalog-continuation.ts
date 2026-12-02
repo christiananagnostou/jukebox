@@ -77,7 +77,8 @@ export function captureMixedContinuation(
 }
 
 type ContinuationResult =
-  { state: 'finished'; reason: 'end' | 'limit' } | { state: 'page'; songs: Song[]; next?: CatalogContinuation }
+  | { state: 'finished'; reason: 'end' | 'limit' }
+  | { state: 'page'; songs: Song[]; next?: CatalogContinuation }
 
 export async function readCatalogContinuation(
   continuation: CatalogContinuation,

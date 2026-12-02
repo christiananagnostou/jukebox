@@ -64,7 +64,9 @@ export interface JellyfinPlaylistSummary {
 }
 
 export type JellyfinPlaylistEntry =
-  { state: 'playable'; trackId: string } | { state: 'unsupported_media' } | { state: 'unavailable_track' }
+  | { state: 'playable'; trackId: string }
+  | { state: 'unsupported_media' }
+  | { state: 'unavailable_track' }
 
 export interface JellyfinPlaylistDetail {
   entries: JellyfinPlaylistEntry[]

@@ -6,7 +6,12 @@ import { playlistErrorMessage, type PlaylistMutation, type PlaylistSummary } fro
 export type SmartMatchMode = 'all' | 'any'
 export type SmartTextOperator = 'is' | 'is_not' | 'contains' | 'does_not_contain' | 'starts_with' | 'ends_with'
 export type SmartNumberOperator =
-  'equal' | 'not_equal' | 'greater_than' | 'greater_than_or_equal' | 'less_than' | 'less_than_or_equal'
+  | 'equal'
+  | 'not_equal'
+  | 'greater_than'
+  | 'greater_than_or_equal'
+  | 'less_than'
+  | 'less_than_or_equal'
 export type SmartDateOperator = 'before' | 'on_or_before' | 'after' | 'on_or_after' | 'is_set' | 'is_not_set'
 export type SmartEqualityOperator = 'is' | 'is_not'
 

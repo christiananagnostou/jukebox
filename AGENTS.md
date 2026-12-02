@@ -26,9 +26,7 @@ Desktop dev:
 
 Frontend build:
 
-- npm run build
-- npm run build.client # used by qwik build
-- npm run build.server # used by qwik build
+- npm run build # builds desktop and mobile assets and checks types and lint
 - npm run build.mobile # statically rendered private PWA embedded by Rust
 
 Typecheck:
@@ -90,8 +88,8 @@ Rust only:
 
 ## Code Style
 
-- Prettier is the formatter (.prettierrc, no semicolons, single quotes).
-- ESLint is configured via eslint.config.cjs (ESLint 9 + typescript-eslint).
+- Oxfmt is the formatter (.oxfmtrc.json, no semicolons, single quotes).
+- Oxlint is configured in .oxlintrc.json.
 - Keep changes small and focused; avoid large refactors.
 - Prefer ASCII unless the file already uses Unicode.
 
@@ -101,7 +99,7 @@ Rust only:
 - Avoid async useComputed$ (deprecated). Use useTask$ or useResource$.
 - Prefer useVisibleTask$ for browser-only logic.
 - Keep types explicit; strict mode is enabled.
-- Prefer type-only imports (eslint warns for consistency).
+- Prefer type-only imports (Oxlint warns for consistency).
 
 ## Imports
 

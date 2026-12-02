@@ -3,7 +3,8 @@ import { columnWidth, SONG_COLUMNS, type SongColumnId } from './columns'
 /** Synchronous pointer capture and CSS-only drag previews; persist once on release. */
 export function bindColumnResize(root: HTMLElement, commit: (id: SongColumnId, width: number) => void): () => void {
   let drag:
-    { id: SongColumnId; target: HTMLElement; pointer: number; start: number; width: number; next: number } | undefined
+    | { id: SongColumnId; target: HTMLElement; pointer: number; start: number; width: number; next: number }
+    | undefined
   const down = (event: PointerEvent) => {
     const target = (event.target as Element).closest<HTMLElement>('[data-column-resize]')
     const column = SONG_COLUMNS.find((column) => column.id === target?.dataset.columnResize)

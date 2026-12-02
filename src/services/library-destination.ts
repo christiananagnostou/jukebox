@@ -5,7 +5,8 @@ import type { TrackQueryScope } from '~/services/library-client'
 const MAX_EXACT_METADATA_LENGTH = 1_024
 
 export type LocalLibraryDestination =
-  { kind: 'artist'; artist: string } | { kind: 'album'; album: string; artist?: string }
+  | { kind: 'artist'; artist: string }
+  | { kind: 'album'; album: string; artist?: string }
 
 export interface JellyfinDestination {
   kind: LocalLibraryDestination['kind']
