@@ -46,15 +46,27 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
-      - name: Install test browsers
-        run: npx playwright install --with-deps chromium webkit
-      - name: Desktop navigation and request budgets
-        run: npm run test.desktop
-      - name: Compiled mobile playback and offline regression tests
-        run: npm run test.mobile
+      - name: Pull locked Playwright image
+        id: playwright
+        run: |
+          version="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
+          image="mcr.microsoft.com/playwright:v$version-resolute"
+          docker pull "$image"
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+      - name: Desktop and compiled mobile browser suites
+        env:
+          PLAYWRIGHT_IMAGE: ${{ steps.playwright.outputs.image }}
+        run: |
+          node_home="$(dirname "$(dirname "$(command -v node)")")"
+          docker run --rm --init --ipc=host \
+            --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI=true \
+            --volume "$GITHUB_WORKSPACE:/work" --volume "$node_home:/opt/ci-node:ro" \
+            --workdir /work "$PLAYWRIGHT_IMAGE" \
+            env PATH=/opt/ci-node/bin:/usr/local/bin:/usr/bin:/bin \
+            bash -euc 'npm run test.desktop && npm run test.mobile'
 
   tauri:
-    name: Tauri (${{ matrix.os }})
+    name: ${{ matrix.name || format('Tauri ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -65,6 +77,12 @@ jobs:
           - os: macos-15
             executable: src-tauri/target/release/Jukebox
           - os: windows-latest
+            name: Tauri Rust checks (windows-latest)
+            phase: rust
+            cache_key: windows-rust
+          - os: windows-latest
+            phase: bundle
+            cache_key: windows-release
             executable: src-tauri/target/release/Jukebox.exe
     steps:
       - uses: actions/checkout@v6
@@ -92,25 +110,32 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          # The two Windows jobs save independent debug and release caches.
+          key: ${{ matrix.cache_key }}
           workspaces: |
             src-tauri -> target
       - name: Install dependencies
         run: npm ci
       - name: Rust format check
+        if: matrix.phase != 'bundle'
         run: cargo fmt --all -- --check
         working-directory: src-tauri
       - name: Build embedded mobile Qwik assets
+        if: matrix.phase != 'bundle'
         run: npm run build.mobile
       - name: Rust tests
+        if: matrix.phase != 'bundle'
         run: cargo test --locked
         working-directory: src-tauri
       - name: Rust lint
+        if: matrix.phase != 'bundle'
         run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: src-tauri
       - name: Tauri build
+        if: matrix.phase != 'rust'
         run: npm run tauri build
       - name: Verify Windows installer
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.phase != 'rust'
         shell: pwsh
         run: |
           $bundleRoot = 'src-tauri/target/release/bundle'
@@ -129,6 +154,7 @@ jobs:
           }
           $installers | ForEach-Object { Write-Host "Verified installer: $($_.Name)" }
       - name: Bundle portability
+        if: matrix.phase != 'rust'
         # Installer containers are scanned for literal paths but are not unpacked;
         # the platform executable is always scanned separately.
         run: npm run check:bundle-portability -- "${{ matrix.executable }}" src-tauri/target/release/bundle
