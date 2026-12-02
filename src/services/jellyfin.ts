@@ -62,7 +62,7 @@ export const jellyfinLibraries = () => readSession(() => invoke<JellyfinLibrary[
 export const jellyfinCatalogStatus = () => readSession(() => invoke<JellyfinCatalogStatus>('jellyfin_catalog_status'))
 export const jellyfinRefreshCatalog = () => readSession(() => invoke<JellyfinCatalogStatus>('jellyfin_refresh_catalog'))
 
-export type JellyfinCatalogEvent = 'status' | 'published' | 'accessChanged'
+export type JellyfinCatalogEvent = 'status' | 'published' | 'failed' | 'accessChanged'
 export const subscribeJellyfinCatalog = (handle: (event: JellyfinCatalogEvent) => void) =>
   listen<JellyfinCatalogEvent>('jellyfin-catalog://changed', ({ payload }) => handle(payload))
 

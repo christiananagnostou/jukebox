@@ -1,9 +1,9 @@
 use super::{
     catalog::{Catalog, IndexedItem, Scope},
-    json, music_item, primary_images, valid_id, Item, Items, JellyfinError, JellyfinState,
-    MusicLibrary, MusicPage, MusicQuery, Session,
+    json, music_item, primary_images, valid_id, Item, JellyfinError, JellyfinState, MusicLibrary,
+    MusicPage, MusicQuery, Session,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
@@ -19,11 +19,19 @@ const INDEX_REFRESH_SECONDS: i64 = 24 * 60 * 60;
 const SYNC_PAGE_SIZE: u32 = 100;
 const MAX_SOURCE_ITEMS: u64 = 1_000_000;
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SyncPage {
+    items: Vec<Item>,
+    total_record_count: Option<u64>,
+}
+
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum CatalogEvent {
     Status,
     Published,
+    Failed,
     AccessChanged,
 }
 
@@ -298,7 +306,10 @@ impl JellyfinState {
         let result = self.sync_catalog_sources(session, catalog, force).await;
         let next_error = result.as_ref().err().map(|error| error.message);
         let previous_error = std::mem::replace(&mut *access.last_error.write().await, next_error);
-        if access.refreshing.swap(false, Ordering::AcqRel) || previous_error != next_error {
+        let was_refreshing = access.refreshing.swap(false, Ordering::AcqRel);
+        if next_error.is_some() && previous_error != next_error {
+            self.notify_catalog(CatalogEvent::Failed);
+        } else if was_refreshing || previous_error != next_error {
             self.notify_catalog(CatalogEvent::Status);
         }
         result
@@ -358,7 +369,11 @@ impl JellyfinState {
             ("tracks", "Items", "Audio", "Audio"),
         ] {
             let mut start = 0_u32;
-            let total = loop {
+            let mut expected = None;
+            loop {
+                // First and last pages check for a changed catalog without counting each middle page.
+                let count_total =
+                    expected.is_none_or(|total| u64::from(start + SYNC_PAGE_SIZE) >= total);
                 let request = primary_images(
                     Self::library_request(session, root, path, requested_type)?,
                     false,
@@ -366,9 +381,13 @@ impl JellyfinState {
                 .query(&[
                     ("SortBy", "DateCreated,SortName"),
                     ("SortOrder", "Ascending"),
+                    (
+                        "EnableTotalRecordCount",
+                        if count_total { "true" } else { "false" },
+                    ),
                 ])
                 .query(&[("StartIndex", start), ("Limit", SYNC_PAGE_SIZE)]);
-                let response: Items = self
+                let response: SyncPage = self
                     .finish(
                         session,
                         tokio::select! {
@@ -377,11 +396,19 @@ impl JellyfinState {
                         },
                     )
                     .await?;
+                let total = if count_total {
+                    response
+                        .total_record_count
+                        .filter(|total| expected.is_none_or(|expected| expected == *total))
+                        .ok_or_else(JellyfinError::invalid)?
+                } else {
+                    expected.ok_or_else(JellyfinError::invalid)?
+                };
                 let count = response.items.len() as u32;
-                if response.total_record_count > MAX_SOURCE_ITEMS
-                    || u64::from(start + count) > response.total_record_count
+                if total > MAX_SOURCE_ITEMS
+                    || u64::from(start + count) > total
                     || count > SYNC_PAGE_SIZE
-                    || (count == 0 && u64::from(start) < response.total_record_count)
+                    || (count == 0 && u64::from(start) < total)
                     || response
                         .items
                         .iter()
@@ -399,11 +426,11 @@ impl JellyfinState {
                     .collect::<Vec<_>>();
                 catalog.stage(draft, &items).await?;
                 start += count;
-                if u64::from(start) == response.total_record_count {
-                    break response.total_record_count;
+                if u64::from(start) == total {
+                    break;
                 }
-            };
-            debug_assert_eq!(u64::from(start), total);
+                expected = Some(total);
+            }
         }
         if !self
             .catalog_libraries(session, true)
