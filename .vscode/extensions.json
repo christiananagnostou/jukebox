@@ -1,4 +1,4 @@
 {
-  "recommendations": ["dbaeumer.vscode-eslint", "unifiedjs.vscode-mdx"],
+  "recommendations": ["oxc.oxc-vscode", "unifiedjs.vscode-mdx"],
   "unwantedRecommendations": []
 }
