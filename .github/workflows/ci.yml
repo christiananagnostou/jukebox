@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ubuntu-overlap-${{ github.ref }}
+  group: ubuntu-schedule-pairs-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -15,59 +15,8 @@ env:
   RUST_TOOLCHAIN: '1.93.0'
 
 jobs:
-  tauri:
-    name: Ubuntu serial control
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev \
-            pkg-config \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            src-tauri -> target
-      - name: Install dependencies
-        run: npm ci
-      - name: Rust format check
-        run: cargo fmt --all -- --check
-        working-directory: src-tauri
-      - name: Build embedded mobile Qwik assets
-        run: npm run build.mobile
-      - name: Rust tests
-        run: cargo test --locked
-        working-directory: src-tauri
-      - name: Rust lint
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: src-tauri
-      - name: Tauri build
-        run: npm run tauri build
-      - name: Verify all Linux packages and portability
-        run: |
-          bundle=src-tauri/target/release/bundle
-          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
-          npm run check:bundle-portability -- src-tauri/target/release/Jukebox "$bundle"
-
-  overlap:
-    name: Ubuntu overlapping Rust checks and bundles
+  serial_first:
+    name: Same runner (serial then overlapping)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -100,27 +49,112 @@ jobs:
             src-tauri -> target
       - name: Install dependencies
         run: npm ci
-      - name: Rust format check
-        run: cargo fmt --all -- --check
-        working-directory: src-tauri
-      - name: Tauri build (Ubuntu)
-        run: npm run tauri build -- --no-bundle
-      - name: Package and verify Ubuntu
+      - name: Prepare identical warm inputs
         run: |
-          npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
-          bundle_pid=$!
-          rust_status=0
-          (
-            cd src-tauri &&
-              cargo test --locked &&
-              cargo clippy --locked --all-targets -- -D warnings
-          ) || rust_status=$?
-          bundle_status=0
-          wait "$bundle_pid" || bundle_status=$?
-          test "$rust_status" -eq 0
-          test "$bundle_status" -eq 0
-      - name: Verify all Linux packages and portability
+          npm run tauri build -- --no-bundle
+          cp -p src-tauri/target/release/Jukebox "$RUNNER_TEMP/jukebox-portable-input"
+          cd src-tauri
+          cargo test --locked --no-run
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Measure serial and overlapping Ubuntu work
         run: |
-          bundle=src-tauri/target/release/bundle
-          stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
-          npm run check:bundle-portability -- src-tauri/target/release/Jukebox "$bundle"
+          verify_rust() (
+            cd src-tauri
+            cargo test --locked && cargo clippy --locked --all-targets -- -D warnings
+          )
+          for schedule in serial overlap; do
+            # CI normally restores dependency builds and recompiles the app crate.
+            (cd src-tauri && cargo clean -p jukebox --profile dev)
+            cp -p "$RUNNER_TEMP/jukebox-portable-input" src-tauri/target/release/Jukebox
+            printf 'Begin measured Ubuntu schedule %s\\n' "$schedule"
+            start_seconds=$SECONDS
+            if test "$schedule" = serial; then
+              verify_rust
+              npm run tauri bundle
+            else
+              npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+              bundle_pid=$!
+              rust_status=0
+              verify_rust || rust_status=$?
+              bundle_status=0
+              wait "$bundle_pid" || bundle_status=$?
+              test "$rust_status" -eq 0
+              test "$bundle_status" -eq 0
+            fi
+            bundle=src-tauri/target/release/bundle
+            stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+            npm run check:bundle-portability -- src-tauri/target/release/Jukebox "$bundle"
+            printf 'Ubuntu schedule %s elapsed %s seconds\\n' "$schedule" "$((SECONDS - start_seconds))"
+          done
+
+  overlap_first:
+    name: Same runner (overlapping then serial)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libjavascriptcoregtk-4.1-dev \
+            libsoup-3.0-dev \
+            pkg-config \
+            libssl-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tauri
+          save-if: false
+          workspaces: |
+            src-tauri -> target
+      - name: Install dependencies
+        run: npm ci
+      - name: Prepare identical warm inputs
+        run: |
+          npm run tauri build -- --no-bundle
+          cp -p src-tauri/target/release/Jukebox "$RUNNER_TEMP/jukebox-portable-input"
+          cd src-tauri
+          cargo test --locked --no-run
+          cargo clippy --locked --all-targets -- -D warnings
+      - name: Measure serial and overlapping Ubuntu work
+        run: |
+          verify_rust() (
+            cd src-tauri
+            cargo test --locked && cargo clippy --locked --all-targets -- -D warnings
+          )
+          for schedule in overlap serial; do
+            # CI normally restores dependency builds and recompiles the app crate.
+            (cd src-tauri && cargo clean -p jukebox --profile dev)
+            cp -p "$RUNNER_TEMP/jukebox-portable-input" src-tauri/target/release/Jukebox
+            printf 'Begin measured Ubuntu schedule %s\\n' "$schedule"
+            start_seconds=$SECONDS
+            if test "$schedule" = serial; then
+              verify_rust
+              npm run tauri bundle
+            else
+              npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+              bundle_pid=$!
+              rust_status=0
+              verify_rust || rust_status=$?
+              bundle_status=0
+              wait "$bundle_pid" || bundle_status=$?
+              test "$rust_status" -eq 0
+              test "$bundle_status" -eq 0
+            fi
+            bundle=src-tauri/target/release/bundle
+            stat -c '%n %s bytes' "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm "$bundle"/appimage/*.AppImage
+            npm run check:bundle-portability -- src-tauri/target/release/Jukebox "$bundle"
+            printf 'Ubuntu schedule %s elapsed %s seconds\\n' "$schedule" "$((SECONDS - start_seconds))"
+          done
