@@ -47,12 +47,25 @@ def main():
 
     decisions = {}
     contents = {}
+    with (HERE / "regressions.csv").open(newline="") as file:
+        table = list(csv.DictReader(file))
+        new_tests = {row["new_test"] for row in table}
+    if len(new_tests) != len(table) or any(not all(row.values()) for row in table):
+        raise ValueError("Duplicate or incomplete regression record")
+    cited_tests = set()
     with (HERE / "acceptance.csv").open(newline="") as file:
         for entry in csv.DictReader(file):
             status = entry["disposition"]
             if status not in DISPOSITIONS:
                 raise ValueError(f"Unknown disposition {status}")
             anchors = entry["evidence"].split(" | ") if entry["evidence"] else []
+            named = {item for item in anchors if "::" in item}
+            cited_tests.update(named)
+            entry["new_tests"] = " | ".join(sorted(named & new_tests))
+            if named & new_tests:
+                entry["test_provenance"] = "Existing and new" if named - new_tests else "New"
+            else:
+                entry["test_provenance"] = "Existing" if named else "No named test cited"
             if status in {"Tested", "Benchmark"} and (not anchors or any("::" not in a for a in anchors)):
                 raise ValueError(f"Missing named executable evidence for {entry['historical_units']}")
             if args.check_evidence:
@@ -68,16 +81,19 @@ def main():
                 decisions[number] = entry
     if len(original) != 1612 or set(decisions) != set(range(1, len(original) + 1)):
         raise ValueError("The ledger does not cover every archived acceptance unit exactly once")
+    if new_tests - cited_tests:
+        raise ValueError(f"Unreferenced regressions: {new_tests - cited_tests}")
     if args.csv:
         with args.csv.open("w", newline="") as output:
             writer = csv.writer(output)
-            writer.writerow(["unit", "original_id", "disposition", "evidence", "qualification", "original"])
+            writer.writerow(["unit", "original_id", "disposition", "evidence", "qualification", "original",
+                             "test_provenance", "new_tests"])
             for n, unit in enumerate(original, 1):
                 path = files[unit["file_id"]]["path"]
                 line = unit["first_line"]
                 entry = decisions[n]
                 writer.writerow([n, f"{path}:{line}.{unit['unit']}", entry["disposition"], entry["evidence"],
-                                 entry["qualification"], f"{BASE}{path}#L{line}"])
+                                 entry["qualification"], f"{BASE}{path}#L{line}", entry["test_provenance"], entry["new_tests"]])
     print(f"{len(original)} original units accounted for; both design briefs match their archived hashes.")
     for status, count in sorted(Counter(r["disposition"] for r in decisions.values()).items()):
         print(f"{count:4}  {status}")
