@@ -8,6 +8,11 @@ export default defineConfig({
   resolve: { alias: sourceAlias },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'src/**/*.test.tsx', 'src-tauri/src/remote_access/**/*.test.js'],
+    include: [
+      'src/**/*.test.ts',
+      'src/**/*.test.tsx',
+      'src-tauri/src/remote_access/**/*.test.js',
+      'scripts/*.test.mjs',
+    ],
   },
 })

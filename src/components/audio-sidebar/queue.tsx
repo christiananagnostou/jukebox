@@ -2,12 +2,13 @@ import { $, component$, useComputed$, useContext, useStore } from '@builder.io/q
 
 import type { PlaybackTrackView, Song } from '~/App'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
+import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { artistCredits } from '~/services/library-destination'
-import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
 import { playbackSourceCopy } from '~/utils/PlaybackSource'
 import { getUpcomingSongSelections } from '~/utils/Songs'
+
 import PlaybackLink from './playback-link'
 
 const QUEUE_ERROR_MESSAGE = 'Jukebox could not update the queue.'

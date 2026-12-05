@@ -1,14 +1,14 @@
 import { $, noSerialize, useSignal, useVisibleTask$, type NoSerialize, type QRL } from '@builder.io/qwik'
-import { invoke } from '@tauri-apps/api/core'
 
 import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
 import { jellyfinSong, parseJellyfinId } from '~/jellyfin/model'
-import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
+import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
 import { jellyfinResolveTracks, subscribeJellyfinSession } from '~/services/jellyfin'
 import { resolvePlaybackTracks } from '~/services/library-client'
-import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
 import { bindPlaybackMediaActions, syncPlaybackMediaSession } from '~/services/media-session'
+import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
+import { invoke } from '~/services/native-command'
 import {
   NativePlaybackBridge,
   type PlaybackBridge,

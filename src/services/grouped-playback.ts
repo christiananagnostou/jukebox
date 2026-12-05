@@ -1,6 +1,7 @@
 import type { PlaybackRequest, PlaybackSource, Song } from '~/App'
-import { groupSong, type CatalogCopy, type GroupQuery, type GroupTrack } from './catalog-groups'
+
 import { captureCatalogContinuation, CatalogOrderChanged } from './catalog-continuation'
+import { groupSong, type CatalogCopy, type GroupQuery, type GroupTrack } from './catalog-groups'
 import { queryGroupedCatalog } from './desktop-catalog-groups'
 import { jellyfinResolveTracks, jellyfinSong } from './jellyfin'
 import { AGGREGATE_PAGE_SIZE, resolvePlaybackTracks } from './library-client'

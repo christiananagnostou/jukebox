@@ -13,8 +13,9 @@ import {
 
 import type { ListItemStyle } from '~/App'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
-import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import VirtualList from '~/components/Shared/VirtualList'
+import { StoreActionsContext } from '~/routes/layout'
 import { listLibraryRoots, type LibraryRoot } from '~/services/library-refresh'
 import type { PlaylistSummary } from '~/services/playlist-client'
 import {
@@ -42,7 +43,7 @@ import {
   type SmartRuleField,
 } from '~/services/smart-playlist-editor'
 import { getErrorMessage } from '~/utils/Errors'
-import { StoreActionsContext } from '~/routes/layout'
+
 import { formatLastPlayed } from './built-in-collections'
 import { PLAYLIST_BUTTON_CLASS as BUTTON_CLASS, PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS } from './styles'
 

@@ -2,11 +2,12 @@ import { component$, useContextProvider, useSignal, useStore } from '@builder.io
 import type { NoSerialize } from '@builder.io/qwik'
 import { createDOM } from '@builder.io/qwik/testing'
 import { describe, it, expect } from 'vitest'
-import { initialLibrary, initialPlayer } from '../model'
+
 import { MobileContext } from '../context'
+import { initialLibrary, initialPlayer } from '../model'
 import type { MobileRuntime } from '../runtime'
-import { MiniPlayer, NowPlaying } from './player'
 import { Library } from './library'
+import { MiniPlayer, NowPlaying } from './player'
 
 const Harness = component$(() => {
   const player = useStore(initialPlayer())

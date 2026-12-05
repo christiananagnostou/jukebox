@@ -1,19 +1,20 @@
 import { component$, useComputed$, type QRL } from '@builder.io/qwik'
 
 import type { ListItemStyle, Song } from '~/App'
-import { artistCredits, trackMetadataDestinations, type GroupDestination } from '~/services/library-destination'
 import type { CatalogCopy } from '~/services/catalog-groups'
+import { artistCredits, trackMetadataDestinations, type GroupDestination } from '~/services/library-destination'
 import type { MusicSource } from '~/services/music-sources'
-import { ArtistCredits } from './ArtistCredits'
-import MetadataLink from './MetadataLink'
-import { TrackSourceIcon } from './MusicSourceIcon'
-import { songDuration, type SongColumnId } from './columns'
-import { CopyChoices } from './CopyChoices'
-import { SONG_ROW_HEIGHT } from './SongTable'
+
 import { SoundBars } from '../Shared/SoundBars'
 import { Star0 } from '../svg/Star0'
 import { Star1 } from '../svg/Star1'
 import { Star2 } from '../svg/Star2'
+import { ArtistCredits } from './ArtistCredits'
+import { songDuration, type SongColumnId } from './columns'
+import { CopyChoices } from './CopyChoices'
+import MetadataLink from './MetadataLink'
+import { TrackSourceIcon } from './MusicSourceIcon'
+import { SONG_ROW_HEIGHT } from './SongTable'
 
 function formatDateAdded(value: string): string {
   const date = new Date(value)

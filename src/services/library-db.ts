@@ -1,6 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-
 import type { Song } from '~/App'
+import { invoke } from '~/services/native-command'
 
 export async function upsertSongs(songs: Song[]): Promise<void> {
   if (!songs.length) return

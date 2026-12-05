@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { Song } from '~/App'
+
 import { bindPlaybackMediaActions, syncPlaybackMediaSession, type PlaybackMediaSession } from './media-session'
 
 function mediaSession() {

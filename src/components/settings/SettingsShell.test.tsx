@@ -1,5 +1,6 @@
 import { createDOM } from '@builder.io/qwik/testing'
 import { describe, expect, it, vi } from 'vitest'
+
 import { SettingsShell } from './SettingsShell'
 
 vi.mock('@builder.io/qwik-city', () => ({ Link: (props: { children?: unknown }) => props.children ?? null }))

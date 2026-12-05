@@ -1,9 +1,9 @@
 import { component$ } from '@builder.io/qwik'
 import { Link, type DocumentHead, useLocation } from '@builder.io/qwik-city'
 
-import JellyfinWorkspace from '~/jellyfin/JellyfinWorkspace'
 import FocusedCollectionView from '~/components/library/FocusedCollectionView'
 import { GroupedCollection } from '~/components/library/GroupedCollection'
+import JellyfinWorkspace from '~/jellyfin/JellyfinWorkspace'
 import {
   libraryDestinationParameters,
   parseGroupDestination,

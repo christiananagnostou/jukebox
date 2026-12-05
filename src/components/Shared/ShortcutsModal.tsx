@@ -1,6 +1,8 @@
 import { component$, useContext } from '@builder.io/qwik'
-import { KEYBOARD_COMMAND_GROUPS } from '~/services/app-commands'
+
 import { StoreContext } from '~/routes/layout'
+import { KEYBOARD_COMMAND_GROUPS } from '~/services/app-commands'
+
 import { Backspace } from '../svg/Backspace'
 import { Command } from '../svg/Command'
 import { Shift } from '../svg/Shift'

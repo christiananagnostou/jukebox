@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { bindColumnResize } from './column-resize'
 
 let root: HTMLElement, handle: HTMLElement, dispose: () => void

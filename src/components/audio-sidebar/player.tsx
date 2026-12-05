@@ -21,7 +21,7 @@ import {
   playbackTrackStatus,
   playbackTrackTitle,
 } from '~/services/playback-view'
-import PlaybackLink from './playback-link'
+
 import { MusicNote } from '../svg/MusicNote'
 import { NextTrack } from '../svg/NextTrack'
 import { Pause } from '../svg/Pause'
@@ -31,6 +31,7 @@ import { PrevTrack } from '../svg/PrevTrack'
 import { Star0 } from '../svg/Star0'
 import { Star1 } from '../svg/Star1'
 import { Star2 } from '../svg/Star2'
+import PlaybackLink from './playback-link'
 
 const MODE_BUTTON_CLASS =
   'playback-interactive playback-mode-button relative grid h-8 w-8 place-items-center rounded text-lg'

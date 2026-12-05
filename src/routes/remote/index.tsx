@@ -1,11 +1,12 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
-import { invoke } from '@tauri-apps/api/core'
 
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { invoke } from '~/services/native-command'
 import { privateRouteStatus, remotePlayerStatus } from '~/services/remote-status'
 import { getErrorMessage } from '~/utils/Errors'
+
 import { StoreContext } from '../layout'
 
 export default component$(() => {

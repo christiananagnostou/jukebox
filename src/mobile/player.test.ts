@@ -1,8 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { PlayerController, SESSION_KEY } from './player'
-import { initialPlayer, mobileJellyfinTrack } from './model'
-import type { PlayerTrack } from './model'
+
 import {
   createPersistedSession,
   createPlayerState,
@@ -10,6 +8,9 @@ import {
   replaceQueue,
   selectTrack,
 } from '../../src-tauri/src/remote_access/player-core.js'
+import { initialPlayer, mobileJellyfinTrack } from './model'
+import type { PlayerTrack } from './model'
+import { PlayerController, SESSION_KEY } from './player'
 
 const tracks: PlayerTrack[] = ['one', 'two', 'three'].map((id) => ({
   id,

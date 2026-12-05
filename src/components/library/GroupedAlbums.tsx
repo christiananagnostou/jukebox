@@ -8,6 +8,7 @@ import type { GroupAlbum, GroupCollection } from '~/services/catalog-groups'
 import { prepareGroupedPlayback } from '~/services/grouped-playback'
 import { aggregateItemAt } from '~/services/library-client'
 import type { GroupDestination } from '~/services/library-destination'
+
 import { AlbumCard, AlbumCardPlaceholder } from './AlbumCard'
 import { AlbumGrid } from './AlbumGrid'
 import type { ArtistView } from './CollectionControls'

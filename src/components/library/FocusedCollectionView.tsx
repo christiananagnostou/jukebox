@@ -14,20 +14,14 @@ import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { LibraryCatalogState, ListItemStyle, Song } from '~/App'
-import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import MetadataLink from '~/components/library/MetadataLink'
-import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { SoundBars } from '~/components/Shared/SoundBars'
+import VirtualList from '~/components/Shared/VirtualList'
 import { MusicNote } from '~/components/svg/MusicNote'
+import { useLibrarySearch } from '~/hooks/useLibrarySearch'
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { captureCatalogContinuation } from '~/services/catalog-continuation'
-import {
-  focusedCollectionQuery,
-  libraryDestinationHref,
-  libraryDestinationLabel,
-  trackMetadataDestinations,
-  type LocalLibraryDestination,
-} from '~/services/library-destination'
 import {
   LIBRARY_PAGE_SIZE,
   LibraryPager,
@@ -35,12 +29,19 @@ import {
   librarySongAt,
   queryTracks,
 } from '~/services/library-client'
+import {
+  focusedCollectionQuery,
+  libraryDestinationHref,
+  libraryDestinationLabel,
+  trackMetadataDestinations,
+  type LocalLibraryDestination,
+} from '~/services/library-destination'
 import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
 import { LOCAL_SOURCE } from '~/services/music-sources'
-import { StoreActionsContext, StoreContext } from '~/routes/layout'
+
+import { CatalogAlbums } from './CatalogAlbums'
 import { ArtistViewToggle, CollectionPlay, type ArtistView } from './CollectionControls'
 import { MusicSourceIcon } from './MusicSourceIcon'
-import { CatalogAlbums } from './CatalogAlbums'
 
 const TRACK_ROW_HEIGHT = 40
 

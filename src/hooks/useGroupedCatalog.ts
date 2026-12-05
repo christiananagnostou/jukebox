@@ -25,6 +25,7 @@ import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 import { catalogQuery, OffsetPager } from '~/services/library-client'
 import { LIBRARY_SEARCH_DELAY_MS, normalizeCatalogSearch } from '~/services/library-search'
 import { resolveMusicScope } from '~/services/music-sources'
+
 import { useLibrarySearch } from './useLibrarySearch'
 
 interface PageMetadata {

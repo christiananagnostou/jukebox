@@ -1,5 +1,5 @@
-import type { CatalogContinuation } from '~/services/catalog-continuation'
 import type { JellyfinAudioTimeline } from '~/jellyfin/model'
+import type { CatalogContinuation } from '~/services/catalog-continuation'
 import type { TrackQueryScope } from '~/services/library-client'
 import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
 

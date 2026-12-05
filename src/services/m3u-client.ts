@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
-
+import { invoke } from '~/services/native-command'
 import { playlistErrorMessage, type PlaylistSummary } from '~/services/playlist-client'
 
 export type M3uImportIssueKind = 'ambiguous' | 'missing' | 'unavailable' | 'unmatched'

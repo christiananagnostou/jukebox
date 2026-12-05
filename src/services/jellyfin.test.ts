@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { jellyfinError, jellyfinItemId, jellyfinSong } from './jellyfin'
+
 import { trackArtwork, streamUrl } from '../mobile/model'
+import { jellyfinError, jellyfinItemId, jellyfinSong } from './jellyfin'
 import {
   artistCredits,
   libraryDestinationHref,

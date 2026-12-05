@@ -134,6 +134,9 @@ jobs:
       - name: Tauri build (Ubuntu and macOS)
         if: runner.os != 'Windows'
         run: npm run tauri build -- --no-bundle
+      - name: Verify committed Tauri schemas against the macOS generator
+        if: runner.os == 'macOS'
+        run: git diff --exit-code HEAD -- src-tauri/gen/schemas
       - name: Package and verify (Ubuntu and macOS)
         if: runner.os != 'Windows'
         run: |

@@ -1,5 +1,5 @@
 import { $, component$, useComputed$, useContext, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik'
-
+import type { QRL } from '@builder.io/qwik'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { Song, Store } from '~/App'
@@ -14,14 +14,8 @@ import { prepareGroupedPlayback } from '~/services/grouped-playback'
 import { jellyfinError, parseJellyfinId } from '~/services/jellyfin'
 import { AGGREGATE_PAGE_SIZE, aggregateItemAt } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
-import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
-import { GroupedCollectionHeader } from './GroupedCollectionHeader'
-import { RefreshMusic } from './RefreshMusic'
+
 import type { ArtistView } from './CollectionControls'
-import type { QRL } from '@builder.io/qwik'
-import { LibraryScopeNotice } from './LibraryScopeNotice'
-import { SongRow } from './SongRow'
-import { SongTable, SONG_ROW_HEIGHT } from './SongTable'
 import { bindColumnResize } from './column-resize'
 import {
   albumColumnLayout,
@@ -31,6 +25,12 @@ import {
   columnLayout,
   columnPreferences,
 } from './columns'
+import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
+import { GroupedCollectionHeader } from './GroupedCollectionHeader'
+import { LibraryScopeNotice } from './LibraryScopeNotice'
+import { RefreshMusic } from './RefreshMusic'
+import { SongRow } from './SongRow'
+import { SongTable, SONG_ROW_HEIGHT } from './SongTable'
 
 export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
   (props) => {

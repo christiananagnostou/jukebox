@@ -1,10 +1,11 @@
 import { component$, noSerialize, useContextProvider, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import type { NoSerialize } from '@builder.io/qwik'
+
+import { Library } from './components/library'
+import { MiniPlayer, NowPlaying } from './components/player'
 import { MobileContext } from './context'
 import { initialLibrary, initialPlayer } from './model'
 import { MobileRuntime } from './runtime'
-import { Library } from './components/library'
-import { MiniPlayer, NowPlaying } from './components/player'
 
 export default component$(() => {
   const library = useStore(initialLibrary())

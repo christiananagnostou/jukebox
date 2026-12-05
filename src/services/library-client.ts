@@ -1,5 +1,3 @@
-import { invoke } from '@tauri-apps/api/core'
-
 import type {
   AggregateCatalogState,
   AlbumSummary,
@@ -10,6 +8,7 @@ import type {
   StorageNode,
   Store,
 } from '~/App'
+import { invoke } from '~/services/native-command'
 
 export type { AggregateCatalogState, AlbumSummary, ArtistSummary } from '~/App'
 

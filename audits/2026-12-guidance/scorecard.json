@@ -1,0 +1,57 @@
+{
+  "baseline": "10fa432073ad6dff15e71e0330897217045bd1bd",
+  "registeredAtUTC": "2026-12-05T19:50:49.163934+00:00",
+  "task": "Cross-field, word-prefix track search in a Jellyfin playlist with 10,000 occurrences",
+  "worker": "gpt-6.2-sol",
+  "judge": "gpt-6.2-astra",
+  "decisionRule": "Start at C; promote B then A only for a gain of at least two median points.",
+  "conditions": {
+    "A": {
+      "rootBytes": 5441,
+      "availableMarkdownBytes": 410654,
+      "scores": [8, 8, 8],
+      "median": 8
+    },
+    "B": {
+      "rootBytes": 290,
+      "availableMarkdownBytes": 290,
+      "scores": [8, 8, 8],
+      "median": 8
+    },
+    "C": {
+      "rootBytes": 0,
+      "availableMarkdownBytes": 0,
+      "scores": [8, 8, 8],
+      "median": 8
+    }
+  },
+  "selected": "C",
+  "markdownFilesAudited": 76,
+  "markdownBytesAudited": 410654,
+  "remainingMarkdown": {
+    "README.md": 6589,
+    "src-tauri/tests/fixtures/native-playback/README.md": 220
+  },
+  "remainingRepoInstructions": 0,
+  "repoSkillsFound": 0,
+  "cursorOrCopilotRulesFound": 0,
+  "nonrootMarkdownEverOpened": 0,
+  "emptyRootReads": 3,
+  "fileReadsChecked": 82,
+  "distinctCandidateDiffs": 9,
+  "baselineProbeGroupsPassed": 2,
+  "finalProbeGroupsPassed": 8,
+  "totalProbeGroups": 8,
+  "repeatedFailures": [
+    "Interior substring matched as a word prefix",
+    "Accents prevented plain Latin prefixes from matching"
+  ],
+  "limits": [
+    "One bounded TypeScript task and three replicates per condition. Individual documents and other task domains were not separately randomized.",
+    "The two-pass file broker measured supplied root bytes and requested excerpts. It was not an unrestricted development session.",
+    "Historical acceptance criteria have source references. Only named executable checks are direct validation.",
+    "Public installation, legal and fixture provenance text was retained outside project instructions."
+  ],
+  "evidence": "evidence.zip",
+  "evidenceSHA256": "8e4a176525f79aa6c93199cb388375dc94bb11b064341a5e7671ae20d585f0a2"
+}

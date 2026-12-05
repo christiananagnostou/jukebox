@@ -1,12 +1,12 @@
 import { $ } from '@builder.io/qwik'
-import { invoke } from '@tauri-apps/api/core'
 import { basename } from '@tauri-apps/api/path'
 
 import type { Metadata, Song, Store } from '~/App'
 import { upsertSongs } from '~/services/library-db'
+import { addLibraryRoot } from '~/services/library-refresh'
+import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
 import { isAudioFile } from '~/utils/Files'
-import { addLibraryRoot } from '~/services/library-refresh'
 
 const IMPORT_CONCURRENCY = 4
 

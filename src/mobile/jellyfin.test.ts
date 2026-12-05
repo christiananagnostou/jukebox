@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+
 import { jellyfinDestination, trackMetadataDestinations } from '../services/library-destination'
 import { MUSIC_SCOPE_STORAGE_KEY } from '../services/music-sources'
 import { LibraryController } from './library'

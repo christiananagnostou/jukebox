@@ -2,11 +2,10 @@ import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } fr
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
-import { invoke } from '@tauri-apps/api/core'
 
 import type { Settings, SettingsSnapshot } from '~/App'
-import { SettingsShell } from '~/components/settings/SettingsShell'
 import { JellyfinConnection } from '~/components/settings/JellyfinConnection'
+import { SettingsShell } from '~/components/settings/SettingsShell'
 import { pickMusicFolders } from '~/services/dialog-client'
 import { clearLibrarySongs } from '~/services/library-db'
 import {
@@ -25,7 +24,9 @@ import {
   type LibraryRefresh,
   type LibraryRoot,
 } from '~/services/library-refresh'
+import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
+
 import { StoreActionsContext, StoreContext } from '../../layout'
 
 export default component$(() => {

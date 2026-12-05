@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+
 import { AggregatePager, aggregateItemAt, type AggregateCatalogState } from '~/services/library-client'
 import type { JellyfinDestination } from '~/services/library-destination'
+
 import { applyBrowseSearch, JellyfinBrowseCache, jellyfinPageFetcher } from './browse'
 import type { JellyfinItem, JellyfinQuery } from './model'
 

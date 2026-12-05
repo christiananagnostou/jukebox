@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { BootstrapState, SettingsSnapshot, Song } from '~/App'
+
 import {
   applyLibraryBootstrap,
   applySettingsBootstrap,

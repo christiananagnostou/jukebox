@@ -1,14 +1,16 @@
 import { component$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+
+import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
+
 import { albumSummaryDestination, artistDestination, jellyfinDestination } from '../../services/library-destination'
 import { resolveMusicScope } from '../../services/music-sources'
-import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { MobileContext } from '../context'
 import { albumArtwork, destinationSourceId, detail, libraryTitle } from '../model'
 import type { SourceSection, View } from '../model'
+import { MobileCopyChoices } from './copies'
 import { Artwork, Icon } from './primitives'
 import { SongList } from './song-list'
 import { SourcesPicker } from './source-picker'
-import { MobileCopyChoices } from './copies'
 
 const PREVIEW_ROWS = 6
 

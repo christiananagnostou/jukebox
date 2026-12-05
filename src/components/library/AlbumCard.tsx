@@ -1,9 +1,10 @@
 import { component$, Slot, type QRL } from '@builder.io/qwik'
 
-import { libraryDestinationHref, type ArtistCredit, type LibraryDestination } from '~/services/library-destination'
 import { MusicNote } from '~/components/svg/MusicNote'
-import { ArtistCredits } from './ArtistCredits'
+import { libraryDestinationHref, type ArtistCredit, type LibraryDestination } from '~/services/library-destination'
+
 import AlbumPlayButton from './AlbumPlayButton'
+import { ArtistCredits } from './ArtistCredits'
 import MetadataLink from './MetadataLink'
 import { MusicSourceIcon } from './MusicSourceIcon'
 

@@ -1,8 +1,9 @@
-import { invoke } from '@tauri-apps/api/core'
 import { useVisibleTask$ } from '@builder.io/qwik'
 import { listen } from '@tauri-apps/api/event'
 
 import type { Store } from '~/App'
+import { invoke } from '~/services/native-command'
+import type { NativeCommand } from '~/services/native-commands'
 
 export const LIBRARY_REFRESH_EVENT = 'library-refresh-progress'
 
@@ -50,25 +51,23 @@ export interface LibraryRefresh {
   status: string
 }
 
-export type LibraryCommandInvoker = <T>(command: string, args?: Record<string, unknown>) => Promise<T>
+export type LibraryCommandInvoker = <T>(command: NativeCommand, args?: Record<string, unknown>) => Promise<T>
 
-const invokeCommand: LibraryCommandInvoker = (command, args) => invoke(command, args)
+export const listLibraryRoots = (run: LibraryCommandInvoker = invoke) => run<LibraryRoot[]>('list_library_roots')
 
-export const listLibraryRoots = (run: LibraryCommandInvoker = invokeCommand) => run<LibraryRoot[]>('list_library_roots')
-
-export const addLibraryRoot = (path: string, run: LibraryCommandInvoker = invokeCommand) =>
+export const addLibraryRoot = (path: string, run: LibraryCommandInvoker = invoke) =>
   run<LibraryRoot>('add_library_root', { path })
 
-export const setLibraryRootEnabled = (id: number, enabled: boolean, run: LibraryCommandInvoker = invokeCommand) =>
+export const setLibraryRootEnabled = (id: number, enabled: boolean, run: LibraryCommandInvoker = invoke) =>
   run<LibraryRoot>('set_library_root_enabled', { id, enabled })
 
-export const listLibraryRefreshes = (run: LibraryCommandInvoker = invokeCommand) =>
+export const listLibraryRefreshes = (run: LibraryCommandInvoker = invoke) =>
   run<LibraryRefresh[]>('list_library_refreshes')
 
-export const startLibraryRefresh = (rootId: number, run: LibraryCommandInvoker = invokeCommand) =>
+export const startLibraryRefresh = (rootId: number, run: LibraryCommandInvoker = invoke) =>
   run<LibraryRefresh>('start_library_refresh', { rootId })
 
-export const cancelLibraryRefresh = (scanId: number, run: LibraryCommandInvoker = invokeCommand) =>
+export const cancelLibraryRefresh = (scanId: number, run: LibraryCommandInvoker = invoke) =>
   run<LibraryRefresh>('cancel_library_refresh', { scanId })
 
 export function isLibraryRefreshActive(refresh?: LibraryRefresh): boolean {

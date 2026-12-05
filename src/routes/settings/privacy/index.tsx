@@ -1,9 +1,9 @@
 import { $, component$, useStore } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
-import { invoke } from '@tauri-apps/api/core'
 
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { clearPlayHistory } from '~/services/history-client'
+import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
 
 export default component$(() => {

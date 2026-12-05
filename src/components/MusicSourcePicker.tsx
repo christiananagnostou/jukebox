@@ -3,6 +3,7 @@ import { Link } from '@builder.io/qwik-city'
 
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { availableMusicSources, musicScope, resolveMusicScope, setMusicSourceChecked } from '~/services/music-sources'
+
 import { NavigationIcon } from './svg/NavigationIcon'
 
 export const MusicSourcePicker = component$(() => {

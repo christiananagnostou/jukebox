@@ -58,4 +58,43 @@ describe('Jellyfin playlist playback', () => {
     expect(jellyfinPlaylistMatches(detail, 'FIXTURE artist')).toEqual([0, 3, 4])
     expect(jellyfinPlaylistMatches(detail, '')).toEqual([0, 1, 2, 3, 4])
   })
+
+  it('matches word prefixes across fields and credits, with equivalent Latin accents and original offsets', () => {
+    const track = {
+      ...makeTrack(first, 'Ｂrésil—Été'),
+      artist: 'Andreas Vollenweider',
+      artists: [{ id: 'opaque-provider-id', name: 'Zoë' }],
+      album: '東京',
+    }
+    const detail = { entries: [...rows, rows[0]], tracks: { [first]: track }, revision: 'fixture', canReorder: false }
+    for (const q of ['andreas v', '東京  bres', 'e\u0301t\tZo', 'zo ＢＲÉ']) {
+      expect(jellyfinPlaylistMatches(detail, q)).toEqual([0, 4])
+    }
+    for (const q of ['ollen', 'resil', '東京 absent', 'opaque', '???']) {
+      expect(jellyfinPlaylistMatches(detail, q)).toEqual([])
+    }
+    expect(jellyfinPlaylistMatches(detail, '  ')).toEqual([0, 1, 2, 3, 4])
+  })
+
+  it('reads metadata once per distinct track per query and observes edits on the next query', () => {
+    let reads = 0
+    let name = 'North Light'
+    const track = {
+      ...makeTrack(first, ''),
+      get name() {
+        reads++
+        return name
+      },
+    }
+    const detail = {
+      entries: Array.from({ length: 10_000 }, () => rows[0]),
+      tracks: { [first]: track },
+      revision: 'fixture',
+      canReorder: false,
+    }
+    expect(jellyfinPlaylistMatches(detail, 'nor')).toHaveLength(10_000)
+    name = 'Morning'
+    expect(jellyfinPlaylistMatches(detail, 'nor')).toEqual([])
+    expect(reads).toBe(2)
+  })
 })

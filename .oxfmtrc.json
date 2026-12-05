@@ -11,6 +11,12 @@
   "htmlWhitespaceSensitivity": "css",
   "singleAttributePerLine": false,
   "sortPackageJson": false,
+  "overrides": [
+    {
+      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "options": { "sortImports": { "internalPattern": ["~/"], "sortSideEffects": false } }
+    }
+  ],
   "ignorePatterns": [
     "**/*.log",
     "**/.DS_Store",

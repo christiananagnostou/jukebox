@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
+import { invoke } from '~/services/native-command'
 
 const STATUS_LIFETIME_MS = 15_000
 

@@ -7,6 +7,15 @@ const trackedFiles = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' 
 
 const forbiddenPaths = [
   {
+    label: 'private tailnet hostname',
+    pattern: /\b(?:[\w-]+\.)+ts\.net\b/gi,
+  },
+  {
+    label: 'hardcoded LAN address',
+    pattern:
+      /\bhttps?:\/\/(?:[\w.-]+\.local|(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+)(?=[:/?#\s'"`]|$)/gi,
+  },
+  {
     label: 'macOS home-directory path',
     pattern: new RegExp(`${slash}Users${slash}[^${slash}\\s]+${slash}`, 'g'),
   },

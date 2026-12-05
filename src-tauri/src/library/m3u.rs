@@ -99,6 +99,7 @@ struct PendingImport {
 #[derive(Clone, Default)]
 pub struct M3uState {
     pending: Arc<Mutex<VecDeque<PendingImport>>>,
+    apply: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl M3uState {
@@ -128,6 +129,7 @@ impl M3uState {
             .ok_or_else(import_plan_unavailable)
     }
 
+    #[cfg(test)]
     fn get(&self, token: &str) -> Result<PendingImport, LibraryError> {
         self.read(token, Clone::clone)
     }
@@ -581,12 +583,16 @@ pub(crate) async fn apply_m3u_import(
     token: String,
     name: String,
 ) -> Result<M3uImportResult, LibraryError> {
-    let pending = state.get(&token)?;
-    let playlist = create_imported_playlist(pool, name, pending.song_ids).await?;
+    // Keep a failed preview retryable, but consume a successful preview before another apply can read it.
+    let _apply = state.apply.lock().await;
+    let (ids, skipped_entries) = state.read(&token, |pending| {
+        (pending.song_ids.clone(), pending.issues.len() as u32)
+    })?;
+    let playlist = create_imported_playlist(pool, name, ids).await?;
     state.remove(&token)?;
     Ok(M3uImportResult {
         playlist,
-        skipped_entries: pending.issues.len() as u32,
+        skipped_entries,
     })
 }
 
@@ -1114,6 +1120,40 @@ mod tests {
                 .code,
             "invalid_query"
         );
+    }
+
+    #[test]
+    fn concurrent_applies_of_a_reviewed_import_create_only_one_playlist() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            let file = tempfile::NamedTempFile::new().unwrap();
+            add_song(&pool, "one", file.path(), "available", None).await;
+            let token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            let state = M3uState::default();
+            state
+                .insert(pending(
+                    token,
+                    Instant::now(),
+                    Vec::new(),
+                    vec!["one".into()],
+                ))
+                .unwrap();
+            let (a, b) = tokio::join!(
+                apply_m3u_import(&pool, &state, token.into(), "First".into()),
+                apply_m3u_import(&pool, &state, token.into(), "Second".into())
+            );
+            let mut results = [a, b];
+            results.sort_by_key(Result::is_err);
+            assert!(results[0].is_ok());
+            assert_eq!(results[1].as_ref().unwrap_err().code, "invalid_query");
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM playlists")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                1
+            );
+        });
     }
 
     #[test]

@@ -1,8 +1,8 @@
 import { createPlayerState, normalizeTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import type { PlayerTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import { parseJellyfinId, type JellyfinItem } from '../jellyfin/model'
-import type { GroupDestination, LibraryDestination } from '../services/library-destination'
 import type { CatalogCopy } from '../services/catalog-groups'
+import type { GroupDestination, LibraryDestination } from '../services/library-destination'
 import { createMusicSources, LOCAL_SOURCE } from '../services/music-sources'
 import type { MusicSource } from '../services/music-sources'
 

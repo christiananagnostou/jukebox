@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import type { Store } from '~/App'
+
 import {
   addLibraryRoot,
   createLibraryRefreshProjection,
@@ -16,7 +18,6 @@ import {
   type LibraryCommandInvoker,
   type LibraryRefresh,
 } from './library-refresh'
-import type { Store } from '~/App'
 
 const refresh = (status: string, withPreparation = false): LibraryRefresh => ({
   scan: {

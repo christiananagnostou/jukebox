@@ -1,7 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { PhysicalPosition } from '@tauri-apps/api/dpi'
 import type { Event } from '@tauri-apps/api/event'
 import type { DragDropEvent } from '@tauri-apps/api/webview'
-import { PhysicalPosition } from '@tauri-apps/api/dpi'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { listenForMusicDrops, pickMusicFolders } from './dialog-client'
 
 const invokeMock = vi.hoisted(() => vi.fn())

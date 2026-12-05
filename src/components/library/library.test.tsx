@@ -1,9 +1,11 @@
 import { $, component$, useContextProvider, useStore } from '@builder.io/qwik'
 import { createDOM } from '@builder.io/qwik/testing'
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import { invoke } from '@tauri-apps/api/core'
+
 import type { Song, Store, StoreActions } from '~/App'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { invoke } from '~/services/native-command'
+
 import { CatalogSongs } from './index'
 
 vi.mock('@builder.io/qwik-city', () => ({

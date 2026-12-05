@@ -1,11 +1,13 @@
 import { component$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
-import { computeVirtualRange } from '../../components/Shared/virtual-range'
+
 import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
+
+import { computeVirtualRange } from '../../components/Shared/virtual-range'
 import { MobileContext } from '../context'
 import { detail, trackArtwork } from '../model'
 import type { CatalogRow } from '../model'
-import { Artwork } from './primitives'
 import { MobileCopyChoices } from './copies'
+import { Artwork } from './primitives'
 
 const OVERSCAN = 6
 

@@ -1,5 +1,6 @@
 import { component$, Slot } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
+
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 
 export type SettingsSection = 'general' | 'library' | 'overview' | 'privacy'
