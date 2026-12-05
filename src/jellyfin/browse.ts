@@ -6,6 +6,7 @@ import {
   type AggregateQuery,
 } from '~/services/library-client'
 import type { JellyfinDestination } from '~/services/library-destination'
+import { normalizeCatalogSearch } from '~/services/library-search'
 import type { PlaylistPageQuery } from '~/services/playlist-client'
 import {
   parseJellyfinId,
@@ -135,7 +136,7 @@ const collectionKey = ({ kind, id }: JellyfinDestination) => `${kind}:${id}`
 export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
-  private readonly playlists: RecentReads<LiveOffsetPage<JellyfinPlaylistSummary>>
+  private readonly playlists: RecentReads<JellyfinPlaylistSummary[]>
   private readonly prefetching = new Map<string, symbol>()
 
   constructor(
@@ -145,11 +146,18 @@ export class JellyfinBrowseCache {
   ) {
     this.pages = new RecentReads(MAX_CACHED_PAGES, now)
     this.collections = new RecentReads(MAX_CACHED_COLLECTIONS, now)
-    this.playlists = new RecentReads(MAX_CACHED_PAGES, now)
+    this.playlists = new RecentReads(1, now)
   }
 
-  playlistPage(query: PlaylistPageQuery & { q: string }, read: () => Promise<LiveOffsetPage<JellyfinPlaylistSummary>>) {
-    return this.playlists.load(JSON.stringify([query.q, query.offset, query.limit]), read)
+  async playlistPage(
+    { q, offset, limit }: PlaylistPageQuery & { q: string },
+    read: () => Promise<JellyfinPlaylistSummary[]>
+  ): Promise<LiveOffsetPage<JellyfinPlaylistSummary>> {
+    const all = await this.playlists.load('account', read)
+    const term = normalizeCatalogSearch(q).toLowerCase()
+    const matches = term ? all.filter(({ name }) => normalizeCatalogSearch(name).toLowerCase().includes(term)) : all
+    const items = matches.slice(offset, offset + limit)
+    return { kind: 'live', items, itemIds: items.map(({ id }) => id), total: matches.length }
   }
 
   clearPlaylists(): void {

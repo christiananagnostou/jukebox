@@ -549,12 +549,11 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               throw { code: 'unavailable', message: 'Jellyfin playlists are unavailable.' }
             }
             if (!providerPlaylists) return emptyPage
-            const { q, offset, limit } = args.query as { q: string; offset: number; limit: number }
             const list = [
               { id: providerPlaylistId, name: providerName },
               { id: deniedProviderPlaylistId, name: 'Restricted mix' },
-            ].filter(({ name }) => name.toLowerCase().includes(q.toLowerCase()))
-            return { total: list.length, items: list.slice(offset, offset + limit) }
+            ]
+            return { total: list.length, items: list }
           }
           case 'get_jellyfin_playlist':
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }

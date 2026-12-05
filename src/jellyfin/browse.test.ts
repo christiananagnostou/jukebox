@@ -46,46 +46,41 @@ const fixtureCollection = async (destination: JellyfinDestination): Promise<Jell
 })
 
 describe('Jellyfin virtual browsing', () => {
-  it('shares playlist reads by search and page, expires empty results, and discards late account responses', async () => {
+  it('shares the account index across searches and pages, expires empty results and retires old accounts', async () => {
     let time = 0
     const cache = new JellyfinBrowseCache(fixturePage, fixtureCollection, () => time)
-    const query = { q: '', offset: 0, limit: 100 }
-    const empty = { kind: 'live' as const, items: [], itemIds: [], total: 0 }
-    const fresh = {
-      ...empty,
-      items: [{ kind: 'jellyfin' as const, id: 'new', name: 'Current mix' }],
-      itemIds: ['new'],
-      total: 1,
-    }
-    let finish!: (page: typeof empty) => void
+    const query = { q: '', offset: 0, limit: 1 }
+    const rows = [
+      { kind: 'jellyfin' as const, id: 'a', name: 'Current mix' },
+      { kind: 'jellyfin' as const, id: 'b', name: 'Quiet night' },
+    ]
+    let finish!: (items: typeof rows) => void
     const held = vi.fn(
       () =>
-        new Promise<typeof empty>((resolve) => {
+        new Promise<typeof rows>((resolve) => {
           finish = resolve
         })
     )
     const first = cache.playlistPage(query, held)
-    expect(cache.playlistPage(query, held)).toBe(first)
+    const search = cache.playlistPage({ ...query, q: 'old' }, held)
     expect(held).toHaveBeenCalledTimes(1)
     cache.clear()
-    const read = vi.fn(async () => fresh)
-    await cache.playlistPage(query, read)
-    finish(empty)
-    await first
-    expect(await cache.playlistPage(query, read)).toBe(fresh)
+    const read = vi.fn(async () => rows)
+    expect(await cache.playlistPage(query, read)).toMatchObject({ itemIds: ['a'], total: 2 })
+    finish([{ kind: 'jellyfin', id: 'old', name: 'Old mix' }])
+    await Promise.all([first, search])
+    expect(await cache.playlistPage({ ...query, offset: 1 }, read)).toMatchObject({ itemIds: ['b'], total: 2 })
+    expect(await cache.playlistPage({ ...query, q: 'QUIET   night' }, read)).toMatchObject({ itemIds: ['b'], total: 1 })
     expect(read).toHaveBeenCalledTimes(1)
-    await cache.playlistPage({ ...query, offset: 100 }, read)
-    await cache.playlistPage({ ...query, q: 'mix' }, read)
-    expect(read).toHaveBeenCalledTimes(3)
     cache.clearPlaylists()
     await expect(
       cache.playlistPage(query, async () => {
         throw Error('offline')
       })
     ).rejects.toThrow('offline')
-    const noLists = vi.fn(async () => empty)
+    const noLists = vi.fn(async () => [])
     await cache.playlistPage(query, noLists)
-    await cache.playlistPage(query, noLists)
+    await cache.playlistPage({ ...query, q: 'missing' }, noLists)
     expect(noLists).toHaveBeenCalledTimes(1)
     time += 5 * 60_000
     await cache.playlistPage(query, noLists)

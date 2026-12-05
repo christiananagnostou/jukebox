@@ -75,10 +75,17 @@ async fn endpoint(
         return StatusCode::NO_CONTENT.into_response();
     }
     if path.ends_with("/Users/a0") {
-        return Json(json!({"UserId":"a0","CanEdit":path == "/Playlists/e7/Users/a0"}))
+        return Json(json!({"UserId":"a0","CanEdit":matches!(path, "/Playlists/e7/Users/a0" | "/Playlists/ed/Users/a0")}))
             .into_response();
     }
-    assert_eq!(query.get("UserId").map(String::as_str), Some("a0"));
+    if path
+        .strip_prefix("/Playlists/")
+        .is_some_and(|rest| !rest.contains('/'))
+    {
+        assert!(query.is_empty());
+    } else {
+        assert_eq!(query.get("UserId").map(String::as_str), Some("a0"));
+    }
     fixture.requests.lock().unwrap().push(path.to_owned());
     let result = match path {
         "/Items/e7" | "/Items/e1" => {
@@ -89,41 +96,32 @@ async fn endpoint(
             json!({"Items":*entries,"TotalRecordCount":entries.len()})
         }
         "/Items" if query.get("IncludeItemTypes").map(String::as_str) == Some("Playlist") => {
-            assert_eq!(query.get("MediaTypes").map(String::as_str), Some("Audio"));
-            // Jellyfin's global query can count private playlists and drop their rows after paging.
-            if query.get("ParentId").map(String::as_str) != Some("f1") {
-                return Json(json!({"Items":[], "TotalRecordCount":3})).into_response();
-            }
-            let list = [
-                json!({"Id":"e1","Name":"Evening mix","Type":"Playlist"}),
-                json!({"Id":"e3","Name":"Large mix","Type":"Playlist"}),
-            ];
-            if let Some(search) = query.get("SearchTerm") {
-                assert_eq!(query["EnableTotalRecordCount"], "false");
-                assert!(!query.contains_key("StartIndex") && !query.contains_key("Limit"));
-                let matches = list
-                    .into_iter()
-                    .filter(|item| {
-                        item["Name"]
-                            .as_str()
-                            .unwrap()
-                            .to_lowercase()
-                            .contains(search)
-                    })
-                    .collect::<Vec<_>>();
-                // The search backend may count a private match even when it omits it.
-                json!({"TotalRecordCount":matches.len() + 1, "Items":matches})
-            } else {
-                let offset = query["StartIndex"].parse().unwrap();
-                let limit = query["Limit"].parse().unwrap();
-                let total = list.len();
-                let items = list
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .collect::<Vec<_>>();
-                json!({"Items":items, "TotalRecordCount":total})
-            }
+            assert!(!query.contains_key("MediaTypes") && !query.contains_key("ParentId"));
+            assert!(!query.contains_key("Limit") && !query.contains_key("StartIndex"));
+            assert_eq!(query["EnableTotalRecordCount"], "false");
+            // Only the rows reflect this account's visibility. Jellyfin can count private rows.
+            json!({"TotalRecordCount":99, "Items":[
+                {"Id":"e1","Type":"Playlist","MediaType":"Audio","Name":"Evening mix"},
+                {"Id":"e3","Type":"Playlist","MediaType":"Audio","Name":"Large mix"},
+                {"Id":"ed","Type":"Playlist","MediaType":"Unknown","Name":"Manifest mix"},
+                {"Id":"ee","Type":"Playlist","Name":"Shared mix"},
+                {"Id":"f4","Type":"Playlist","Name":[0]},
+                {"Id":"f5","Type":"Playlist","Name":[0]},
+                {"Id":"f6","Type":"Playlist","Name":[0]},
+                {"Id":"f7","Type":"Playlist","MediaType":"Video","Name":[0]}
+            ]})
+        }
+        "/Playlists/ed" => json!({"ItemIds":["aa","ca","aa"]}),
+        "/Playlists/ee" | "/Playlists/e6" => return StatusCode::NOT_FOUND.into_response(),
+        "/Playlists/f4" => json!({"ItemIds":["aa","bb"]}),
+        "/Playlists/f5" => json!({"ItemIds":[]}),
+        "/Playlists/f6" | "/Playlists/f6/Items" => return StatusCode::FORBIDDEN.into_response(),
+        "/Playlists/ed/Items" | "/Playlists/f5/Items" => json!({"Items":[], "TotalRecordCount":0}),
+        "/Playlists/ee/Items" => {
+            json!({"Items":[{"Id":"aa","Type":"Audio"}], "TotalRecordCount":1})
+        }
+        "/Items/ed" => {
+            json!({"Id":"ed","Type":"Playlist","MediaType":"Unknown","Name":"Manifest mix"})
         }
         "/Playlists/e1/Items" => {
             assert_eq!(query.get("EnableImages").map(String::as_str), Some("false"));
@@ -420,8 +418,9 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         let page = serde_json::to_value(jellyfin.visible_playlists(query).await.unwrap()).unwrap();
         assert_eq!(
             page,
-            json!({"items":[{"id":id(&session,"e3"),"name":"Large mix"}], "total":2})
+            json!({"items":[{"id":id(&session,"e3"),"name":"Large mix"}], "total":4})
         );
+        fixture.requests.lock().unwrap().clear();
         let details = serde_json::to_value(
             jellyfin
                 .playlist_detail(&session, &id(&session, "e1"))
@@ -444,18 +443,9 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         assert_eq!(details["tracks"].as_object().unwrap().len(), 2);
         assert!(!details.to_string().contains("Private"));
         let calls = fixture.requests.lock().unwrap().clone();
+        assert_eq!(calls[..3], ["/Playlists/e1/Items", "/UserViews", "/Items"]);
         assert_eq!(
-            calls[..5],
-            [
-                "/UserViews",
-                "/Items",
-                "/Playlists/e1/Items",
-                "/UserViews",
-                "/Items"
-            ]
-        );
-        assert_eq!(
-            calls[5..]
+            calls[3..]
                 .iter()
                 .map(String::as_str)
                 .collect::<HashSet<_>>(),
@@ -489,12 +479,14 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
 }
 
 #[test]
-fn playlist_index_pages_only_the_visible_account_view() {
+fn account_playlist_index_pages_only_verified_music_even_without_a_playlists_view() {
     tauri::async_runtime::block_on(async {
         let (jellyfin, session, fixture, task) = fixture().await;
         let expected = [
             json!({"id": id(&session, "e1"), "name": "Evening mix"}),
             json!({"id": id(&session, "e3"), "name": "Large mix"}),
+            json!({"id": id(&session, "ed"), "name": "Manifest mix"}),
+            json!({"id": id(&session, "ee"), "name": "Shared mix"}),
         ];
         for (search, visible) in [
             ("", &expected[..]),
@@ -502,7 +494,7 @@ fn playlist_index_pages_only_the_visible_account_view() {
             ("no match", &[]),
         ] {
             for limit in 1..=3 {
-                for offset in 0..=3 {
+                for offset in 0..=5 {
                     let query =
                         serde_json::from_value(json!({"q":search,"offset":offset,"limit":limit}))
                             .unwrap();
@@ -519,8 +511,54 @@ fn playlist_index_pages_only_the_visible_account_view() {
         fixture.requests.lock().unwrap().clear();
         let query = serde_json::from_value(json!({"offset":0,"limit":50})).unwrap();
         let page = serde_json::to_value(jellyfin.visible_playlists(query).await.unwrap()).unwrap();
-        assert_eq!(page, json!({"items":[],"total":0}));
-        assert_eq!(*fixture.requests.lock().unwrap(), ["/UserViews"]);
+        assert_eq!(page, json!({"items":expected,"total":expected.len()}));
+        let requests = fixture.requests.lock().unwrap().clone();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|path| path.as_str() == "/Items/f2/Ancestors")
+                .count(),
+            1
+        );
+        assert!(!requests
+            .iter()
+            .any(|path| path.starts_with("/Playlists/f7")));
+        let manifest_playlist = id(&session, "ed");
+        let detail = serde_json::to_value(
+            jellyfin
+                .playlist_detail(&session, &manifest_playlist)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let ids: Vec<_> = detail["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["trackId"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                session.identity("a1", "aa"),
+                session.identity("a2", "ca"),
+                session.identity("a1", "aa")
+            ]
+        );
+        assert_eq!(detail["canReorder"], false);
+        assert!(detail["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("entryId").is_none()));
+        let access = serde_json::to_value(
+            jellyfin
+                .playlist_access(&session, &manifest_playlist)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(access["canEdit"], true);
         task.abort();
     });
 }
@@ -639,7 +677,8 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
             [
                 "/Playlists/e4/Items",
                 "/Playlists/e5/Items",
-                "/Playlists/e6/Items"
+                "/Playlists/e6/Items",
+                "/Playlists/e6"
             ]
         );
         fixture.requests.lock().unwrap().clear();

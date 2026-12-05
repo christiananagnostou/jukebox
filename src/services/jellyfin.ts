@@ -83,14 +83,9 @@ export function listJellyfinPlaylists(
   return readSession(() =>
     jellyfinBrowseCache.playlistPage(query, async () => {
       const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>>>('list_jellyfin_playlists', {
-        query,
+        query: {},
       })
-      return {
-        kind: 'live',
-        items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })),
-        itemIds: page.items.map(({ id }) => id),
-        total: page.total,
-      }
+      return page.items.map((item) => ({ ...item, kind: 'jellyfin' }))
     })
   )
 }

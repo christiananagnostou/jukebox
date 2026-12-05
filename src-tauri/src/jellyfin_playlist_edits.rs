@@ -72,7 +72,7 @@ fn entry_position(detail: &JellyfinPlaylistDetail, entry_id: &str) -> Result<usi
 }
 
 impl JellyfinState {
-    pub(super) async fn playlist_access(
+    pub(in crate::jellyfin) async fn playlist_access(
         &self,
         session: &Session,
         id: &str,
@@ -105,9 +105,23 @@ impl JellyfinState {
         if !info.id.eq_ignore_ascii_case(item) || info.kind != "Playlist" {
             return Err(JellyfinError::missing());
         }
+        if info.media_type.as_deref() != Some("Audio") {
+            if !super::index::untyped(info.media_type.as_deref()) {
+                return Err(JellyfinError::missing());
+            }
+            let detail = self.playlist_detail(session, id).await?;
+            if detail.entries.is_empty()
+                || !detail
+                    .entries
+                    .iter()
+                    .all(|entry| matches!(entry, PlaylistEntry::Playable { .. }))
+            {
+                return Err(JellyfinError::missing());
+            }
+        }
         Ok(PlaylistAccess {
             name: info.name,
-            can_edit: permission && info.media_type.as_deref() == Some("Audio"),
+            can_edit: permission,
         })
     }
 
