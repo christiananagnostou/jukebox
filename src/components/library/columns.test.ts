@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+
 import { albumColumnLayout, columnLayout, columnPreferences, columnWidth, SONG_COLUMNS, songDuration } from './columns'
 
 describe('song column preferences', () => {

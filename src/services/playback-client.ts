@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '~/services/native-command'
 
 export type PlaybackErrorCode = 'decoder' | 'output' | 'unavailable' | 'unknown'
 export type PlaybackStatus = 'stopped' | 'paused' | 'playing'

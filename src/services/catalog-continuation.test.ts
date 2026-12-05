@@ -2,14 +2,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { Song } from '~/App'
 import type { JellyfinItem } from '~/jellyfin/model'
+
 import {
   captureCatalogContinuation,
   captureMixedContinuation,
   MAX_PLAYBACK_CONTEXT_TRACKS,
   readCatalogContinuation,
 } from './catalog-continuation'
-import type { TrackPageFetcher } from './library-client'
 import type { GroupPage, GroupQuery, GroupWindow } from './catalog-groups'
+import type { TrackPageFetcher } from './library-client'
 
 const song = (index: number) => ({ id: `track-${index}` }) as Song
 const local = { kind: 'local', query: { direction: 'desc', q: 'concert', sort: 'title' }, revision: 5 } as const

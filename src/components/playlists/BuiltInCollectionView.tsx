@@ -14,9 +14,10 @@ import {
 import type { ListItemStyle } from '~/App'
 import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
-import VirtualList from '~/components/Shared/VirtualList'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import VirtualList from '~/components/Shared/VirtualList'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import {
   BUILT_IN_COLLECTION_PAGE_SIZE,
   builtInCollectionItemAt,
@@ -28,9 +29,9 @@ import {
   type BuiltInCollectionKind,
   BuiltInCollectionPager,
 } from '~/services/library-client'
-import { getErrorMessage } from '~/utils/Errors'
-import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { musicScope, scopeIncludesLocal } from '~/services/music-sources'
+import { getErrorMessage } from '~/utils/Errors'
+
 import { builtInCollectionDefinition, formatLastPlayed } from './built-in-collections'
 
 const ROW_HEIGHT = 52

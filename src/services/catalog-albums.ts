@@ -4,6 +4,13 @@ import type { AlbumSummary } from '~/App'
 import type { JellyfinItem } from '~/jellyfin/model'
 import { queryJellyfinCatalog } from '~/services/catalog-browse'
 import {
+  queryAlbums,
+  type AggregatePage,
+  type AggregateQuery,
+  type LiveOffsetPage,
+  type TrackQueryScope,
+} from '~/services/library-client'
+import {
   albumSummaryDestination,
   albumSummaryTrackQuery,
   artistCredits,
@@ -12,13 +19,6 @@ import {
   type ArtistCredit,
   type LibraryDestination,
 } from '~/services/library-destination'
-import {
-  queryAlbums,
-  type AggregatePage,
-  type AggregateQuery,
-  type LiveOffsetPage,
-  type TrackQueryScope,
-} from '~/services/library-client'
 import type { JellyfinMusicSource, MusicSource } from '~/services/music-sources'
 
 interface AlbumMetadata {

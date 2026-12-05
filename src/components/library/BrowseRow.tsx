@@ -3,6 +3,7 @@ import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
 import type { MusicSource } from '~/services/music-sources'
+
 import { MusicSourceIcon } from './MusicSourceIcon'
 
 export const BROWSE_ROW_HEIGHT = 30

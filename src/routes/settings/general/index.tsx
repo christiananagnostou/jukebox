@@ -1,10 +1,11 @@
 import { $, component$, useContext, useStore } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
-import { invoke } from '@tauri-apps/api/core'
 
 import type { Settings, SettingsSnapshot } from '~/App'
 import { SettingsShell } from '~/components/settings/SettingsShell'
+import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
+
 import { StoreContext } from '../../layout'
 
 export default component$(() => {

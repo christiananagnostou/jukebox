@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { Song } from '~/App'
+
 import { classifyLibraryPaths, commitLibraryRemoval } from './library-maintenance'
 
 const song = (id: string): Song => ({

@@ -1,4 +1,5 @@
 import type { Song } from '~/App'
+
 import { jellyfinSong, type JellyfinPage, type JellyfinQuery } from './model'
 
 /** Load a complete album in server disc/track order, independently of browse filters. */

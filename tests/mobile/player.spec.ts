@@ -36,6 +36,14 @@ test('Qwik resumes under strict CSP, navigates without replacing audio, and reta
   )
   await expect(page.locator('#now-playing')).toHaveText('Song 2')
   const seek = await page.locator('#seek').boundingBox()
+  expect(seek!.height).toBeGreaterThanOrEqual(54)
+  const playerControls = page.locator('dialog .icon-button, dialog .transport button')
+  await expect(playerControls).toHaveCount(5)
+  for (const control of await playerControls.all()) {
+    await expect(control).toHaveAccessibleName(/\S/)
+    const target = await control.boundingBox()
+    expect(Math.min(target!.height, target!.width)).toBeGreaterThanOrEqual(44)
+  }
   await page.mouse.move(seek!.x + seek!.width * 0.4, seek!.y + 6)
   await page.mouse.down()
   await page.mouse.move(seek!.x + seek!.width * 0.6, seek!.y + 6, { steps: 4 })

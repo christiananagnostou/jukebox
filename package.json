@@ -6,6 +6,7 @@
   },
   "private": true,
   "scripts": {
+    "gen:commands": "node scripts/native-commands.mjs",
     "build": "node scripts/build.mjs",
     "build.mobile": "node scripts/build-mobile.mjs",
     "build.types": "tsc --incremental --noEmit",

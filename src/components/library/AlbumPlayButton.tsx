@@ -1,4 +1,5 @@
 import { component$, type QRL } from '@builder.io/qwik'
+
 import { Play } from '~/components/svg/Play'
 
 export default component$(

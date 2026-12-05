@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript"],
+  "plugins": ["typescript", "react"],
+  "jsPlugins": ["./scripts/qwik-lint.mjs"],
   "categories": {
     "correctness": "off"
   },
@@ -9,6 +10,21 @@
   },
   "ignorePatterns": ["dist/**", "node_modules/**", "src-tauri/target/**"],
   "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "@tauri-apps/api/core",
+            "importNames": ["invoke"],
+            "message": "Use the typed Jukebox command registry in ~/services/native-command."
+          }
+        ]
+      }
+    ],
+    "jukebox/synchronous-computed": "error",
+    "jukebox/declaration-names": "error",
+    "react/jsx-pascal-case": "error",
     "for-direction": "error",
     "no-async-promise-executor": "error",
     "no-compare-neg-zero": "error",
@@ -64,9 +80,10 @@
     "typescript/prefer-as-const": "error",
     "typescript/prefer-namespace-keyword": "error",
     "typescript/triple-slash-reference": "error",
-    "typescript/consistent-type-imports": "warn",
+    "typescript/consistent-type-imports": "error",
     "no-var": "error",
     "prefer-const": "error",
     "prefer-rest-params": "error"
-  }
+  },
+  "overrides": [{ "files": ["src/services/native-command.ts"], "rules": { "no-restricted-imports": "off" } }]
 }

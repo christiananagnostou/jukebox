@@ -1,8 +1,8 @@
-import { LibraryController } from './library'
-import { PlayerController } from './player'
 import { scrollBehavior, createPlayerSheet } from '../../src-tauri/src/remote_access/player-sheet.js'
 import type { LibraryDestination } from '../services/library-destination'
+import { LibraryController } from './library'
 import type { LibraryModel, PlayerModel, Recovery, View } from './model'
+import { PlayerController } from './player'
 
 export interface MobileElements {
   root: HTMLElement

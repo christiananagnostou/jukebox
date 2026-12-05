@@ -8,6 +8,7 @@ import { useCatalogCursor } from '~/hooks/useCatalogCursor'
 import { useGroupedCatalog } from '~/hooks/useGroupedCatalog'
 import { aggregateItemAt } from '~/services/library-client'
 import { libraryDestinationHref } from '~/services/library-destination'
+
 import { BrowseRow, BROWSE_ROW_HEIGHT } from './BrowseRow'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { LibraryScopeNotice } from './LibraryScopeNotice'

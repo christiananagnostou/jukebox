@@ -2,8 +2,8 @@ import { createLibraryClient, LIBRARY_CACHE } from '../../src-tauri/src/remote_a
 import { normalizeTrack } from '../../src-tauri/src/remote_access/player-core.js'
 import { parseJellyfinId } from '../jellyfin/model'
 import type { JellyfinLibrary, JellyfinPage } from '../jellyfin/model'
-import type { JellyfinMusicSource, MusicSource } from '../services/music-sources'
 import type { GroupCollection, GroupPage, GroupWindow } from '../services/catalog-groups'
+import type { JellyfinMusicSource, MusicSource } from '../services/music-sources'
 import { mobileJellyfinTrack } from './model'
 import type { Album, Artist, BrowseLocation, BrowsePage, CatalogRow, CatalogSource, View } from './model'
 

@@ -1,6 +1,7 @@
 import { component$ } from '@builder.io/qwik'
 
 import { libraryDestinationHref, type ArtistCredit } from '~/services/library-destination'
+
 import MetadataLink from './MetadataLink'
 
 export const ArtistCredits = component$<{

@@ -1,6 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-
 import type { Song } from '~/App'
+import { invoke } from '~/services/native-command'
 
 const NATIVE_ACCESS_ERROR = 'Music folder access is required. Reconnect the folder in Settings.'
 

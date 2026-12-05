@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
+
 import type { StorageNode } from '~/App'
+
 import { createFolderTree, FolderTree, folderKey, moveFolderSelection, visibleFolderRows } from './folder-tree'
 import type { StorageQuery } from './library-client'
 

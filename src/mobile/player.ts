@@ -1,3 +1,4 @@
+import { AUDIO_CACHE, saveOfflineTrack } from '../../src-tauri/src/remote_access/data-cache.js'
 import {
   MAX_QUEUE_LENGTH,
   appendQueue,
@@ -18,11 +19,10 @@ import {
   savePersistedSession,
   selectTrack,
 } from '../../src-tauri/src/remote_access/player-core.js'
-import { AUDIO_CACHE, saveOfflineTrack } from '../../src-tauri/src/remote_access/data-cache.js'
-import { mobileJellyfinTrack, streamUrl, trackArtwork } from './model'
-import type { PlayerModel, PlayerTrack, Recovery } from './model'
 import type { JellyfinItem } from '../jellyfin/model'
 import type { MobileQueueContinuation } from './library'
+import { mobileJellyfinTrack, streamUrl, trackArtwork } from './model'
+import type { PlayerModel, PlayerTrack, Recovery } from './model'
 
 export const SESSION_KEY = 'jukebox.private-player.session'
 /** One stable HTMLAudioElement for the whole PWA lifetime. UI navigation never owns transport. */

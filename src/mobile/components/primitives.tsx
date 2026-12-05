@@ -1,4 +1,5 @@
 import { component$, useSignal, useTask$, useContext } from '@builder.io/qwik'
+
 import { MobileContext } from '../context'
 
 const paths = {

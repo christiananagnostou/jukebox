@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+
 import { RecentStatus } from './remote-status'
 
 describe('private listening status cache', () => {

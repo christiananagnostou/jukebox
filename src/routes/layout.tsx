@@ -1,26 +1,26 @@
 import { component$, createContextId, Slot, useContextProvider, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { useLocation, useNavigate } from '@builder.io/qwik-city'
-import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
 
 import type { SettingsSnapshot, Store, StoreActions } from '~/App'
+import AudioSidebar from '~/components/audio-sidebar'
+import Footer from '~/components/footer'
+import Nav from '~/components/nav'
+import { useAudioPlayer } from '~/hooks/useAudioPlayer'
+import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
+import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
+import { useMusicSources } from '~/hooks/useMusicSources'
+import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
 import {
   applySettingsBootstrap,
   DEFAULT_SETTINGS,
   SETTINGS_BOOTSTRAP_ERROR_MESSAGE,
   SETTINGS_SAVE_ERROR_MESSAGE,
 } from '~/services/bootstrap'
-import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
-import Nav from '~/components/nav'
-import Footer from '~/components/footer'
-import AudioSidebar from '~/components/audio-sidebar'
-import { useAudioPlayer } from '~/hooks/useAudioPlayer'
-import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
-import { useMusicSources } from '~/hooks/useMusicSources'
-import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
 import { createMusicSources } from '~/services/music-sources'
+import { invoke } from '~/services/native-command'
 import { createPlaybackViewState } from '~/services/playback-view'
 
 export const StoreContext = createContextId<Store>('store-context')

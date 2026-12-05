@@ -10,6 +10,7 @@ import {
   type NoSerialize,
 } from '@builder.io/qwik'
 import { Link, useLocation, useNavigate } from '@builder.io/qwik-city'
+
 import { AlbumCard, AlbumCardPlaceholder } from '~/components/library/AlbumCard'
 import { AlbumGrid } from '~/components/library/AlbumGrid'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
@@ -18,29 +19,14 @@ import { ArtistViewToggle, CollectionPlay } from '~/components/library/Collectio
 import { JellyfinSongTable } from '~/components/library/JellyfinSongTable'
 import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { MusicNote } from '~/components/svg/MusicNote'
-import { useLibrarySearch } from '~/hooks/useLibrarySearch'
-import { loadJellyfinAlbum } from '~/jellyfin/playback'
 import VirtualList from '~/components/Shared/VirtualList'
-import { applyBrowseSearch, jellyfinPageFetcher, jellyfinScopeKey } from '~/jellyfin/browse'
-import {
-  AggregatePager,
-  aggregateItemAt,
-  AGGREGATE_PAGE_SIZE,
-  type AggregateCatalogState,
-} from '~/services/library-client'
+import { MusicNote } from '~/components/svg/MusicNote'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { useLibrarySearch } from '~/hooks/useLibrarySearch'
+import { applyBrowseSearch, jellyfinPageFetcher, jellyfinScopeKey } from '~/jellyfin/browse'
+import { loadJellyfinAlbum } from '~/jellyfin/playback'
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { captureCatalogContinuation } from '~/services/catalog-continuation'
-import {
-  artistCredits,
-  jellyfinBrowseHref,
-  jellyfinDestination,
-  libraryDestinationHref,
-  libraryDestinationParameters,
-  parseJellyfinDestination,
-  type JellyfinDestination,
-} from '~/services/library-destination'
-import { LIBRARY_SEARCH_DELAY_MS, librarySearchScope } from '~/services/library-search'
 import {
   jellyfinError,
   jellyfinItemId,
@@ -54,7 +40,23 @@ import {
   type JellyfinQuery,
   parseJellyfinId,
 } from '~/services/jellyfin'
-import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import {
+  AggregatePager,
+  aggregateItemAt,
+  AGGREGATE_PAGE_SIZE,
+  type AggregateCatalogState,
+} from '~/services/library-client'
+import {
+  artistCredits,
+  jellyfinBrowseHref,
+  jellyfinDestination,
+  libraryDestinationHref,
+  libraryDestinationParameters,
+  parseJellyfinDestination,
+  type JellyfinDestination,
+} from '~/services/library-destination'
+import { LIBRARY_SEARCH_DELAY_MS, librarySearchScope } from '~/services/library-search'
+
 import { JellyfinWorkspaceContext } from './workspace'
 
 const DETAIL_LOADING_DELAY_MS = 200

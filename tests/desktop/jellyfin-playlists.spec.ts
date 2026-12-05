@@ -38,8 +38,13 @@ test('Jellyfin playlists load independently and play and copy the same authorize
   await expect(detail.getByRole('link', { name: 'Album 1', exact: true }).first())
     .toHaveAttribute('href', '/albums/view/#id=jf_aa10aa10aa10aa10_a1_ab00')
 
-  await detail.getByRole('searchbox', { name: 'Search tracks in this playlist' }).fill('Track 1')
-  await expect(detail.getByText('2 matches', { exact: true })).toBeVisible()
+  const findTracks = detail.getByRole('searchbox', { name: 'Search tracks in this playlist' })
+  await findTracks.fill('2 tra')
+  await expect(detail.getByText('1 match', { exact: true })).toBeVisible()
+  await expect(detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true })).toBeVisible()
+  await findTracks.fill('Track 1')
+  // Both titles start with "Track", and each entry credits "Artist 1".
+  await expect(detail.getByText('3 matches', { exact: true })).toBeVisible()
   await repeated.nth(1).press('Enter')
   await expect.poll(async () => (await recordedCalls(page)).findLast(({ command, args }) =>
     command === 'dispatch_playback_command' &&

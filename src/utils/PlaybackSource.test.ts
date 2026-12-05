@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Song } from '~/App'
+
 import { playbackSourceCopy } from './PlaybackSource'
 
 function song(id: string, album = 'Kind of Blue', artist = 'Miles Davis'): Song {

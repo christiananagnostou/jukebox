@@ -4,6 +4,7 @@ import { Link } from '@builder.io/qwik-city'
 import { describeCopies, type CatalogCopy } from '~/services/catalog-groups'
 import { libraryDestinationHref, type GroupDestination } from '~/services/library-destination'
 import type { MusicSource } from '~/services/music-sources'
+
 import { MusicSourceIcon } from './MusicSourceIcon'
 
 export const CopyChoices = component$<{

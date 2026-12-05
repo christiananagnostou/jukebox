@@ -1,6 +1,7 @@
-import { invoke } from '@tauri-apps/api/core'
-import { getCurrentWebview } from '@tauri-apps/api/webview'
 import type { UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
+
+import { invoke } from '~/services/native-command'
 
 interface MusicFolderPickerOptions {
   defaultPath?: string

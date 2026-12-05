@@ -1,5 +1,7 @@
 import { component$, useContext } from '@builder.io/qwik'
+
 import { StoreContext } from '~/routes/layout'
+
 import Player from './player'
 import Queue from './queue'
 

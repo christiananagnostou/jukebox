@@ -12,6 +12,7 @@ import {
 } from '@builder.io/qwik'
 
 import type { ListItemStyle } from '~/App'
+
 import { computeVirtualRange, scrollTopForVirtualRow } from './virtual-range'
 
 type Props = {

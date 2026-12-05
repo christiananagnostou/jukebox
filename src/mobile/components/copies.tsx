@@ -4,6 +4,7 @@ import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { describeCopies, type CatalogCopy } from '~/services/catalog-groups'
 import type { GroupDestination } from '~/services/library-destination'
 import { resolveMusicScope } from '~/services/music-sources'
+
 import { MobileContext } from '../context'
 
 export const MobileCopyChoices = component$<{

@@ -1,8 +1,8 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
-import MetadataLink from '~/components/library/MetadataLink'
 import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
+import MetadataLink from '~/components/library/MetadataLink'
 import { BUILT_IN_COLLECTIONS } from '~/components/playlists/built-in-collections'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
@@ -15,6 +15,7 @@ import {
 } from '~/services/library-client'
 import { trackMetadataDestinations } from '~/services/library-destination'
 import { musicScope, scopeIncludesLocal } from '~/services/music-sources'
+
 import { StoreActionsContext, StoreContext } from './layout'
 
 interface CollectionPreview {

@@ -14,8 +14,8 @@ import { Link, type DocumentHead } from '@builder.io/qwik-city'
 import type { ListItemStyle } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { SoundBars } from '~/components/Shared/SoundBars'
-import VirtualList from '~/components/Shared/VirtualList'
 import { scrollTopForVirtualRow } from '~/components/Shared/virtual-range'
+import VirtualList from '~/components/Shared/VirtualList'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { useStoragePlayNode } from '~/hooks/useStoragePage'
 import {
@@ -27,9 +27,10 @@ import {
   visibleFolderRows,
 } from '~/services/folder-tree'
 import { queryStorage } from '~/services/library-client'
-import { scopeIncludesLocal } from '~/services/music-sources'
-import { StoreActionsContext, StoreContext } from '../layout'
 import { FOLDERS_SEARCH_KEY } from '~/services/library-search'
+import { scopeIncludesLocal } from '~/services/music-sources'
+
+import { StoreActionsContext, StoreContext } from '../layout'
 
 const ROW_HEIGHT = 34
 const COLLAPSED_FOLDERS_KEY = 'jukebox.collapsed-folders.v1'

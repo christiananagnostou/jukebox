@@ -5,6 +5,7 @@ const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 
 import type { LibraryCatalogState, Song } from '~/App'
+
 import {
   aggregateItemAt,
   AggregatePager,

@@ -12,14 +12,37 @@ export function jellyfinPlaylistPlayback(detail: JellyfinPlaylistDetail, positio
   return { song: jellyfinSong(detail.tracks[trackIds[index]]), index, trackIds }
 }
 
+function searchWords(text: string): string[] {
+  // Fold Latin accents without discarding meaningful marks in other writing systems.
+  return (
+    text
+      .normalize('NFKD')
+      .replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+      .normalize('NFC')
+      .toLowerCase()
+      .match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? []
+  )
+}
+
 export function jellyfinPlaylistMatches(detail: JellyfinPlaylistDetail, q: string): number[] {
-  const term = q.trim().normalize('NFKC').toLowerCase()
-  return detail.entries.flatMap((entry, index) => {
-    if (!term) return [index]
-    const track = entry.state === 'playable' ? detail.tracks[entry.trackId] : undefined
-    return track &&
-      [track.name, track.artist, track.album].some((field) => field.normalize('NFKC').toLowerCase().includes(term))
-      ? [index]
-      : []
+  if (!q.trim()) return detail.entries.map((_, index) => index)
+  const terms = searchWords(q)
+  if (!terms.length) return []
+  const matches = new Map<string, boolean>()
+  const positions: number[] = []
+  detail.entries.forEach((entry, index) => {
+    if (entry.state !== 'playable') return
+    const { trackId } = entry
+    let found = matches.get(trackId)
+    if (found === undefined) {
+      const track = detail.tracks[trackId]
+      const words = track
+        ? searchWords([track.name, track.album, track.artist, ...(track.artists ?? []).map((a) => a.name)].join(' '))
+        : []
+      found = terms.every((term) => words.some((word) => word.startsWith(term)))
+      matches.set(trackId, found)
+    }
+    if (found) positions.push(index)
   })
+  return positions
 }

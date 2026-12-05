@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { loadJellyfinAlbum } from './playback'
+
 import type { JellyfinItem, JellyfinQuery } from './model'
+import { loadJellyfinAlbum } from './playback'
 
 const track = (index: number): JellyfinItem => ({
   id: `jf_1234567890abcdef_a1_${index.toString(16)}`,

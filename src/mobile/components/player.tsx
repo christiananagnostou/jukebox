@@ -1,6 +1,8 @@
 import { component$, useContext } from '@builder.io/qwik'
 import type { Signal } from '@builder.io/qwik'
+
 import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
+
 import { artistCredits, trackMetadataDestinations } from '../../services/library-destination'
 import { MobileContext } from '../context'
 import { detail, formatTime, trackArtwork } from '../model'

@@ -1,9 +1,9 @@
 import type { Song } from '~/App'
+import { groupSong, type GroupQuery, type GroupPage, type GroupWindow } from '~/services/catalog-groups'
 import { catalogLayout, catalogRanges, catalogSlot, type CatalogSourceCount } from '~/services/combined-catalog'
+import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 import { jellyfinBrowseCache, jellyfinSong, type JellyfinPage, type JellyfinQuery } from '~/services/jellyfin'
 import { queryTracks, type TrackPageFetcher, type TrackQueryScope } from '~/services/library-client'
-import { groupSong, type GroupQuery, type GroupPage, type GroupWindow } from '~/services/catalog-groups'
-import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 
 type LocalOrder = { kind: 'local'; query: TrackQueryScope; revision: number }
 type JellyfinOrder = { kind: 'jellyfin'; query: Omit<JellyfinQuery, 'offset' | 'limit'>; revision?: number }

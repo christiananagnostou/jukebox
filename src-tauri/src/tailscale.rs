@@ -541,7 +541,7 @@ mod tests {
     fn runtime_status() -> String {
         serde_json::json!({
             "BackendState": "Running",
-            "Self": { "DNSName": "mac.tailnet.ts.net." }
+            "Self": { "DNSName": "mac.tailnet.example.test." }
         })
         .to_string()
     }
@@ -557,7 +557,7 @@ mod tests {
         serde_json::json!({
             "TCP": { port.to_string(): { "HTTPS": true } },
             "Web": {
-                format!("mac.tailnet.ts.net:{port}"): {
+                format!("mac.tailnet.example.test:{port}"): {
                     "Handlers": { "/": { "Proxy": proxy } }
                 }
             }
@@ -694,7 +694,7 @@ mod tests {
             "Services": {
                 "svc:apps": {
                     "Web": {
-                        "apps.tailnet.ts.net:443": {
+                        "apps.tailnet.example.test:443": {
                             "Handlers": {
                                 "/existing-app": { "Proxy": "http://127.0.0.1:3000" },
                                 "/jukebox": { "Proxy": "http://127.0.0.1:45321" }
@@ -768,7 +768,7 @@ mod tests {
                 "8443": { "HTTPS": true }
             },
             "Web": {
-                "mac.tailnet.ts.net:8443": {
+                "mac.tailnet.example.test:8443": {
                     "Handlers": {
                         "/": { "Proxy": "http://127.0.0.1:45321" }
                     }
@@ -781,7 +781,7 @@ mod tests {
             inspection.mapping,
             Some(JukeboxServeMapping {
                 port: 8443,
-                url: "https://mac.tailnet.ts.net:8443".to_string(),
+                url: "https://mac.tailnet.example.test:8443".to_string(),
                 exclusive: true,
             })
         );
@@ -795,7 +795,7 @@ mod tests {
                 "443": { "HTTPS": true }
             },
             "Web": {
-                "mac.tailnet.ts.net:443": {
+                "mac.tailnet.example.test:443": {
                     "Handlers": {
                         "/": { "Proxy": "http://127.0.0.1:3000" }
                     }
@@ -822,7 +822,7 @@ mod tests {
             "Services": {
                 "svc:apps": {
                     "Web": {
-                        "apps.tailnet.ts.net:443": {
+                        "apps.tailnet.example.test:443": {
                             "Handlers": {
                                 "/existing-app": { "Proxy": "http://127.0.0.1:3000" },
                                 "/jukebox": { "Proxy": "http://localhost:45321" }
@@ -836,7 +836,7 @@ mod tests {
         let mapping = parse_serve_status(&status)
             .mapping
             .expect("Jukebox mapping");
-        assert_eq!(mapping.url, "https://apps.tailnet.ts.net:443/jukebox");
+        assert_eq!(mapping.url, "https://apps.tailnet.example.test:443/jukebox");
         assert!(!mapping.exclusive);
     }
 
@@ -846,7 +846,7 @@ mod tests {
             "Services": {
                 "svc:jukebox": {
                     "Web": {
-                        "jukebox.tailnet.ts.net:8443": {
+                        "jukebox.tailnet.example.test:8443": {
                             "Handlers": {
                                 "/": { "Proxy": "http://127.0.0.1:45321" }
                             }

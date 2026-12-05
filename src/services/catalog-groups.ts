@@ -1,5 +1,6 @@
 import type { Song } from '~/App'
 import { jellyfinSong, type JellyfinItem } from '~/jellyfin/model'
+
 import type { TrackQueryScope } from './library-client'
 import type { MusicSource } from './music-sources'
 

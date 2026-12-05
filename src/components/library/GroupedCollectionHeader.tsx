@@ -8,6 +8,7 @@ import type { GroupCollection, GroupHeading, GroupQuery } from '~/services/catal
 import { prepareGroupedPlayback } from '~/services/grouped-playback'
 import { libraryDestinationHref } from '~/services/library-destination'
 import type { MusicSource } from '~/services/music-sources'
+
 import { ArtistViewToggle, CollectionPlay, type ArtistView } from './CollectionControls'
 import { CopyChoices } from './CopyChoices'
 import { MusicSourceIcon } from './MusicSourceIcon'

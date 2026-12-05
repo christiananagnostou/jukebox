@@ -1,6 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
-
 import type { Song } from '~/App'
+import { invoke } from '~/services/native-command'
 import { playlistErrorMessage, type PlaylistMutation, type PlaylistSummary } from '~/services/playlist-client'
 
 export type SmartMatchMode = 'all' | 'any'

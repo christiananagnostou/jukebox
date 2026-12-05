@@ -1,5 +1,6 @@
 import { renderToString } from '@builder.io/qwik/server'
 import type { RenderToStringOptions } from '@builder.io/qwik/server'
+
 import Root from './root'
 
 export const render = (options: RenderToStringOptions) =>

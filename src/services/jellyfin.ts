@@ -1,5 +1,5 @@
-import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+
 import type { Song } from '~/App'
 import { JellyfinBrowseCache } from '~/jellyfin/browse'
 import type {
@@ -13,6 +13,8 @@ import type {
   JellyfinPlaylistEdit,
   JellyfinPlaylistSummary,
 } from '~/jellyfin/model'
+import { invoke } from '~/services/native-command'
+
 import type { LiveOffsetPage } from './library-client'
 import type { JellyfinDestination } from './library-destination'
 import type { PlaylistPage, PlaylistPageQuery, PlaylistSummary } from './playlist-client'

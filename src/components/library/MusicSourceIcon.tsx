@@ -1,6 +1,6 @@
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { parseJellyfinId } from '~/jellyfin/identity.js'
 import type { MusicSource } from '~/services/music-sources'
-import { NavigationIcon } from '~/components/svg/NavigationIcon'
 
 const SOURCE_ICONS = {
   local: { name: 'folder', label: 'On this device' },
