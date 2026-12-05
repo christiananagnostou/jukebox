@@ -496,12 +496,22 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
         assert_eq!(original["copies"][1]["sourceId"], source);
         let original_id = &original["id"];
         let edition = serde_json::json!({"kind":"album", "id":original_id});
+        let remote_album = &original["copies"][1]["id"];
+        let explicit = serde_json::json!({"kind":"album", "id":original_id, "copyId":remote_album});
+        let exact = read("tracks", "", true, 0, 50, explicit.clone(), false).await;
+        assert_eq!(exact["items"][0]["copies"][0]["sourceId"], source);
+        // Opening the Jellyfin copy first must use the established cross-source ID.
+        assert_eq!(
+            exact["items"][0]["id"],
+            "track_77199ec241b7c0abcd8805420b47dcf0"
+        );
         let first = read("tracks", "", true, 0, 1, edition.clone(), false).await;
         let second = read("tracks", "", true, 1, 1, edition.clone(), false).await;
         assert_eq!(first["total"], 2);
         assert_eq!(second["total"], 2);
         assert_eq!(first["revision"], second["revision"]);
         assert_eq!(first["items"][0]["track"]["id"], "local-a");
+        assert_eq!(first["items"][0]["id"], exact["items"][0]["id"]);
         assert_eq!(second["items"][0]["track"]["id"], "local-b");
         assert_eq!(second["items"][0]["copies"].as_array().unwrap().len(), 2);
         let searched = read("tracks", "first lig", true, 0, 1, none.clone(), true).await;
@@ -509,10 +519,6 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
         assert_eq!(searched["total"], 1);
         let expanded = read("albums", "", false, 0, 50, artist, false).await;
         assert_eq!(expanded["total"], 3);
-        let remote_album = &original["copies"][1]["id"];
-        let explicit = serde_json::json!({"kind":"album", "id":original_id, "copyId":remote_album});
-        let exact = read("tracks", "", true, 0, 50, explicit.clone(), false).await;
-        assert_eq!(exact["items"][0]["copies"][0]["sourceId"], source);
         let hidden = read("tracks", "", true, 0, 50, explicit, true).await;
         assert_eq!(hidden["total"], 0);
         assert_eq!(hidden["collection"], serde_json::Value::Null);

@@ -539,7 +539,7 @@ impl Index {
                 (
                     credit,
                     name_key(name),
-                    groups[selection.group].id.clone(),
+                    self.id(query.view, selection.group).to_owned(),
                     self.origin(query.view, copy).id.clone(),
                 )
             });
@@ -548,6 +548,11 @@ impl Index {
             }
         }
         choices
+    }
+
+    fn id(&self, view: BrowseKind, group: usize) -> &str {
+        let group = &self.groups(view)[group];
+        group.id(view, self.origin(view, group.members[0]), None)
     }
 
     fn groups(&self, view: BrowseKind) -> &[Group] {
@@ -572,7 +577,10 @@ impl Index {
             .iter()
             .copied()
             .find(|&artist| name_key(&self.copies.artists[artist].name) == credit)?;
-        Some(self.artists[self.artist_groups[artist]].id.clone())
+        Some(
+            self.id(BrowseKind::Artists, self.artist_groups[artist])
+                .to_owned(),
+        )
     }
 
     fn compare_tracks(
@@ -763,8 +771,7 @@ impl LibraryState {
         let mut items = Vec::with_capacity(selected.len());
         for selection in selected {
             let copy = selection.primary;
-            let group = &index.groups(query.view)[selection.group];
-            let id = group.id.clone();
+            let id = index.id(query.view, selection.group).to_owned();
             let members = || {
                 selection
                     .members()
@@ -831,9 +838,11 @@ impl LibraryState {
                             .ok_or_else(LibraryError::database)?,
                         copies: members(),
                         artist_id: index.artist_id(&track.artists, &track.evidence.credit),
-                        album_id: track
-                            .album
-                            .map(|album| index.albums[index.album_groups[album]].id.clone()),
+                        album_id: track.album.map(|album| {
+                            index
+                                .id(BrowseKind::Albums, index.album_groups[album])
+                                .to_owned()
+                        }),
                         album_copy_id: track
                             .album
                             .filter(|_| !query.collapse)

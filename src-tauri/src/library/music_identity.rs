@@ -56,10 +56,11 @@ impl MusicIdentity {
 
 /// Keep version markers, punctuation and accents in matching keys.
 pub(super) fn name_key(value: &str) -> String {
-    let folded = value
-        .nfkc()
-        .flat_map(char::to_lowercase)
-        .collect::<String>();
+    let folded = if value.is_ascii() {
+        value.to_ascii_lowercase()
+    } else {
+        value.nfkc().flat_map(char::to_lowercase).collect()
+    };
     folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -223,6 +224,10 @@ mod tests {
     #[test]
     fn normalizes_common_tag_formats_without_removing_distinctions() {
         assert_eq!(name_key("  Ａmara   Green "), "amara green");
+        assert_eq!(
+            name_key(" Mixed\tCASE\u{000b}\n Credits "),
+            "mixed case credits"
+        );
         assert_ne!(name_key("Amara Green"), name_key("Amara Green Trio"));
         assert_ne!(name_key("Field Notes"), name_key("Field Notes (Remaster)"));
         assert_eq!(duration_ms("00:01:03.425"), Some(63_425));

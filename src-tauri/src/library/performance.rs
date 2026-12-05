@@ -14,62 +14,95 @@ const REFERENCE_TRACKS: i64 = 100_000;
 const INSERT_BATCH_SIZE: i64 = 200;
 const QUERY_SAMPLES: usize = 20;
 const QUERY_P95_BUDGET: Duration = Duration::from_millis(100);
+const GROUPED_COLD_BUDGET: Duration = Duration::from_secs(1);
+const GROUPED_PAGE_P95_BUDGET: Duration = Duration::from_millis(10);
 const PREPARATION_BUDGET: Duration = Duration::from_secs(5);
 const PUBLISH_BUDGET: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, Debug)]
+enum ReferenceAlbums {
+    MixedTrackYears,
+    Complete,
+}
+
 #[test]
-#[ignore = "opt-in 100k-track grouped catalog benchmark"]
+#[ignore = "opt-in 100k-track grouped catalog benchmark; run with --release --ignored --nocapture"]
 fn grouped_100k_library_performance() {
     tauri::async_runtime::block_on(async {
-        let (_directory, pool, _) = reference_fixture().await;
-        let library = LibraryState::from_pool(pool);
-        let jellyfin = crate::jellyfin::JellyfinState::default();
-        for search in ["", "needle"] {
-            let query = GroupedQuery {
-                source_ids: vec!["local".to_owned()],
-                view: BrowseKind::Tracks,
-                q: search.to_owned(),
-                ..GroupedQuery::default()
+        for layout in [ReferenceAlbums::MixedTrackYears, ReferenceAlbums::Complete] {
+            let (_directory, pool, _) = reference_fixture(layout).await;
+            let library = LibraryState::from_pool(pool);
+            let jellyfin = crate::jellyfin::JellyfinState::default();
+            let (first_view, second_view) = match layout {
+                ReferenceAlbums::MixedTrackYears => (BrowseKind::Tracks, BrowseKind::Albums),
+                ReferenceAlbums::Complete => (BrowseKind::Albums, BrowseKind::Tracks),
             };
-            let start = Instant::now();
-            let page = library
-                .grouped_catalog(&jellyfin, query.clone(), false)
-                .await
-                .unwrap();
-            let cold = start.elapsed();
-            let output = serde_json::to_value(page).unwrap();
-            let total = output["total"].as_u64().unwrap() as u32;
-            assert!(total > query.limit);
-            if search.is_empty() {
-                assert_eq!(u64::from(total), REFERENCE_TRACKS as u64);
-            }
-            let mut samples = Vec::with_capacity(QUERY_SAMPLES);
-            for position in 0..QUERY_SAMPLES {
-                let offset = (total - query.limit) * position as u32 / (QUERY_SAMPLES as u32 - 1);
+            for (view, search) in [
+                (first_view, ""),
+                (second_view, ""),
+                (BrowseKind::Artists, ""),
+                (BrowseKind::Tracks, "needle"),
+            ] {
+                let query = GroupedQuery {
+                    source_ids: vec!["local".to_owned()],
+                    view,
+                    q: search.to_owned(),
+                    ..GroupedQuery::default()
+                };
+                let scope_cold = view == first_view && search.is_empty();
                 let start = Instant::now();
-                let page = library
-                    .grouped_catalog(
-                        &jellyfin,
-                        GroupedQuery {
-                            offset,
-                            ..query.clone()
-                        },
-                        false,
-                    )
+                let first = library
+                    .grouped_catalog(&jellyfin, query.clone(), false)
                     .await
                     .unwrap();
-                samples.push(start.elapsed());
-                let output = serde_json::to_value(page).unwrap();
-                assert_eq!(output["total"], total);
-                assert_eq!(
-                    output["items"].as_array().unwrap().len(),
-                    query.limit as usize
-                );
+                let first_page = start.elapsed();
+                let first = serde_json::to_value(first).unwrap();
+                let total = match (view, layout, search) {
+                    (BrowseKind::Tracks, _, "needle") => 100u32,
+                    (BrowseKind::Albums, ReferenceAlbums::Complete, _) => 10_000,
+                    (BrowseKind::Artists, _, _) => 2_000,
+                    _ => REFERENCE_TRACKS as u32,
+                };
+                assert_eq!(first["total"], total);
+                let mut samples = Vec::with_capacity(QUERY_SAMPLES);
+                for position in 0..QUERY_SAMPLES {
+                    let offset =
+                        (total - query.limit) * position as u32 / (QUERY_SAMPLES as u32 - 1);
+                    let start = Instant::now();
+                    let page = library
+                        .grouped_catalog(
+                            &jellyfin,
+                            GroupedQuery {
+                                offset,
+                                ..query.clone()
+                            },
+                            false,
+                        )
+                        .await
+                        .unwrap();
+                    samples.push(start.elapsed());
+                    let page = serde_json::to_value(page).unwrap();
+                    assert_eq!(page["total"], total);
+                    assert_eq!(page["revision"], first["revision"]);
+                    assert_eq!(
+                        page["items"].as_array().unwrap().len(),
+                        query.limit as usize
+                    );
+                    if offset == 0 {
+                        assert_eq!(page, first);
+                    }
+                }
+                samples.sort_unstable();
+                let p95 = samples[QUERY_SAMPLES * 95 / 100 - 1];
+                println!("grouped_100k layout={layout:?} view={view:?} search={search:?} cold_scope={scope_cold} first={first_page:?} warm_page_p95={p95:?}");
+                if scope_cold {
+                    assert!(
+                        first_page <= GROUPED_COLD_BUDGET,
+                        "grouped cold page {first_page:?}"
+                    );
+                }
+                assert!(p95 <= GROUPED_PAGE_P95_BUDGET, "grouped warm p95 {p95:?}");
             }
-            samples.sort_unstable();
-            let p95 = samples[QUERY_SAMPLES * 95 / 100 - 1];
-            println!("grouped_100k search={search:?} first={cold:?} warm_page_p95={p95:?}");
-            assert!(p95 <= QUERY_P95_BUDGET, "grouped warm p95 {p95:?}");
         }
     });
 }
@@ -84,7 +117,7 @@ struct QueryBudget {
 #[ignore = "opt-in 100k-track release benchmark; run with --release --ignored --nocapture"]
 fn reference_100k_library_performance() {
     tauri::async_runtime::block_on(async {
-        let (_directory, pool, scan_id) = reference_fixture().await;
+        let (_directory, pool, scan_id) = reference_fixture(ReferenceAlbums::MixedTrackYears).await;
         let library = LibraryState::from_pool(pool);
         let browse = TrackQuery {
             limit: 100,
@@ -387,7 +420,7 @@ async fn measure_query(
     }
 }
 
-async fn reference_fixture() -> (tempfile::TempDir, SqlitePool, i64) {
+async fn reference_fixture(layout: ReferenceAlbums) -> (tempfile::TempDir, SqlitePool, i64) {
     let directory = tempfile::tempdir().expect("create reference fixture directory");
     let root_path = directory.path().join("music");
     std::fs::create_dir(&root_path).expect("create reference music directory");
@@ -439,6 +472,10 @@ async fn reference_fixture() -> (tempfile::TempDir, SqlitePool, i64) {
         );
         songs.push_values(start..end, |mut row, index| {
             let normalized_path = reference_relative_path(index);
+            let (year, number) = match layout {
+                ReferenceAlbums::MixedTrackYears => (1980 + index % 47, index % 10 + 1),
+                ReferenceAlbums::Complete => (1980 + (index % 10_000) % 47, index / 10_000 + 1),
+            };
             row.push_bind(format!("song-{index:06}"))
                 .push_bind(
                     root_path
@@ -457,10 +494,10 @@ async fn reference_fixture() -> (tempfile::TempDir, SqlitePool, i64) {
                 .push_bind(format!("Genre {:02}", index % 20))
                 .push_bind(0_i64)
                 .push_bind(0_i64)
-                .push_bind(format!("{}", 1980 + index % 47))
+                .push_bind(year.to_string())
                 .push_bind("")
                 .push_bind(10_i64)
-                .push_bind(index % 10 + 1)
+                .push_bind(number)
                 .push_bind("flac")
                 .push_bind("0:03:00.000")
                 .push_bind("44100")
