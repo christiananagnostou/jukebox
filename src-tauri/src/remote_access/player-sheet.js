@@ -3,9 +3,17 @@ export const scrollBehavior = () =>
 
 /** Native dialog semantics with an interruptible sheet transition and a drag handle. */
 export const createPlayerSheet = (panel, handle) => {
+  const listeners = new AbortController()
+  const options = { signal: listeners.signal }
   let animation
   let serial = 0
   let drag = null
+  const endDrag = () => {
+    if (!drag) return
+    const { id } = drag
+    drag = null
+    if (handle.hasPointerCapture(id)) handle.releasePointerCapture(id)
+  }
   const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const animate = async (from, to, closing = false) => {
     const token = ++serial
@@ -24,6 +32,7 @@ export const createPlayerSheet = (panel, handle) => {
     return token
   }
   const open = async () => {
+    endDrag()
     const from = panel.open ? getComputedStyle(panel).transform : 'none'
     animation?.cancel()
     if (!panel.open) panel.showModal()
@@ -39,6 +48,7 @@ export const createPlayerSheet = (panel, handle) => {
   }
   const close = async (from) => {
     if (!panel.open) return
+    endDrag()
     const current = getComputedStyle(panel).transform
     const offset =
       from ??
@@ -51,30 +61,45 @@ export const createPlayerSheet = (panel, handle) => {
     animation?.cancel()
     panel.style.removeProperty('transform')
   }
-  panel.addEventListener('cancel', (event) => {
-    event.preventDefault()
-    void close()
-  })
-  panel.addEventListener('click', (event) => {
-    if (event.target === panel) void close()
-  })
-  handle.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0) return
-    ++serial
-    animation?.cancel()
-    drag = { y: event.clientY, time: performance.now(), distance: 0 }
-    handle.setPointerCapture(event.pointerId)
-  })
-  handle.addEventListener('pointermove', (event) => {
-    if (!drag) return
-    drag.distance = Math.max(0, event.clientY - drag.y)
-    panel.style.transform = `translateY(${drag.distance}px)`
-  })
+  panel.addEventListener(
+    'cancel',
+    (event) => {
+      event.preventDefault()
+      void close()
+    },
+    options
+  )
+  panel.addEventListener(
+    'click',
+    (event) => {
+      if (event.target === panel) void close()
+    },
+    options
+  )
+  handle.addEventListener(
+    'pointerdown',
+    (event) => {
+      if (event.button !== 0 || drag || !panel.open) return
+      ++serial
+      animation?.cancel()
+      drag = { id: event.pointerId, y: event.clientY, time: performance.now(), distance: 0 }
+      handle.setPointerCapture(event.pointerId)
+    },
+    options
+  )
+  handle.addEventListener(
+    'pointermove',
+    (event) => {
+      if (!drag || drag.id !== event.pointerId) return
+      drag.distance = Math.max(0, event.clientY - drag.y)
+      panel.style.transform = `translateY(${drag.distance}px)`
+    },
+    options
+  )
   const release = async (event) => {
-    if (!drag) return
+    if (!drag || drag.id !== event.pointerId) return
     const { distance, time } = drag
-    drag = null
-    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId)
+    endDrag()
     const dismiss =
       event.type !== 'pointercancel' &&
       (distance > Math.min(140, panel.clientHeight * 0.22) ||
@@ -88,12 +113,13 @@ export const createPlayerSheet = (panel, handle) => {
       }
     }
   }
-  handle.addEventListener('pointerup', release)
-  handle.addEventListener('pointercancel', release)
+  handle.addEventListener('pointerup', release, options)
+  handle.addEventListener('pointercancel', release, options)
   const dispose = () => {
+    listeners.abort()
     ++serial
     animation?.cancel()
-    drag = null
+    endDrag()
     if (panel.open) panel.close()
   }
   return { open, close, dispose }
