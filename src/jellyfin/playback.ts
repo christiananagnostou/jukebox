@@ -1,4 +1,5 @@
 import type { Song } from '~/App'
+import { MAX_PLAYBACK_CONTEXT_TRACKS } from '~/services/playback-client'
 
 import { jellyfinSong, type JellyfinPage, type JellyfinQuery } from './model'
 
@@ -14,6 +15,7 @@ export async function loadJellyfinAlbum(
   const songs: Song[] = []
   const seen = new Set<string>()
   let revision: number | undefined
+  let total: number | undefined
   while (!cancelled()) {
     const page = await queryItems({
       library,
@@ -25,10 +27,19 @@ export async function loadJellyfinAlbum(
       limit: 100,
     })
     if (cancelled()) return []
-    if (songs.length && revision !== page.revision) {
+    if (page.total > MAX_PLAYBACK_CONTEXT_TRACKS) {
+      throw new Error('This album exceeds the 10,000-track playback limit.')
+    }
+    if (
+      !Number.isSafeInteger(page.total) ||
+      page.total < songs.length + page.items.length ||
+      page.items.length > 100 ||
+      (total !== undefined && (total !== page.total || revision !== page.revision))
+    ) {
       throw new Error('The album changed while loading. Try again.')
     }
     revision = page.revision
+    total = page.total
     if (!page.items.length) {
       if (songs.length < page.total) throw new Error('Could not load the complete album. Try again.')
       return songs

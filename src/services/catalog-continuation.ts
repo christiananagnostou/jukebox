@@ -4,6 +4,7 @@ import { catalogLayout, catalogRanges, catalogSlot, type CatalogSourceCount } fr
 import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 import { jellyfinBrowseCache, jellyfinSong, type JellyfinPage, type JellyfinQuery } from '~/services/jellyfin'
 import { queryTracks, type TrackPageFetcher, type TrackQueryScope } from '~/services/library-client'
+import { MAX_PLAYBACK_CONTEXT_TRACKS } from '~/services/playback-client'
 
 type LocalOrder = { kind: 'local'; query: TrackQueryScope; revision: number }
 type JellyfinOrder = { kind: 'jellyfin'; query: Omit<JellyfinQuery, 'offset' | 'limit'>; revision?: number }
@@ -15,7 +16,7 @@ export type CatalogPlaybackSource = CatalogSourceCount & {
 type MixedOrder = { kind: 'mixed'; sources: CatalogPlaybackSource[] }
 type GroupOrder = { kind: 'grouped'; query: GroupQuery; revision: number }
 
-export const MAX_PLAYBACK_CONTEXT_TRACKS = 10_000
+export { MAX_PLAYBACK_CONTEXT_TRACKS }
 const MAX_PAGE_LIMIT = 100
 
 export class CatalogOrderChanged extends Error {

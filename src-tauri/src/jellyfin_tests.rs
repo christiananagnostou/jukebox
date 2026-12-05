@@ -2086,6 +2086,41 @@ fn desktop_album_covers_reuse_catalog_authorization_and_cache_by_version() {
 }
 
 #[test]
+fn a_cold_album_cover_must_match_its_version_before_entering_the_cache() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, task) = fixture(false).await;
+        let s = state.session(false).await.unwrap();
+        let album = s.identity("a1", "ab");
+        f.calls.lock().unwrap().clear();
+        assert!(state.desktop_artwork(&album, Some("e2")).await.is_err());
+        assert!(!f
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.ends_with("/Images/Primary")));
+        let cover = state.desktop_artwork(&album, Some("e1")).await.unwrap();
+        assert_eq!(
+            to_bytes(cover.into_body(), 64).await.unwrap(),
+            "synthetic-image"
+        );
+        let mut query = tracks("a1");
+        query.kind = "albums".into();
+        query.search = "changed cover".into();
+        state
+            .desktop_query(query, |id, _| id.to_owned())
+            .await
+            .unwrap();
+        let cover = state.desktop_artwork(&album, Some("e2")).await.unwrap();
+        assert_eq!(
+            to_bytes(cover.into_body(), 64).await.unwrap(),
+            "updated-image"
+        );
+        task.abort();
+    });
+}
+
+#[test]
 fn direct_collection_links_resolve_exact_albums_and_scoped_artist_credits() {
     tauri::async_runtime::block_on(async {
         let (state, f, task) = fixture(false).await;
