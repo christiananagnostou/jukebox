@@ -2329,3 +2329,6 @@ fn saved_playlist_tracks_use_authorized_music_roots_and_keep_the_session_on_deni
         task.abort();
     });
 }
+
+#[path = "jellyfin_mixed_performance.rs"]
+mod mixed_performance;

@@ -1,6 +1,7 @@
 use crate::metadata::hash_string;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 use super::super::music_identity::{name_key, same_credit, EditionEvidence, TrackEvidence};
@@ -170,8 +171,8 @@ impl<K: Eq + std::hash::Hash + Clone> CandidateGroups<K> {
     }
 }
 
-pub(super) fn ordered_album_tracks<'a>(
-    members: impl IntoIterator<Item = &'a usize>,
+pub(super) fn ordered_album_tracks<'a, 'index>(
+    members: impl IntoIterator<Item = &'index usize>,
     tracks: &'a [Track],
 ) -> Vec<&'a Track> {
     let mut members = members
@@ -210,7 +211,7 @@ pub(super) fn complete_track_list(members: &[&Track]) -> bool {
         })
 }
 
-fn album_evidence(album: &Album, tracks: &[Track]) -> EditionEvidence {
+fn album_evidence<'a>(album: &Album, tracks: &'a [Track]) -> EditionEvidence<&'a TrackEvidence> {
     // A one-track release needs a recording ID to match by track list.
     // Incomplete releases can still match by release ID and year.
     let members = match album.tracks.as_slice() {
@@ -222,10 +223,7 @@ fn album_evidence(album: &Album, tracks: &[Track]) -> EditionEvidence {
         (
             name_key(&album.name),
             name_key(&album.credit),
-            members
-                .into_iter()
-                .map(|track| track.evidence.clone())
-                .collect(),
+            members.into_iter().map(|track| &track.evidence).collect(),
         )
     } else {
         Default::default()
@@ -240,20 +238,24 @@ fn album_evidence(album: &Album, tracks: &[Track]) -> EditionEvidence {
     }
 }
 
-fn album_keys(evidence: &EditionEvidence) -> Vec<String> {
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum AlbumKey {
+    Tracklist(u64),
+    Release(String),
+}
+
+fn album_keys(evidence: &EditionEvidence<&TrackEvidence>) -> Vec<AlbumKey> {
     let mut keys = Vec::new();
     if evidence.complete {
-        let mut shape = format!("title\0{}\0{}", evidence.title, evidence.credit);
+        let mut shape = DefaultHasher::new();
+        (&evidence.title, &evidence.credit).hash(&mut shape);
         for track in &evidence.tracks {
-            shape.push_str(&format!(
-                "\0{}\0{}\0{}\0{}",
-                track.disc, track.number, track.title, track.credit
-            ));
+            (track.position(), &track.title, &track.credit).hash(&mut shape);
         }
-        keys.push(hash_string(&shape));
+        keys.push(AlbumKey::Tracklist(shape.finish()));
     }
     if let Some(id) = &evidence.release_id {
-        keys.push(format!("release\0{id}"));
+        keys.push(AlbumKey::Release(id.clone()));
     }
     keys
 }
@@ -322,8 +324,8 @@ impl Index {
             let key = track
                 .album
                 .filter(|&album| {
-                    copies.albums[album].tracks.len() > 1
-                        || album_map.groups[album_groups[album]].members.len() > 1
+                    album_map.groups[album_groups[album]].members.len() > 1
+                        || (!editions[album].complete && copies.albums[album].tracks.len() > 1)
                 })
                 .map(|album| (album_groups[album], track.evidence.position()));
             track_groups[index] = track_map.place(key.as_slice(), index, |peer| {
@@ -422,7 +424,8 @@ impl Index {
                     .iter()
                     .find_map(|&copy| copies.albums[copy].release_id.as_deref())?;
                 // Conflicting release metadata can put a provider ID in multiple groups.
-                (album_map.lookup[&format!("release\0{id}")].as_slice() == [index]).then_some(id)
+                (album_map.lookup[&AlbumKey::Release(id.to_owned())].as_slice() == [index])
+                    .then_some(id)
             },
         );
         Self {
