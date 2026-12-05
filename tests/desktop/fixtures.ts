@@ -996,6 +996,7 @@ export async function finishFavoriteRating(page: Page) {
 }
 
 export async function finishProviderPlaylists(page: Page) {
+  await page.waitForFunction(() => typeof (window as FixtureWindow).finishProviderPlaylists === 'function')
   await page.evaluate(() => (window as FixtureWindow).finishProviderPlaylists?.())
 }
 

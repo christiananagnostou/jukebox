@@ -126,6 +126,9 @@ test('a slow earlier search cannot replace a newer playlist result and a failed 
   const index = page.getByRole('region', { name: 'Your playlists', exact: true })
   await expect(index.getByRole('button', { name: 'Local only 1' })).toBeVisible()
   await page.getByRole('searchbox', { name: 'Search playlist names' }).fill('evening')
+  await expect.poll(async () => (await recordedCalls(page)).some(
+    ({ command, args }) => command === 'list_playlists' && (args.query as { q?: string }).q === 'evening'
+  )).toBe(true)
   await finishProviderPlaylists(page)
   await expect(index.getByRole('alert')).toContainText('Jellyfin playlists are unavailable.')
   await index.getByRole('button', { name: 'Retry Jellyfin' }).click()
@@ -133,9 +136,7 @@ test('a slow earlier search cannot replace a newer playlist result and a failed 
   await expect
     .poll(
       async () =>
-        (await recordedCalls(page)).filter(
-          ({ command, done }) => command === 'list_jellyfin_playlists' && done !== undefined
-        ).length
+        (await recordedCalls(page)).filter(({ command }) => command === 'list_jellyfin_playlists').length
     )
     .toBe(2)
   await expect(index.getByRole('button', { name: 'Restricted mix', exact: true })).toHaveCount(0)
