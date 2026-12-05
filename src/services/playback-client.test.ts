@@ -68,6 +68,25 @@ describe('NativePlaybackBridge', () => {
     expect(invokeMock).toHaveBeenCalledTimes(4)
   })
 
+  it.each(['context', 'index', 'queue'] as const)(
+    'drops clock samples from an earlier occurrence after a stale %s revision',
+    async (kind) => {
+      const before = snapshot(2)
+      const after = snapshot(4)
+      if (kind === 'context') after.context.epoch = 2
+      if (kind === 'index') after.current!.contextIndex = 1
+      if (kind === 'queue') after.current!.queueEntryId = 'other-entry'
+      invokeMock
+        .mockResolvedValueOnce(before)
+        .mockRejectedValueOnce({ code: 'stale_revision' })
+        .mockResolvedValueOnce(after)
+      await expect(new NativePlaybackBridge().observePosition('track-one', 72000, 180000)).rejects.toMatchObject({
+        code: 'stale_revision',
+      })
+      expect(invokeMock).toHaveBeenCalledTimes(3)
+    }
+  )
+
   it('carries a compact position revision into the next serialized command', async () => {
     invokeMock
       .mockResolvedValueOnce(snapshot(2))

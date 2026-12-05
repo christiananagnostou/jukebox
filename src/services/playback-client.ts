@@ -127,6 +127,13 @@ export class NativePlaybackBridge implements PlaybackBridge {
       } catch (error) {
         if (!isStaleRevision(error)) throw error
         const reloaded = await this.reload()
+        if (
+          snapshot.context.epoch !== reloaded.context.epoch ||
+          snapshot.current?.contextIndex !== reloaded.current?.contextIndex ||
+          snapshot.current?.queueEntryId !== reloaded.current?.queueEntryId ||
+          reloaded.current?.trackId !== trackId
+        )
+          throw error
         return this.invokePosition(trackId, positionMs, durationMs, reloaded.revision, discontinuity)
       }
     })

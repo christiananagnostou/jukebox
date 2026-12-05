@@ -25,6 +25,10 @@ export class BrowserAudioTransport implements AudioTransport {
 
   constructor(private readonly element: HTMLAudioElement) {}
 
+  private get hasCurrentMetadata(): boolean {
+    return !!this.loadedSongId && this.element.currentSrc === this.element.src && this.element.readyState >= 1
+  }
+
   get currentTime(): number {
     return (this.timeline.origin ?? 0) + this.element.currentTime
   }
@@ -75,7 +79,7 @@ export class BrowserAudioTransport implements AudioTransport {
 
   waitForMetadata(signal: AbortSignal): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason)
-    if (this.element.readyState >= HTMLMediaElement.HAVE_METADATA) return Promise.resolve()
+    if (this.hasCurrentMetadata) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const clean = () => {
         clearTimeout(timeout)
@@ -84,6 +88,7 @@ export class BrowserAudioTransport implements AudioTransport {
         signal.removeEventListener('abort', aborted)
       }
       const loaded = () => {
+        if (!this.hasCurrentMetadata) return
         clean()
         resolve()
       }
@@ -112,7 +117,9 @@ export class BrowserAudioTransport implements AudioTransport {
 
   subscribe(event: AudioTransportEvent, listener: () => void): () => void {
     const current = () => {
-      // A load can supersede a queued event from the previous source.
+      // WebKit can still expose the outgoing resource's clock after src changes.
+      if ((event === 'timeupdate' || event === 'durationchange' || event === 'ended') && !this.hasCurrentMetadata)
+        return
       if ((event === 'ended' && !this.element.ended) || (event === 'error' && !this.element.error)) return
       listener()
     }
