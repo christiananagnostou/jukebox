@@ -26,7 +26,7 @@ fn remote_entry(session: &Session, kind: BrowseKind, n: usize) -> catalog::Index
     let artist = if kind == BrowseKind::Artists {
         n
     } else {
-        album / 5
+        album / (ARTIST_TRACKS / ALBUM_TRACKS)
     };
     let artist_name = format!("Artist {artist:06}");
     let album_name = format!("Album {album:06}");
@@ -204,25 +204,46 @@ async fn mixed_catalog(per_source: usize, repetitions: usize) {
     state.catalog_libraries(&session, true).await.unwrap();
     upstream.calls.lock().unwrap().clear();
     for run in 1..=repetitions {
-        for first_view in [BrowseKind::Tracks, BrowseKind::Albums] {
-            let library = LibraryState::from_pool(pool.clone());
-            let cases = [
-                (first_view, ""),
+        for cases in [
+            &[(BrowseKind::Tracks, "")][..],
+            &[
+                (BrowseKind::Albums, ""),
                 (BrowseKind::Artists, ""),
                 (BrowseKind::Tracks, "needle"),
-            ];
+            ][..],
+        ] {
+            let library = LibraryState::from_pool(pool.clone());
             for (n, &(view, search)) in cases.iter().enumerate() {
-                if first_view == BrowseKind::Tracks && n > 0 {
-                    break;
-                }
                 let (first, p95) =
                     measure(&library, &state, &source, per_source, view, search).await;
                 println!("mixed_catalog run={run} view={view:?} search={search:?} cold_scope={} first={first:?} warm_p95={p95:?}", n==0);
                 if repetitions > 1 {
+                    assert!(first <= Duration::from_secs(1), "first page {first:?}");
                     assert!(p95 <= Duration::from_millis(10), "warm paging {p95:?}");
                 }
             }
         }
+    }
+    let expanded = LibraryState::from_pool(pool.clone());
+    for (view, stride) in [(BrowseKind::Tracks, 1), (BrowseKind::Albums, ALBUM_TRACKS)] {
+        let page = expanded
+            .grouped_catalog(
+                &state,
+                GroupedQuery {
+                    source_ids: vec!["local".into(), source.clone()],
+                    collapse: false,
+                    limit: 1,
+                    view,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(page).unwrap()["total"],
+            2 * per_source / stride
+        );
     }
     assert!(upstream.calls.lock().unwrap().is_empty());
     task.abort();

@@ -272,16 +272,17 @@ struct RemoteCatalog {
 }
 
 impl RemoteCatalog {
-    fn credits(&self, item: &MusicItem) -> Vec<usize> {
+    fn credits(&self, item: &MusicItem, display_key: &str, artists: &[Artist]) -> Vec<usize> {
         let mut credits = item
             .artists
             .iter()
             .filter_map(|credit| self.artist_ids.get(&credit.id).copied())
             .collect::<Vec<_>>();
-        if let Some(Some(display)) = self.named_artists.get(&name_key(&item.artist)) {
+        if let Some(Some(display)) = self.named_artists.get(display_key) {
             credits.push(*display);
         }
-        credits.sort_unstable();
+        // Keep the same fallback credit when multiple artists share a display name.
+        credits.sort_unstable_by(|&a, &b| artists[a].origin.id.cmp(&artists[b].origin.id));
         credits.dedup();
         credits
     }
@@ -312,7 +313,7 @@ impl RemoteCatalog {
                 });
             }
             BrowseKind::Albums => {
-                let artists = self.credits(&item);
+                let artists = self.credits(&item, &name_key(&item.artist), &copies.artists);
                 self.album_ids.insert(item.id.clone(), copies.albums.len());
                 copies.albums.push(Album {
                     origin: origin(item.id, source),
@@ -326,7 +327,8 @@ impl RemoteCatalog {
                 });
             }
             BrowseKind::Tracks => {
-                let artists = self.credits(&item);
+                let credit = name_key(&item.artist);
+                let artists = self.credits(&item, &credit, &copies.artists);
                 let album = item
                     .album_id
                     .as_ref()
@@ -343,7 +345,7 @@ impl RemoteCatalog {
                         disc: disc.max(1),
                         number: item.track_number,
                         title: name_key(&item.name),
-                        credit: name_key(&item.artist),
+                        credit,
                         duration_ms: item
                             .audio
                             .and_then(|audio| (audio.duration_ms > 0).then_some(audio.duration_ms)),
@@ -376,8 +378,13 @@ async fn add_jellyfin(
         (BrowseKind::Albums, "albums"),
         (BrowseKind::Tracks, "tracks"),
     ] {
-        let mut rows = sqlx::query("SELECT rowid, disc_number, metadata FROM jellyfin_catalog_items WHERE snapshot_id = ? AND kind = ? ORDER BY item_id")
-            .bind(snapshot).bind(label).fetch(&mut *connection);
+        let mut rows = sqlx::query(
+            "SELECT rowid, disc_number, metadata FROM jellyfin_catalog_items
+            WHERE snapshot_id = ? AND kind = ? ORDER BY title COLLATE NOCASE, item_id",
+        )
+        .bind(snapshot)
+        .bind(label)
+        .fetch(&mut *connection);
         while let Some(row) = rows
             .try_next()
             .await
@@ -445,6 +452,43 @@ pub(super) async fn load_index(
 mod tests {
     use super::*;
     use sqlx::Connection;
+
+    #[test]
+    fn duplicate_positions_in_a_single_album_still_require_matching_tracks() {
+        for (second_number, second_title, expected) in
+            [(2, "First", 2), (1, "Other", 2), (1, "First", 1)]
+        {
+            let mut copies = Copies::default();
+            let mut local = LocalCatalog::default();
+            for (id, number, title) in [("a", 1, "First"), ("b", second_number, second_title)] {
+                let row = serde_json::from_value(serde_json::json!([
+                    1,
+                    id,
+                    title,
+                    "Trio",
+                    "Sessions",
+                    "2001",
+                    format!("/music/{id}.flac"),
+                    1,
+                    number,
+                    2,
+                    0,
+                    "3:00",
+                    {},
+                    "",
+                    0,
+                    "",
+                    ""
+                ]))
+                .unwrap();
+                local.add(&mut copies, row);
+            }
+            local.finish(&mut copies);
+            let index = Index::new(copies);
+            assert_eq!(index.albums.len(), 1);
+            assert_eq!(index.tracks.len(), expected);
+        }
+    }
 
     #[test]
     fn local_projection_preserves_identity_positions_and_sort_fields() {

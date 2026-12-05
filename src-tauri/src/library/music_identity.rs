@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use unicode_normalization::UnicodeNormalization;
 
@@ -56,12 +57,30 @@ impl MusicIdentity {
 
 /// Keep version markers, punctuation and accents in matching keys.
 pub(super) fn name_key(value: &str) -> String {
-    let folded = if value.is_ascii() {
-        value.to_ascii_lowercase()
+    fn normalized(chars: impl Iterator<Item = char>, capacity: usize) -> String {
+        let mut key = String::with_capacity(capacity);
+        let mut space = false;
+        for ch in chars {
+            if ch.is_whitespace() {
+                space = !key.is_empty();
+            } else {
+                if space {
+                    key.push(' ');
+                    space = false;
+                }
+                key.push(ch);
+            }
+        }
+        key
+    }
+    if value.is_ascii() {
+        normalized(
+            value.bytes().map(|b| char::from(b.to_ascii_lowercase())),
+            value.len(),
+        )
     } else {
-        value.nfkc().flat_map(char::to_lowercase).collect()
-    };
-    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+        normalized(value.nfkc().flat_map(char::to_lowercase), value.len())
+    }
 }
 
 /// MusicBrainz IDs are optional evidence. Unrecognized tags carry no authority.
@@ -150,17 +169,17 @@ impl TrackEvidence {
 }
 
 #[derive(Debug)]
-pub(super) struct EditionEvidence {
+pub(super) struct EditionEvidence<T = TrackEvidence> {
     pub title: String,
     pub credit: String,
     pub year: Option<u16>,
     pub release_id: Option<String>,
     /// The complete membership of a source release in disc and track order.
-    pub tracks: Vec<TrackEvidence>,
+    pub tracks: Vec<T>,
     pub complete: bool,
 }
 
-impl EditionEvidence {
+impl<T: Borrow<TrackEvidence>> EditionEvidence<T> {
     pub fn matches(&self, other: &Self) -> bool {
         if matches!((self.year, other.year), (Some(left), Some(right)) if left != right) {
             return false;
@@ -182,7 +201,8 @@ impl EditionEvidence {
         match (self.tracks.as_slice(), other.tracks.as_slice()) {
             ([], _) => return false,
             ([left], [right])
-                if left.recording_id.is_none() || left.recording_id != right.recording_id =>
+                if left.borrow().recording_id.is_none()
+                    || left.borrow().recording_id != right.borrow().recording_id =>
             {
                 return false;
             }
@@ -191,7 +211,7 @@ impl EditionEvidence {
         self.tracks
             .iter()
             .zip(&other.tracks)
-            .all(|(left, right)| left.matches(right))
+            .all(|(left, right)| left.borrow().matches(right.borrow()))
     }
 }
 
