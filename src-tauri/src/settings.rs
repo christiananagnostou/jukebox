@@ -38,6 +38,28 @@ impl Default for AppSettings {
     }
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreferenceChanges {
+    close_on_x: Option<bool>,
+    music_folder: Option<String>,
+    collapse_duplicate_copies: Option<bool>,
+}
+
+impl PreferenceChanges {
+    fn apply(self, current: &mut AppSettings) {
+        if let Some(value) = self.close_on_x {
+            current.close_on_x = value;
+        }
+        if let Some(value) = self.music_folder {
+            current.music_folder = value;
+        }
+        if let Some(value) = self.collapse_duplicate_copies {
+            current.collapse_duplicate_copies = value;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettingsWarningCode {
@@ -153,9 +175,10 @@ pub(crate) fn save_settings(app: &tauri::AppHandle, settings: &AppSettings) -> R
     save_settings_to_path(&path, settings)
 }
 
-fn update_settings_state(
+pub(crate) fn persist_settings_update(
     state: &AppState,
-    settings: AppSettings,
+    update: impl FnOnce(&mut AppSettings),
+    persist: impl FnOnce(&AppSettings) -> Result<(), String>,
 ) -> Result<SettingsSnapshot, String> {
     let mut current = state
         .settings
@@ -165,6 +188,9 @@ fn update_settings_state(
         .settings_warning
         .write()
         .map_err(|_| SETTINGS_STATE_ERROR_MESSAGE.to_owned())?;
+    let mut settings = current.clone();
+    update(&mut settings);
+    persist(&settings)?;
     *current = settings.clone();
     *warning = None;
     Ok(SettingsSnapshot {
@@ -336,6 +362,43 @@ mod tests {
     }
 
     #[test]
+    fn stale_general_preferences_cannot_change_the_persisted_listener_setting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(SETTINGS_FILE);
+        for enabled in [true, false] {
+            let state = AppState {
+                settings: RwLock::new(AppSettings {
+                    remote_access_enabled: enabled,
+                    ..Default::default()
+                }),
+                settings_warning: RwLock::new(None),
+            };
+            let folder: PreferenceChanges =
+                serde_json::from_value(serde_json::json!({"musicFolder":"Music"})).unwrap();
+            persist_settings_update(
+                &state,
+                |current| folder.apply(current),
+                |next| save_settings_to_path(&path, next),
+            )
+            .unwrap();
+            let stale: PreferenceChanges = serde_json::from_value(serde_json::json!({
+                "closeOnX": true, "remoteAccessEnabled": !enabled
+            }))
+            .unwrap();
+            let snapshot = persist_settings_update(
+                &state,
+                |current| stale.apply(current),
+                |next| save_settings_to_path(&path, next),
+            )
+            .unwrap();
+            assert_eq!(snapshot, load_settings_from_path(&path));
+            assert_eq!(snapshot.settings.remote_access_enabled, enabled);
+            assert!(snapshot.settings.close_on_x);
+            assert_eq!(snapshot.settings.music_folder, "Music");
+        }
+    }
+
+    #[test]
     fn warning_clears_only_after_atomic_persistence_succeeds() {
         let directory = tempfile::tempdir().expect("create temp directory");
         let path = directory.path().join(SETTINGS_FILE);
@@ -358,9 +421,15 @@ mod tests {
             })),
         };
 
-        let failed = save_settings_to_path_with(&path, &new_settings, |temporary, _| {
-            temporary.persist(&failed_target)
-        });
+        let failed = persist_settings_update(
+            &state,
+            |next| *next = new_settings.clone(),
+            |next| {
+                save_settings_to_path_with(&path, next, |temporary, _| {
+                    temporary.persist(&failed_target)
+                })
+            },
+        );
         assert!(failed.is_err());
         assert_eq!(
             state.settings.read().expect("read settings").clone(),
@@ -372,8 +441,12 @@ mod tests {
             .expect("read warning")
             .is_some());
 
-        save_settings_to_path(&path, &new_settings).expect("save new settings");
-        let snapshot = update_settings_state(&state, new_settings.clone()).expect("update state");
+        let snapshot = persist_settings_update(
+            &state,
+            |next| *next = new_settings.clone(),
+            |next| save_settings_to_path(&path, next),
+        )
+        .expect("update state");
         assert_eq!(snapshot.settings, new_settings);
         assert_eq!(snapshot.warning, None);
         assert!(state
@@ -403,18 +476,19 @@ pub fn get_settings(state: tauri::State<'_, AppState>) -> Result<SettingsSnapsho
 pub fn set_settings(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    settings: AppSettings,
+    settings: PreferenceChanges,
 ) -> Result<SettingsSnapshot, String> {
     let diagnostics = app.state::<DiagnosticsState>().inner().clone();
-    if let Err(error) = save_settings(&app, &settings) {
+    persist_settings_update(
+        &state,
+        |next| settings.apply(next),
+        |next| save_settings(&app, next),
+    )
+    .inspect_err(|_| {
         diagnostics.record_error(
             "settings",
             "save_failed",
             "previous_settings_preserved=true",
         );
-        return Err(error);
-    }
-    update_settings_state(&state, settings).inspect_err(|_| {
-        diagnostics.record_error("settings", "state_update_failed", "persisted=true");
     })
 }
