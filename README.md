@@ -48,10 +48,7 @@ to devices that can reach the private player. Open **Sources** in the web app's
 header to filter the library. Server tokens stay in the Rust backend and the web
 app uses Jukebox's scoped music endpoints.
 
-Only account-authorized libraries marked as music are browsed. Queries and
-streams are restricted to audio, music albums, and music artists inside those
-libraries. The library-discovery envelope is reduced to collection types and
-IDs. Names and items are requested only for music roots. Jellyfin audio requires
+Jukebox browses music libraries your account can access. Jellyfin audio requires
 a live connection. Jukebox playlists can contain both local and Jellyfin tracks,
 and Jukebox keeps its own favorites and listening history.
 
@@ -60,8 +57,7 @@ playlists shared with your Jellyfin account. Open a playlist to search its track
 or play them in order. Jukebox also recognizes playlists that Jellyfin leaves
 untyped when their tracks belong to your music libraries. **Edit playlist** lets
 you rename a writable Jellyfin original, add the current Jellyfin track, or move
-and remove entries. If the
-server supplies ambiguous entry IDs, Jukebox limits those actions to protect
+and remove entries. If the server supplies ambiguous entry IDs, Jukebox limits those actions to protect
 other occurrences. **Copy to Jukebox** creates a separate editable playlist
 from the playable tracks, including from a read-only original.
 
@@ -73,18 +69,9 @@ before they appear after a restart.
 
 ## Private mobile player
 
-The mobile PWA uses Qwik components with typed, framework-independent HTTP and
-audio controllers in `src/mobile/`. The desktop and mobile layouts remain
-separate. The queue/session engine and offline cache helpers are shared across
-the mobile UI and service worker; navigation never remounts the audio element.
-
-`npm run build.mobile` statically renders the shell and writes `.mobile-dist/`.
-The Rust build embeds an allowlisted asset table, so no Node server is required
-at runtime. Run this command before direct `cargo build` or `cargo test`; the
-normal frontend, development startup, and packaging builds include it automatically. The service
-worker precaches all Qwik runtime chunks and retains one previous shell for
-already-open tabs. Executable bootstrap scripts remain external under the
-existing strict CSP.
+The desktop app serves the mobile player. Open its private URL on your phone
+and add it to your Home Screen. You can save local tracks for offline listening.
+The phone keeps its own queue and playback position.
 
 Tests:
 
@@ -95,9 +82,7 @@ Tests:
 - `node scripts/mobile-preview.mjs`: preview the built mobile shell with that
   fixture at `http://127.0.0.1:45324`.
 
-Saved sessions and explicitly downloaded audio retain their existing storage
-formats. Physical iPhone background/lock-screen behavior still requires device
-QA in addition to automated WebKit checks.
+Background and lock-screen playback on iPhone require a physical device check.
 
 ## Development
 
@@ -117,8 +102,12 @@ npm run pre-push
 Run `npm run test.desktop` after `npm run build` to exercise the compiled desktop
 interface in Chromium and WebKit. The suite uses synthetic data to check request
 counts, folder-tree navigation, row layout, and Remote Listening status.
-See [desktop performance checks](docs/desktop-performance.md) for the measured
-changes and how to repeat the checks.
+The [desktop benchmark record](https://github.com/christiananagnostou/jukebox/blob/10fa432073ad6dff15e71e0330897217045bd1bd/docs/desktop-performance.md)
+contains the measured timings and request counts. The [historical roadmap](https://github.com/christiananagnostou/jukebox/tree/10fa432073ad6dff15e71e0330897217045bd1bd/plans)
+includes the native audio output trial, release signing, and other open proposals.
+
+Run `npm run build.mobile` before using Cargo directly on a new checkout. The
+desktop development and packaging commands build these assets automatically.
 
 Build a desktop bundle with:
 
