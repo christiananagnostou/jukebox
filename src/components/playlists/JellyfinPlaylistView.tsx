@@ -10,15 +10,21 @@ import { jellyfinPlaylistMatches, jellyfinPlaylistPlayback } from '~/jellyfin/pl
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import {
   copyJellyfinPlaylist,
+  editJellyfinPlaylist,
   getJellyfinPlaylist,
+  getJellyfinPlaylistEditAccess,
   jellyfinError,
+  jellyfinItemId,
   jellyfinSong,
   type JellyfinPlaylistDetail,
+  type JellyfinPlaylistEdit,
   type JellyfinPlaylistSummary,
 } from '~/services/jellyfin'
-import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
 import type { PlaylistSummary } from '~/services/playlist-client'
 import { getErrorMessage } from '~/utils/Errors'
+import PlaylistPending from './PlaylistPending'
+import PlaylistEntryActions from './PlaylistEntryActions'
+import PlaylistTrackSearch from './PlaylistTrackSearch'
 import { PLAYLIST_BUTTON_CLASS as BUTTON, PLAYLIST_FORM_CONTROL_CLASS as INPUT } from './styles'
 
 type PlaylistView =
@@ -34,6 +40,7 @@ const GRID = 'grid grid-cols-[40px_minmax(0,1.2fr)_minmax(0,.85fr)_minmax(0,.85f
 export default component$<{
   playlist: JellyfinPlaylistSummary
   onCopied$: QRL<(playlist: PlaylistSummary, copiedFrom: string) => Promise<void>>
+  onRenamed$: QRL<(id: string, name: string) => Promise<void>>
 }>((props) => {
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
@@ -44,12 +51,22 @@ export default component$<{
   const nameInput = useSignal<HTMLInputElement>()
   const copyButton = useSignal<HTMLButtonElement>()
   const playbackError = useSignal('')
+  const access = useSignal<'checking' | 'editable' | 'readOnly' | 'unknown'>('checking')
+  const editing = useSignal(false)
+  const editName = useSignal('')
+  const editState = useSignal<'idle' | 'saving' | 'reload'>('idle')
+  const editMessage = useSignal('')
+  const editNameInput = useSignal<HTMLInputElement>()
 
   useVisibleTask$(async ({ track, cleanup }) => {
     const connection = track(() => store.musicSources.jellyfin)
     const id = track(() => props.playlist.id)
     track(() => reload.value)
     copy.value = { state: 'closed' }
+    access.value = 'checking'
+    editing.value = false
+    editState.value = 'idle'
+    editMessage.value = ''
     playbackError.value = ''
     if (connection.state === 'disconnected') {
       view.value = { state: 'signIn' }
@@ -66,6 +83,16 @@ export default component$<{
     cleanup(() => {
       active = false
     })
+    void getJellyfinPlaylistEditAccess(id).then(
+      (rights) => {
+        if (!current()) return
+        access.value = rights.canEdit ? 'editable' : 'readOnly'
+        if (rights.name && rights.name !== props.playlist.name) void props.onRenamed$(id, rights.name)
+      },
+      () => {
+        if (current()) access.value = 'unknown'
+      }
+    )
     try {
       const detail = await getJellyfinPlaylist(id)
       if (current()) view.value = { state: 'ready', generation: connection.generation, detail }
@@ -79,6 +106,9 @@ export default component$<{
   useVisibleTask$(({ track }) => {
     track(() => nameInput.value)?.focus()
   })
+  useVisibleTask$(({ track }) => {
+    track(() => editNameInput.value)?.focus()
+  })
 
   const detail = useComputed$(() => {
     const current = view.value
@@ -90,6 +120,46 @@ export default component$<{
   const positions = useComputed$(() => (detail.value ? jellyfinPlaylistMatches(detail.value, q.value) : []))
   const playable = useComputed$(() => detail.value?.entries.filter((entry) => entry.state === 'playable').length ?? 0)
   const skipped = useComputed$(() => (detail.value?.entries.length ?? 0) - playable.value)
+  const currentTrack = useComputed$(() =>
+    store.playback.current?.state === 'ready' ? store.playback.current.song.id : ''
+  )
+  const addHint = useComputed$(() =>
+    !jellyfinItemId(currentTrack.value)
+      ? 'Play a Jellyfin track to add it.'
+      : detail.value?.tracks[currentTrack.value]
+        ? 'This track is already in the playlist.'
+        : ''
+  )
+
+  const edit = $(async (operation: JellyfinPlaylistEdit, revision?: string) => {
+    const original = detail.value
+    if (!original || !editing.value || access.value !== 'editable' || editState.value !== 'idle') return
+    const id = props.playlist.id
+    const generation = store.musicSources.jellyfin.generation
+    const current = () => store.musicSources.jellyfin.generation === generation && props.playlist.id === id
+    editState.value = 'saving'
+    editMessage.value = ''
+    let saved = false
+    try {
+      await editJellyfinPlaylist(id, revision ?? original.revision, operation)
+      saved = true
+      if (!current()) return
+      if (operation.kind === 'rename') await props.onRenamed$(id, operation.name.trim())
+      else {
+        const updated = await getJellyfinPlaylist(id)
+        if (!current()) return
+        view.value = { state: 'ready', generation, detail: updated }
+      }
+      editState.value = 'idle'
+      editMessage.value = 'Saved on Jellyfin.'
+    } catch (error) {
+      if (!current()) return
+      editState.value = 'reload'
+      editMessage.value = saved
+        ? 'Saved on Jellyfin. Reload the playlist to see the latest tracks.'
+        : jellyfinError(error)
+    }
+  })
 
   const play = $(async (position?: number) => {
     const current = detail.value
@@ -130,45 +200,124 @@ export default component$<{
   return (
     <section class="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={props.playlist.name}>
       <PageToolbar title={props.playlist.name} secondary>
+        <PlaylistTrackSearch search={q} count={detail.value ? positions.value.length : undefined} />
         <button class="page-toolbar-button" type="button" disabled={!playable.value} onClick$={() => play()}>
           Play playlist
         </button>
-        <button
-          class="page-toolbar-button"
-          type="button"
-          ref={copyButton}
-          disabled={!playable.value || copy.value.state === 'saving'}
-          aria-controls="jellyfin-copy-form"
-          aria-expanded={copy.value.state !== 'closed'}
-          onClick$={() => {
-            if (copy.value.state === 'review') nameInput.value?.focus()
-            else copy.value = { state: 'review', name: props.playlist.name }
-          }}
-        >
-          Copy to Jukebox
-        </button>
-        <button
-          class="page-toolbar-button"
-          type="button"
-          disabled={view.value.state === 'signIn' || view.value.state === 'loading' || copy.value.state === 'saving'}
-          onClick$={async () => {
-            if (store.musicSources.jellyfin.state === 'unavailable') await actions.refreshMusicSources()
-            else reload.value += 1
-          }}
-        >
-          Reload playlist
-        </button>
       </PageToolbar>
       <div class="playlist-detail-status">
-        <p class="flex items-center gap-2 text-xs text-slate-400">
-          <NavigationIcon name="jellyfin" />
-          <span>Jellyfin · Read-only</span>
-          {detail.value && (
-            <span>
-              · {playable.value} playable{skipped.value ? ` · ${skipped.value} skipped` : ''}
-            </span>
-          )}
-        </p>
+        <div class="playlist-server-tools">
+          <p class="flex items-center gap-2">
+            <NavigationIcon name="jellyfin" />
+            <span>{access.value === 'readOnly' ? 'Jellyfin · Read-only' : 'Jellyfin'}</span>
+            {detail.value && skipped.value > 0 && <span>· {skipped.value} skipped</span>}
+          </p>
+          <div class="flex flex-wrap items-center gap-2">
+            {access.value === 'editable' && detail.value && (
+              <button
+                type="button"
+                class="page-utility-button"
+                aria-expanded={editing.value}
+                aria-controls="jellyfin-playlist-editor"
+                disabled={editState.value === 'saving' || copy.value.state === 'saving'}
+                onClick$={() => {
+                  editing.value = !editing.value
+                  editName.value = props.playlist.name
+                  copy.value = { state: 'closed' }
+                }}
+              >
+                {editing.value ? 'Done editing' : 'Edit playlist'}
+              </button>
+            )}
+            <button
+              class="page-utility-button"
+              type="button"
+              ref={copyButton}
+              disabled={!playable.value || copy.value.state === 'saving' || editState.value === 'saving'}
+              aria-controls="jellyfin-copy-form"
+              aria-expanded={copy.value.state !== 'closed'}
+              onClick$={() => {
+                editing.value = false
+                if (copy.value.state === 'review') nameInput.value?.focus()
+                else copy.value = { state: 'review', name: props.playlist.name }
+              }}
+            >
+              Copy to Jukebox
+            </button>
+            <button
+              class="page-utility-button"
+              type="button"
+              disabled={
+                view.value.state === 'signIn' ||
+                view.value.state === 'loading' ||
+                copy.value.state === 'saving' ||
+                editState.value === 'saving'
+              }
+              onClick$={async () => {
+                if (store.musicSources.jellyfin.state === 'unavailable') await actions.refreshMusicSources()
+                else reload.value += 1
+              }}
+            >
+              Reload playlist
+            </button>
+          </div>
+        </div>
+        {access.value === 'unknown' && detail.value && (
+          <p class="playlist-editor-note">Reload to check editing access.</p>
+        )}
+        {editing.value && detail.value && (
+          <div id="jellyfin-playlist-editor" class="playlist-editor">
+            <form
+              class="flex flex-wrap items-center gap-2"
+              aria-label="Rename Jellyfin playlist"
+              preventdefault:submit
+              onSubmit$={() => edit({ kind: 'rename', name: editName.value, previousName: props.playlist.name })}
+            >
+              <input
+                ref={editNameInput}
+                type="text"
+                class={INPUT}
+                aria-label="Playlist name"
+                maxLength={200}
+                required
+                value={editName.value}
+                disabled={editState.value !== 'idle'}
+                onInput$={(_, input) => {
+                  editName.value = input.value
+                }}
+              />
+              <button
+                type="submit"
+                class="page-utility-button"
+                disabled={
+                  editState.value !== 'idle' || !editName.value.trim() || editName.value.trim() === props.playlist.name
+                }
+              >
+                Save name
+              </button>
+            </form>
+            <button
+              type="button"
+              class="page-utility-button"
+              title={addHint.value || 'Add the current track to this Jellyfin playlist'}
+              disabled={!!addHint.value || editState.value !== 'idle'}
+              onClick$={() => edit({ kind: 'add', trackId: currentTrack.value })}
+            >
+              Add current track
+            </button>
+            {addHint.value && <span class="playlist-editor-note">{addHint.value}</span>}
+            {!detail.value.canReorder && playable.value > 0 && (
+              <p class="playlist-editor-note">
+                Jellyfin hasn’t identified every entry individually. Copy to Jukebox to reorder them.
+              </p>
+            )}
+          </div>
+        )}
+        {editMessage.value && (
+          <p class="playlist-editor-note" role={editState.value === 'reload' ? 'alert' : 'status'}>
+            {editMessage.value}
+          </p>
+        )}
         {detail.value && copy.value.state !== 'closed' ? (
           <form
             id="jellyfin-copy-form"
@@ -238,22 +387,6 @@ export default component$<{
 
       {detail.value ? (
         <>
-          <div class="flex items-center gap-3 border-b border-gray-700 px-3 py-2">
-            <input
-              type="search"
-              class={`${INPUT} min-w-0 flex-1`}
-              aria-label="Search tracks in this playlist"
-              placeholder="Search tracks"
-              value={q.value}
-              maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-              onInput$={(_, input) => {
-                q.value = input.value
-              }}
-            />
-            {q.value.trim() && (
-              <span class="text-xs tabular-nums text-slate-400">{positions.value.length} matches</span>
-            )}
-          </div>
           <div
             class={`${GRID} min-h-[30px] border-b border-gray-700 text-xs text-slate-400`}
             style={{ paddingRight: 'var(--scrollbar-width)' }}
@@ -262,7 +395,7 @@ export default component$<{
             <span class="flex items-center border-l border-gray-700 px-3">Title</span>
             <span class="flex items-center border-l border-gray-700 px-3">Artist</span>
             <span class="flex items-center border-l border-gray-700 px-3">Album</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Time</span>
+            <span class="flex items-center border-l border-gray-700 px-3">{editing.value ? 'Actions' : 'Time'}</span>
           </div>
           <div class="relative min-h-0 flex-1">
             {positions.value.length === 0 && (
@@ -279,10 +412,11 @@ export default component$<{
                 const entry = current?.entries[position]
                 if (!current || !entry) return null
                 const track = entry.state === 'playable' ? current.tracks[entry.trackId] : undefined
+                const entryId = entry.state === 'playable' ? entry.entryId : undefined
                 const unavailable = entry.state === 'unsupported_media' ? 'Non-audio item' : 'Unavailable track'
                 return (
                   <div
-                    key={position}
+                    key={entryId || `${position}-${track?.id ?? entry.state}`}
                     class={`${GRID} border-b border-gray-800 text-sm`}
                     style={{ ...style, height: `${ROW_HEIGHT}px` }}
                   >
@@ -306,8 +440,22 @@ export default component$<{
                       album={track?.album || ''}
                       song={track && jellyfinSong(track)}
                     />
-                    <span class="flex items-center border-l border-gray-800 px-3 text-xs text-slate-400">
-                      {track?.duration || '-'}
+                    <span class="flex items-center justify-center border-l border-gray-800 text-xs text-slate-400">
+                      {editing.value && entryId && track ? (
+                        <PlaylistEntryActions
+                          title={track.name}
+                          playlist={props.playlist.name}
+                          disabled={editState.value !== 'idle'}
+                          canMoveUp={current.canReorder && !q.value.trim() && position > 0}
+                          canMoveDown={current.canReorder && !q.value.trim() && position < current.entries.length - 1}
+                          onMove$={(direction) => edit({ kind: 'move', entryId, direction }, current.revision)}
+                          onRemove$={() => edit({ kind: 'remove', entryId }, current.revision)}
+                        />
+                      ) : editing.value ? (
+                        '—'
+                      ) : (
+                        track?.duration || '-'
+                      )}
                     </span>
                   </div>
                 )
@@ -316,9 +464,7 @@ export default component$<{
           </div>
         </>
       ) : view.value.state === 'loading' ? (
-        <p class="p-4 text-sm text-slate-400" role="status">
-          Loading playlist…
-        </p>
+        <PlaylistPending text="Loading tracks…" />
       ) : null}
     </section>
   )

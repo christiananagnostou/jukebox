@@ -1,0 +1,131 @@
+import { $, component$, useComputed$, useSignal, type QRL } from '@builder.io/qwik'
+import { Link } from '@builder.io/qwik-city'
+
+import type { ListItemStyle } from '~/App'
+import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
+import VirtualList from '~/components/Shared/VirtualList'
+import type { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
+import type { JellyfinPlaylistSummary } from '~/services/jellyfin'
+import { aggregateItemAt } from '~/services/library-client'
+import { playlistAt, type PlaylistSummary } from '~/services/playlist-client'
+import PlaylistPending from './PlaylistPending'
+
+const ROW_HEIGHT = 44
+
+export default component$<{
+  catalog: ReturnType<typeof usePlaylistCatalog>
+  selectedId: string
+  disabled: boolean
+  filtered: boolean
+  onSelect$: QRL<(playlist: PlaylistSummary | JellyfinPlaylistSummary) => void>
+}>((props) => {
+  const catalog = props.catalog
+  const expanded = useSignal(true)
+  const total = useComputed$(() => catalog.saved.total + catalog.serverTotal.value)
+  const serverError = useComputed$(() =>
+    catalog.access.value === 'unavailable'
+      ? 'Jellyfin is unavailable.'
+      : catalog.serverVisible.value
+        ? catalog.server.error
+        : ''
+  )
+  return (
+    <section class="playlist-saved" aria-label="Your playlists">
+      <button
+        type="button"
+        class="playlist-section-summary"
+        aria-expanded={expanded.value}
+        aria-controls="saved-playlists"
+        onClick$={() => {
+          expanded.value = !expanded.value
+        }}
+      >
+        <span>Your playlists</span>
+        <span class="playlist-section-count">
+          {total.value || !catalog.pending.value ? total.value.toLocaleString() : ''}
+        </span>
+        <span class="playlist-section-chevron" aria-hidden="true">
+          ›
+        </span>
+      </button>
+      <div id="saved-playlists" class="playlist-saved-content" hidden={!expanded.value}>
+        {catalog.saved.error && (
+          <div class="playlist-index-message" data-error="true">
+            <p role="alert">{catalog.saved.error}</p>
+            <button type="button" class="page-utility-button" onClick$={catalog.reloadSaved}>
+              Retry saved playlists
+            </button>
+          </div>
+        )}
+        {serverError.value && (
+          <div class="playlist-index-message" data-error="true">
+            <p role="alert">{serverError.value}</p>
+            <button type="button" class="page-utility-button" onClick$={catalog.reloadServer}>
+              Retry Jellyfin
+            </button>
+          </div>
+        )}
+        {catalog.access.value === 'signIn' && (
+          <p class="playlist-index-message">
+            <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
+              Reconnect Jellyfin
+            </Link>
+          </p>
+        )}
+        {total.value === 0 &&
+          (catalog.pending.value ? (
+            <PlaylistPending text="Loading playlists…" />
+          ) : (
+            !catalog.saved.error &&
+            !serverError.value &&
+            catalog.access.value !== 'signIn' && (
+              <p class="playlist-index-message">
+                {catalog.search.value.trim() || props.filtered
+                  ? 'No playlists match.'
+                  : 'Create a playlist to collect tracks for later.'}
+              </p>
+            )
+          ))}
+        <div class="relative min-h-0 flex-1">
+          <VirtualList
+            numItems={total.value}
+            itemHeight={ROW_HEIGHT}
+            onRangeChange={$((start, end) => {
+              catalog.range.value = { start, end }
+            })}
+            renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+              const playlist =
+                index < catalog.saved.total
+                  ? playlistAt(catalog.saved, index)
+                  : catalog.serverVisible.value
+                    ? aggregateItemAt(catalog.server, index - catalog.saved.total)
+                    : undefined
+              if (!playlist) return <div style={style} />
+              const fromServer = playlist.kind === 'jellyfin'
+              const count = playlist.kind === 'manual' ? playlist.entryCount : undefined
+              return (
+                <button
+                  type="button"
+                  key={playlist.id}
+                  class="desktop-list-row playlist-index-row"
+                  style={{ ...style, height: `${ROW_HEIGHT}px` }}
+                  aria-label={count === undefined ? playlist.name : `${playlist.name} ${count}`}
+                  aria-description={fromServer ? 'Jellyfin playlist' : 'Jukebox playlist'}
+                  aria-current={playlist.id === props.selectedId ? 'page' : undefined}
+                  disabled={props.disabled}
+                  onClick$={() => props.onSelect$(playlist)}
+                >
+                  <span class="truncate">{playlist.name}</span>
+                  <span class="playlist-row-meta">
+                    {count}
+                    <MusicSourceIcon kind={fromServer ? 'jellyfin' : 'local'} />
+                  </span>
+                </button>
+              )
+            })}
+          />
+        </div>
+      </div>
+    </section>
+  )
+})

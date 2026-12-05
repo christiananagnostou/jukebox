@@ -16,6 +16,9 @@ struct PlaylistFixture {
     reordered: Arc<AtomicBool>,
     hide_playlist_view: Arc<AtomicBool>,
     requests: Arc<StdMutex<Vec<String>>>,
+    editable: Arc<StdMutex<Vec<Value>>>,
+    name: Arc<StdMutex<String>>,
+    writes: Arc<StdMutex<Vec<String>>>,
 }
 
 async fn endpoint(
@@ -24,6 +27,7 @@ async fn endpoint(
     uri: Uri,
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     let path = uri.path();
     if path == "/Users/AuthenticateByName" {
@@ -35,16 +39,55 @@ async fn endpoint(
         }))
         .into_response();
     }
-    assert_eq!(method, Method::GET, "Jukebox only reads provider playlists");
     assert!(headers
         .get("Authorization")
         .unwrap()
         .to_str()
         .unwrap()
         .contains("synthetic-playlist-token"));
+    if method != Method::GET {
+        assert!(
+            path.starts_with("/Playlists/e7"),
+            "only the owned test original is writable"
+        );
+        let mut entries = fixture.editable.lock().unwrap();
+        match (method.as_str(), path) {
+            ("POST", "/Playlists/e7") => {
+                let update: Value = serde_json::from_slice(&body).unwrap();
+                let name = update["Name"].as_str().unwrap();
+                assert_eq!(update, json!({"Name":name}));
+                *fixture.name.lock().unwrap() = name.to_owned();
+            }
+            ("POST", "/Playlists/e7/Items") => {
+                assert_eq!(query["UserId"], "a0");
+                entries.push(json!({"Id":query["Ids"],"Type":"Audio","PlaylistItemId":"104"}));
+            }
+            ("DELETE", "/Playlists/e7/Items") => {
+                entries.retain(|e| e["PlaylistItemId"] != query["EntryIds"])
+            }
+            ("POST", "/Playlists/e7/Items/102/Move/1") => {
+                let entry = entries.remove(2);
+                entries.insert(1, entry);
+            }
+            _ => panic!("Unexpected playlist write {method} {path}"),
+        }
+        fixture.writes.lock().unwrap().push(path.into());
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    if path.ends_with("/Users/a0") {
+        return Json(json!({"UserId":"a0","CanEdit":path == "/Playlists/e7/Users/a0"}))
+            .into_response();
+    }
     assert_eq!(query.get("UserId").map(String::as_str), Some("a0"));
     fixture.requests.lock().unwrap().push(path.to_owned());
     let result = match path {
+        "/Items/e7" | "/Items/e1" => {
+            json!({"Id":&path[7..],"Type":"Playlist","MediaType":"Audio","Name": fixture.name.lock().unwrap().as_str()})
+        }
+        "/Playlists/e7/Items" => {
+            let entries = fixture.editable.lock().unwrap();
+            json!({"Items":*entries,"TotalRecordCount":entries.len()})
+        }
         "/Items" if query.get("IncludeItemTypes").map(String::as_str) == Some("Playlist") => {
             assert_eq!(query.get("MediaTypes").map(String::as_str), Some("Audio"));
             // Jellyfin's global query can count private playlists and drop their rows after paging.
@@ -164,7 +207,15 @@ async fn fixture() -> (
     PlaylistFixture,
     tokio::task::JoinHandle<()>,
 ) {
-    let fixture = PlaylistFixture::default();
+    let fixture = PlaylistFixture {
+        name: Arc::new(StdMutex::new("Owned mix".into())),
+        editable: Arc::new(StdMutex::new(vec![
+            json!({"Id":"aa","Type":"Audio","PlaylistItemId":"100"}),
+            json!({"Id":"ca","Type":"Audio","PlaylistItemId":"103"}),
+            json!({"Id":"aa","Type":"Audio","PlaylistItemId":"102"}),
+        ])),
+        ..Default::default()
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = Router::new()
@@ -191,6 +242,177 @@ fn id(session: &Session, item: &str) -> String {
 }
 
 #[test]
+fn edits_the_original_only_with_current_permission_revision_and_an_exact_occurrence() {
+    use crate::library::PlaylistMoveDirection;
+    use playlists::edits::PlaylistEdit;
+    tauri::async_runtime::block_on(async {
+        let (state, session, fixture, task) = fixture().await;
+        let owned = id(&session, "e7");
+        let snapshot =
+            |detail: playlists::JellyfinPlaylistDetail| serde_json::to_value(detail).unwrap();
+        let before = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        let revision = before["revision"].as_str().unwrap();
+        assert!(before["canReorder"].as_bool().unwrap());
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &id(&session, "e1"),
+                    revision,
+                    PlaylistEdit::Remove {
+                        entry_id: "100".into()
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "access_denied"
+        );
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &owned,
+                    revision,
+                    PlaylistEdit::Add {
+                        track_id: session.identity("a1", "bb")
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "access_denied"
+        );
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &owned,
+                    revision,
+                    PlaylistEdit::Add {
+                        track_id: session.identity("a2", "aa")
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "access_denied"
+        );
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &owned,
+                    revision,
+                    PlaylistEdit::Add {
+                        track_id: session.identity("a1", "aa")
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "duplicate_track"
+        );
+        assert!(fixture.writes.lock().unwrap().is_empty());
+        state
+            .edit_playlist(
+                &owned,
+                revision,
+                PlaylistEdit::Rename {
+                    name: "New mix".into(),
+                    previous_name: "Owned mix".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &owned,
+                    revision,
+                    PlaylistEdit::Rename {
+                        name: "Stale".into(),
+                        previous_name: "Owned mix".into()
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "playlist_changed"
+        );
+        state
+            .edit_playlist(
+                &owned,
+                revision,
+                PlaylistEdit::Move {
+                    entry_id: "102".into(),
+                    direction: PlaylistMoveDirection::Up,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.editable.lock().unwrap()[1]["PlaylistItemId"], "102");
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &owned,
+                    revision,
+                    PlaylistEdit::Remove {
+                        entry_id: "102".into()
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "playlist_changed"
+        );
+        let moved = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        state
+            .edit_playlist(
+                &owned,
+                moved["revision"].as_str().unwrap(),
+                PlaylistEdit::Remove {
+                    entry_id: "102".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixture.editable.lock().unwrap()[0]["PlaylistItemId"], "100");
+        let removed = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        let revision = removed["revision"].as_str().unwrap();
+        let track = session.identity("a1", "0001");
+        let (first, second) = tokio::join!(
+            state.edit_playlist(
+                &owned,
+                revision,
+                PlaylistEdit::Add {
+                    track_id: track.clone()
+                }
+            ),
+            state.edit_playlist(&owned, revision, PlaylistEdit::Add { track_id: track }),
+        );
+        assert_ne!(first.is_ok(), second.is_ok());
+        assert_eq!(fixture.editable.lock().unwrap().len(), 3);
+        fixture.editable.lock().unwrap()[2]["PlaylistItemId"] = json!("100");
+        let duplicate = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        assert_eq!(duplicate["canReorder"], false);
+        assert!(duplicate["entries"][0].get("entryId").is_none());
+        assert_eq!(
+            state
+                .edit_playlist(
+                    &owned,
+                    duplicate["revision"].as_str().unwrap(),
+                    PlaylistEdit::Remove {
+                        entry_id: "100".into()
+                    }
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "uneditable_entry"
+        );
+        assert_eq!(fixture.writes.lock().unwrap().len(), 4);
+        task.abort();
+    });
+}
+
+#[test]
 fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music_roots() {
     tauri::async_runtime::block_on(async {
         let (jellyfin, session, fixture, task) = fixture().await;
@@ -212,10 +434,10 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         assert_eq!(
             details["entries"],
             json!([
-                {"state":"playable", "trackId":aa},
+                {"state":"playable", "trackId":aa, "entryId":"100"},
                 {"state":"unsupported_media"},
                 {"state":"unavailable_track"},
-                {"state":"playable", "trackId":aa},
+                {"state":"playable", "trackId":aa, "entryId":"102"},
                 {"state":"playable", "trackId":ca},
             ])
         );

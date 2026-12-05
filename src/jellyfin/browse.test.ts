@@ -46,6 +46,51 @@ const fixtureCollection = async (destination: JellyfinDestination): Promise<Jell
 })
 
 describe('Jellyfin virtual browsing', () => {
+  it('shares playlist reads by search and page, expires empty results, and discards late account responses', async () => {
+    let time = 0
+    const cache = new JellyfinBrowseCache(fixturePage, fixtureCollection, () => time)
+    const query = { q: '', offset: 0, limit: 100 }
+    const empty = { kind: 'live' as const, items: [], itemIds: [], total: 0 }
+    const fresh = {
+      ...empty,
+      items: [{ kind: 'jellyfin' as const, id: 'new', name: 'Current mix' }],
+      itemIds: ['new'],
+      total: 1,
+    }
+    let finish!: (page: typeof empty) => void
+    const held = vi.fn(
+      () =>
+        new Promise<typeof empty>((resolve) => {
+          finish = resolve
+        })
+    )
+    const first = cache.playlistPage(query, held)
+    expect(cache.playlistPage(query, held)).toBe(first)
+    expect(held).toHaveBeenCalledTimes(1)
+    cache.clear()
+    const read = vi.fn(async () => fresh)
+    await cache.playlistPage(query, read)
+    finish(empty)
+    await first
+    expect(await cache.playlistPage(query, read)).toBe(fresh)
+    expect(read).toHaveBeenCalledTimes(1)
+    await cache.playlistPage({ ...query, offset: 100 }, read)
+    await cache.playlistPage({ ...query, q: 'mix' }, read)
+    expect(read).toHaveBeenCalledTimes(3)
+    cache.clearPlaylists()
+    await expect(
+      cache.playlistPage(query, async () => {
+        throw Error('offline')
+      })
+    ).rejects.toThrow('offline')
+    const noLists = vi.fn(async () => empty)
+    await cache.playlistPage(query, noLists)
+    await cache.playlistPage(query, noLists)
+    expect(noLists).toHaveBeenCalledTimes(1)
+    time += 5 * 60_000
+    await cache.playlistPage(query, noLists)
+    expect(noLists).toHaveBeenCalledTimes(2)
+  })
   it('applies the shared search without changing the selected view or collection', () => {
     const state = { ...context(), kind: 'tracks' as const, album: 'ab', albumName: 'Album', restoreTop: 2400 }
     expect(applyBrowseSearch(state, 'new search')).toBe(true)

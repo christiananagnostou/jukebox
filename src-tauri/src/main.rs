@@ -229,6 +229,8 @@ fn main() {
             jellyfin::playlists::list_jellyfin_playlists,
             jellyfin::playlists::get_jellyfin_playlist,
             jellyfin::playlists::copy_jellyfin_playlist,
+            jellyfin::playlists::edits::get_jellyfin_playlist_edit_access,
+            jellyfin::playlists::edits::edit_jellyfin_playlist,
             upsert_songs,
             delete_songs,
             clear_library_songs,

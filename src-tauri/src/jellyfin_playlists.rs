@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+#[path = "jellyfin_playlist_edits.rs"]
+pub mod edits;
+
 const ID_PREFIX: &str = "jfp_";
 const MAX_LIST_PAGE: u32 = 100;
 const MAX_LIST_OFFSET: u32 = 100_000;
@@ -59,7 +62,11 @@ struct ServerPlaylistEntry {
     rename_all_fields = "camelCase"
 )]
 enum PlaylistEntry {
-    Playable { track_id: String },
+    Playable {
+        track_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        entry_id: Option<String>,
+    },
     UnsupportedMedia,
     UnavailableTrack,
 }
@@ -67,6 +74,7 @@ enum PlaylistEntry {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JellyfinPlaylistDetail {
+    can_reorder: bool,
     entries: Vec<PlaylistEntry>,
     revision: String,
     tracks: HashMap<String, MusicItem>,
@@ -253,6 +261,21 @@ impl JellyfinState {
             .map(|item| item.id.clone())
             .collect();
         let authorized = self.authorized_playlist_tracks(session, audio).await?;
+        // Some servers return the media ID for every repeat or omit it for file playlists.
+        // A targeted delete would otherwise remove every occurrence with that ID.
+        let mut unique = HashSet::new();
+        let mut repeated = HashSet::new();
+        for key in page
+            .items
+            .iter()
+            .filter_map(|row| row.playlist_item_id.as_deref())
+            .filter(|key| valid_id(key))
+        {
+            if !unique.insert(key.to_ascii_lowercase()) {
+                repeated.insert(key.to_ascii_lowercase());
+            }
+        }
+        let can_reorder = unique.len() == page.items.len();
         let entries = page
             .items
             .iter()
@@ -263,6 +286,9 @@ impl JellyfinState {
                 match authorized.get(&item.id) {
                     Some(track) => PlaylistEntry::Playable {
                         track_id: track.id.clone(),
+                        entry_id: item.playlist_item_id.clone().filter(|id| {
+                            valid_id(id) && !repeated.contains(&id.to_ascii_lowercase())
+                        }),
                     },
                     None => PlaylistEntry::UnavailableTrack,
                 }
@@ -281,6 +307,7 @@ impl JellyfinState {
         self.finish(
             session,
             Ok(JellyfinPlaylistDetail {
+                can_reorder,
                 entries,
                 revision,
                 tracks,
@@ -309,7 +336,7 @@ impl JellyfinState {
             .entries
             .into_iter()
             .filter_map(|entry| match entry {
-                PlaylistEntry::Playable { track_id } => Some(track_id),
+                PlaylistEntry::Playable { track_id, .. } => Some(track_id),
                 _ => None,
             })
             .collect();

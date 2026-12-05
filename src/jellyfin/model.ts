@@ -64,15 +64,21 @@ export interface JellyfinPlaylistSummary {
 }
 
 export type JellyfinPlaylistEntry =
-  | { state: 'playable'; trackId: string }
+  | { state: 'playable'; trackId: string; entryId?: string }
   | { state: 'unsupported_media' }
   | { state: 'unavailable_track' }
 
 export interface JellyfinPlaylistDetail {
+  canReorder: boolean
   entries: JellyfinPlaylistEntry[]
   revision: string
   tracks: Record<string, JellyfinItem>
 }
+export type JellyfinPlaylistEdit =
+  | { kind: 'rename'; name: string; previousName: string }
+  | { kind: 'add'; trackId: string }
+  | { kind: 'remove'; entryId: string }
+  | { kind: 'move'; entryId: string; direction: 'up' | 'down' }
 export const jellyfinItemId = (id: string) => parseJellyfinId(id)?.item || ''
 export const jellyfinError = (error: unknown) =>
   typeof error === 'object' && error && 'message' in error && typeof error.message === 'string'

@@ -6,7 +6,14 @@ import {
   type AggregateQuery,
 } from '~/services/library-client'
 import type { JellyfinDestination } from '~/services/library-destination'
-import { parseJellyfinId, type JellyfinItem, type JellyfinQuery, type JellyfinPage } from './model'
+import type { PlaylistPageQuery } from '~/services/playlist-client'
+import {
+  parseJellyfinId,
+  type JellyfinItem,
+  type JellyfinQuery,
+  type JellyfinPage,
+  type JellyfinPlaylistSummary,
+} from './model'
 
 type BrowseScope = Omit<JellyfinQuery, 'offset' | 'limit'>
 type FetchPage = (query: JellyfinQuery) => Promise<JellyfinPage>
@@ -128,6 +135,7 @@ const collectionKey = ({ kind, id }: JellyfinDestination) => `${kind}:${id}`
 export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
+  private readonly playlists: RecentReads<LiveOffsetPage<JellyfinPlaylistSummary>>
   private readonly prefetching = new Map<string, symbol>()
 
   constructor(
@@ -137,6 +145,15 @@ export class JellyfinBrowseCache {
   ) {
     this.pages = new RecentReads(MAX_CACHED_PAGES, now)
     this.collections = new RecentReads(MAX_CACHED_COLLECTIONS, now)
+    this.playlists = new RecentReads(MAX_CACHED_PAGES, now)
+  }
+
+  playlistPage(query: PlaylistPageQuery & { q: string }, read: () => Promise<LiveOffsetPage<JellyfinPlaylistSummary>>) {
+    return this.playlists.load(JSON.stringify([query.q, query.offset, query.limit]), read)
+  }
+
+  clearPlaylists(): void {
+    this.playlists.clear()
   }
 
   async load(query: JellyfinQuery): Promise<JellyfinPage> {
@@ -228,5 +245,6 @@ export class JellyfinBrowseCache {
     this.prefetching.clear()
     this.pages.clear()
     this.collections.clear()
+    this.clearPlaylists()
   }
 }

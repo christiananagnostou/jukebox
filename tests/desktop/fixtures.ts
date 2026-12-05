@@ -26,6 +26,9 @@ type DesktopFixtureOptions = {
   mixedCollections?: boolean
   holdFavoriteRating?: boolean
   providerPlaylists?: boolean
+  editableProviderPlaylist?: boolean
+  loseProviderEditResponseOnce?: boolean
+  failProviderListOnce?: boolean
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
@@ -99,6 +102,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       holdPlaylistTracks,
       holdFavoriteRating,
       holdProviderPlaylists,
+      failProviderListOnce,
+      loseProviderEditResponseOnce,
     } = options
     let connected =
       !(mixedPlaylists || mixedCollections) || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
@@ -133,6 +138,17 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       artwork: '/favicon.svg',
     })
     let copiedPlaylistName = ''
+    let providerName = 'Evening mix'
+    let providerRevision = 0
+    const providerEntries = [
+      { state: 'playable', trackId: firstTrackId, entryId: '100' },
+      { state: 'unsupported_media' },
+      { state: 'unavailable_track' },
+      { state: 'playable', trackId: secondTrackId, entryId: '103' },
+      { state: 'playable', trackId: firstTrackId, entryId: '104' },
+    ]
+    const providerRevisionId = () =>
+      providerRevision ? `fixture-revision-${providerRevision}` : 'fixture-playlist-revision'
     const providerTrackIds = [firstTrackId, secondTrackId, firstTrackId]
     const ratingsKey = 'jukebox.fixture-ratings'
     const ratings: Record<string, number> = JSON.parse(
@@ -521,7 +537,6 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'list_jellyfin_playlists': {
-            if (!providerPlaylists) return emptyPage
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
             if (holdProviderPlaylists) {
               holdProviderPlaylists = false
@@ -529,9 +544,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 ;(window as FixtureWindow).finishProviderPlaylists = resolve
               })
             }
+            if (failProviderListOnce) {
+              failProviderListOnce = false
+              throw { code: 'unavailable', message: 'Jellyfin playlists are unavailable.' }
+            }
+            if (!providerPlaylists) return emptyPage
             const { q, offset, limit } = args.query as { q: string; offset: number; limit: number }
             const list = [
-              { id: providerPlaylistId, name: 'Evening mix' },
+              { id: providerPlaylistId, name: providerName },
               { id: deniedProviderPlaylistId, name: 'Restricted mix' },
             ].filter(({ name }) => name.toLowerCase().includes(q.toLowerCase()))
             return { total: list.length, items: list.slice(offset, offset + limit) }
@@ -541,16 +561,51 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (args.id === deniedProviderPlaylistId)
               throw { code: 'access_denied', message: 'Your Jellyfin account cannot access this playlist.' }
             return {
-              entries: [
-                { state: 'playable', trackId: firstTrackId },
-                { state: 'unsupported_media' },
-                { state: 'unavailable_track' },
-                { state: 'playable', trackId: secondTrackId },
-                { state: 'playable', trackId: firstTrackId },
-              ],
-              revision: 'fixture-playlist-revision',
-              tracks: { [firstTrackId]: providerTrack(firstTrackId), [secondTrackId]: providerTrack(secondTrackId) },
+              canReorder: true,
+              entries: structuredClone(providerEntries),
+              revision: providerRevisionId(),
+              tracks: Object.fromEntries(
+                providerEntries.flatMap(({ trackId }) => (trackId ? [[trackId, providerTrack(trackId)]] : []))
+              ),
             }
+          case 'get_jellyfin_playlist_edit_access':
+            if (args.id !== providerPlaylistId) throw { code: 'access_denied' }
+            return { name: providerName, canEdit: Boolean(options.editableProviderPlaylist) }
+          case 'edit_jellyfin_playlist': {
+            if (args.id !== providerPlaylistId || !options.editableProviderPlaylist) throw { code: 'access_denied' }
+            if (args.revision !== providerRevisionId())
+              throw { code: 'playlist_changed', message: 'Reload the playlist before editing.' }
+            const edit = args.edit as {
+              kind: string
+              name: string
+              entryId: string
+              direction: string
+              trackId: string
+            }
+            if (edit.kind === 'rename') providerName = edit.name.trim()
+            else {
+              const position = providerEntries.findIndex((entry) => entry.entryId === edit.entryId)
+              if (position === -1 && edit.kind !== 'add') throw { code: 'uneditable_entry' }
+              if (edit.kind === 'add')
+                providerEntries.push({ state: 'playable', trackId: edit.trackId, entryId: '105' })
+              if (edit.kind === 'remove') providerEntries.splice(position, 1)
+              if (edit.kind === 'move')
+                providerEntries.splice(
+                  position + (edit.direction === 'up' ? -1 : 1),
+                  0,
+                  ...providerEntries.splice(position, 1)
+                )
+              providerRevision++
+            }
+            if (loseProviderEditResponseOnce) {
+              loseProviderEditResponseOnce = false
+              throw {
+                code: 'edit_unconfirmed',
+                message: 'Reload the playlist to check whether Jellyfin saved this change.',
+              }
+            }
+            return
+          }
           case 'copy_jellyfin_playlist':
             if (options.changeProviderPlaylistOnCopy)
               throw { code: 'playlist_changed', message: 'The Jellyfin playlist changed. Reload it before copying.' }
