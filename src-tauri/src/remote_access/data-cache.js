@@ -58,13 +58,49 @@ export const trimCache = async (cache, limit) => {
   await Promise.all(keys.slice(0, Math.max(0, keys.length - limit)).map((key) => cache.delete(key)))
 }
 
+// Cache Storage exposes a sequential stream. Discard the prefix and stop reading at the last requested byte.
+const readRange = (body, start, end) => {
+  const reader = body.getReader()
+  let offset = 0
+  return new ReadableStream({
+    async pull(controller) {
+      while (offset <= end) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error('Incomplete saved song')
+        const from = Math.max(0, start - offset)
+        const until = Math.min(value.byteLength, end + 1 - offset)
+        offset += value.byteLength
+        if (offset > end) {
+          controller.enqueue(value.subarray(from, until))
+          controller.close()
+          void reader.cancel().catch(() => {})
+          return
+        }
+        if (from < until) {
+          controller.enqueue(value.subarray(from, until))
+          return
+        }
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason)
+    },
+  })
+}
+
 /** Serve Safari's bounded, open, and suffix byte ranges from a complete saved track. */
 export const cachedAudioResponse = async (response, range) => {
   if (!range) return response
-  const bytes = await response.arrayBuffer()
-  const total = bytes.byteLength
+  const length = response.headers.get('content-length')
+  const size = length !== null && /^\d+$/.test(length) ? Number(length) : NaN
+  // Older or externally populated cache entries may have no length header.
+  const blob = Number.isSafeInteger(size) && response.body ? null : await response.blob()
+  const total = blob?.size ?? size
   const match = /^bytes=(\d*)-(\d*)$/.exec(range)
-  const invalid = () => new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
+  const invalid = () => {
+    if (!blob) void response.body.cancel().catch(() => {})
+    return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
+  }
   if (!match || (!match[1] && !match[2]) || !total) return invalid()
   const start = match[1] ? Number(match[1]) : Math.max(0, total - Number(match[2]))
   const end = match[1] && match[2] ? Math.min(Number(match[2]), total - 1) : total - 1
@@ -73,7 +109,10 @@ export const cachedAudioResponse = async (response, range) => {
   headers.set('Content-Range', `bytes ${start}-${end}/${total}`)
   headers.set('Content-Length', String(end - start + 1))
   headers.set('Accept-Ranges', 'bytes')
-  return new Response(bytes.slice(start, end + 1), { status: 206, headers })
+  return new Response(blob ? blob.slice(start, end + 1) : readRange(response.body, start, end), {
+    status: 206,
+    headers,
+  })
 }
 
 /** Stream into a bounded buffer; never save partial or oversized media responses. */

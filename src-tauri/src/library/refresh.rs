@@ -378,6 +378,111 @@ mod tests {
     }
 
     #[test]
+    fn two_root_refreshes_recover_interrupted_work_and_finish_after_cancellation_in_either_order() {
+        tauri::async_runtime::block_on(async {
+            for interrupted_first in [false, true] {
+                for reverse_retry in [false, true] {
+                    let (pool, state, directory, first) = refresh_fixture().await;
+                    state.ensure_initialized().await.unwrap();
+                    let other = tempfile::tempdir().unwrap();
+                    let path = other.path().canonicalize().unwrap();
+                    let path = path.to_str().unwrap();
+                    let second: i64 = sqlx::query_scalar("INSERT INTO library_roots (path, canonical_path) VALUES (?, ?) RETURNING id")
+                        .bind(path).bind(path).fetch_one(&pool).await.unwrap();
+                    write_wav(&directory.path().join("first.wav"), 1, 64);
+                    write_wav(&other.path().join("second.wav"), 2, 64);
+                    let (abandoned, cancelled) = if interrupted_first {
+                        (first, second)
+                    } else {
+                        (second, first)
+                    };
+                    let pending = state
+                        .scanner
+                        .begin(abandoned, Arc::new(AtomicBool::new(false)))
+                        .await
+                        .unwrap();
+                    let cancelled =
+                        run_refresh(&state, cancelled, Arc::new(AtomicBool::new(true))).await;
+                    assert_eq!(cancelled.status, "cancelled");
+                    let old_id = pending.scan.id;
+                    sqlx::query("INSERT INTO library_scan_files (scan_id, normalized_path, file_size, modified_at_ns) VALUES (?, 'partial.wav', 12, 1)")
+                        .bind(old_id).execute(&pool).await.unwrap();
+                    drop((pending, state));
+
+                    let reopened = LibraryState::from_pool(pool.clone());
+                    reopened.ensure_initialized().await.unwrap();
+                    let stale_files: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM library_scan_files WHERE scan_id=?",
+                    )
+                    .bind(old_id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(stale_files, 0);
+                    assert_eq!(
+                        reopened.get_library_refresh(old_id).await.unwrap().status,
+                        "interrupted"
+                    );
+                    assert_eq!(
+                        reopened
+                            .get_library_refresh(cancelled.scan.id)
+                            .await
+                            .unwrap()
+                            .status,
+                        "cancelled"
+                    );
+                    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM songs")
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                    assert_eq!(before, 0);
+                    let roots = if reverse_retry {
+                        [second, first]
+                    } else {
+                        [first, second]
+                    };
+                    for root in roots {
+                        assert_eq!(
+                            run_refresh(&reopened, root, Arc::new(AtomicBool::new(false)))
+                                .await
+                                .status,
+                            "completed"
+                        );
+                    }
+                    let published: Vec<(i64, i64)> = sqlx::query_as(
+                        "SELECT root_id, COUNT(*) FROM songs GROUP BY root_id ORDER BY root_id",
+                    )
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(published, [(first, 1), (second, 1)]);
+                    let observations = || {
+                        sqlx::query_as::<_, (i64, i64)>(
+                        "SELECT s.root_id, COUNT(*) FROM library_scan_files f JOIN library_scans s ON s.id=f.scan_id GROUP BY s.root_id ORDER BY s.root_id"
+                    ).fetch_all(&pool)
+                    };
+                    assert_eq!(observations().await.unwrap(), published);
+                    assert_eq!(
+                        run_refresh(&reopened, first, Arc::new(AtomicBool::new(true)))
+                            .await
+                            .status,
+                        "cancelled"
+                    );
+                    assert_eq!(observations().await.unwrap(), published);
+                    let latest =
+                        run_refresh(&reopened, first, Arc::new(AtomicBool::new(false))).await;
+                    assert_eq!(latest.status, "completed");
+                    assert_eq!(observations().await.unwrap(), published);
+                    let retained: Vec<i64> = sqlx::query_scalar(
+                        "SELECT f.scan_id FROM library_scan_files f JOIN library_scans s ON s.id=f.scan_id WHERE s.root_id=?"
+                    ).bind(first).fetch_all(&pool).await.unwrap();
+                    assert_eq!(retained, [latest.scan.id]);
+                }
+            }
+        });
+    }
+
+    #[test]
     fn refresh_runs_discovery_preparation_and_atomic_apply_end_to_end() {
         tauri::async_runtime::block_on(async {
             let (pool, state, directory, root_id) = refresh_fixture().await;

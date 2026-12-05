@@ -7,6 +7,11 @@ const store = (name) => {
   if (!stores.has(name)) {
     const entries = new Map()
     stores.set(name, {
+      async addAll(requests) {
+        const entries = await Promise.all(requests.map(async (request) => [request, await fetch(request)]))
+        if (entries.some(([, response]) => !response.ok)) throw new Error('Incomplete shell')
+        for (const [request, response] of entries) await this.put(request, response)
+      },
       match: async (request) => entries.get(key(request))?.clone(),
       put: async (request, response) => entries.set(key(request), response.clone()),
       delete: async (request) => entries.delete(key(request)),
@@ -42,6 +47,7 @@ beforeEach(async () => {
   vi.stubGlobal('self', {
     location: { origin },
     addEventListener: (name, handler) => (handlers[name] = handler),
+    skipWaiting: async () => {},
     clients: { claim: async () => {} },
   })
   await import('./sw.js')
@@ -49,6 +55,34 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('private player service worker', () => {
+  it('keeps each installed shell and its lazy chunks together during an update and offline reload', async () => {
+    const activateVersion = async (version) => {
+      vi.stubGlobal('BUILD_SHELL', { version, paths: ['/', `/build/${version}.js`] })
+      vi.resetModules()
+      await import('./sw.js')
+      for (const phase of ['install', 'activate']) {
+        let completion
+        handlers[phase]({ waitUntil: (value) => (completion = value) })
+        await completion
+      }
+    }
+    let deployed = 'one'
+    network.mockImplementation(async (request) => {
+      expect(request.cache).toBe('reload')
+      const path = new URL(request.url).pathname
+      return new Response(path === '/' ? `/build/${deployed}.js` : `chunk:${deployed}`)
+    })
+    await activateVersion('one')
+    deployed = 'two'
+    expect(await (await request('/')).text()).toBe('/build/one.js')
+    await activateVersion('two')
+    network.mockRejectedValue(new TypeError('Disconnected'))
+    const newEntry = await (await request('/')).text()
+    expect(newEntry).toBe('/build/two.js')
+    expect(await (await request(newEntry)).text()).toBe('chunk:two')
+    expect(await (await request('/build/one.js')).text()).toBe('chunk:one')
+  })
+
   it('retains one previous shell and serves its lazy modules to an already-open tab', async () => {
     await store('jukebox-shell-oldest').put('/build/old.js', new Response('obsolete'))
     await store('jukebox-shell-previous').put('/build/previous.js', new Response('previous'))

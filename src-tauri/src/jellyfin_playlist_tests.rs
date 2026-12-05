@@ -45,6 +45,9 @@ async fn endpoint(
         .to_str()
         .unwrap()
         .contains("synthetic-playlist-token"));
+    if method == Method::POST && path == "/Sessions/Logout" {
+        return StatusCode::NO_CONTENT.into_response();
+    }
     if method != Method::GET {
         assert!(
             path.starts_with("/Playlists/e7"),
@@ -237,6 +240,83 @@ async fn fixture() -> (
 
 fn id(session: &Session, item: &str) -> String {
     format!("jfp_{}_{item}", session.account_key())
+}
+
+#[test]
+fn duplicate_playlist_edits_survive_a_fresh_client_at_every_reconnect_boundary() {
+    use crate::library::PlaylistMoveDirection;
+    use playlists::edits::PlaylistEdit;
+    tauri::async_runtime::block_on(async {
+        for reconnect_after in 0..=3 {
+            for remove in ["100", "102"] {
+                let (mut state, mut session, _server, task) = fixture().await;
+                let owned = id(&session, "e7");
+                let mut expected = vec!["100", "103", "102"];
+                for step in 0..=3 {
+                    if step == reconnect_after {
+                        let url = session.base.to_string();
+                        state.disconnect().await.unwrap();
+                        state = JellyfinState::default();
+                        state
+                            .connect(
+                                url,
+                                "test-account".into(),
+                                "test-password".into(),
+                                true,
+                                false,
+                            )
+                            .await
+                            .unwrap();
+                        session = state.session(false).await.unwrap();
+                        assert_eq!(id(&session, "e7"), owned);
+                    }
+                    let detail = serde_json::to_value(
+                        state.playlist_detail(&session, &owned).await.unwrap(),
+                    )
+                    .unwrap();
+                    let entries = detail["entries"].as_array().unwrap();
+                    let actual: Vec<_> = entries
+                        .iter()
+                        .map(|row| row["entryId"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(actual, expected);
+                    for row in entries
+                        .iter()
+                        .filter(|row| matches!(row["entryId"].as_str(), Some("100" | "102")))
+                    {
+                        assert_eq!(row["trackId"], session.identity("a1", "aa"));
+                    }
+                    let edit = match step {
+                        0 => {
+                            expected.push("104");
+                            PlaylistEdit::Add {
+                                track_id: session.identity("a1", "0001"),
+                            }
+                        }
+                        1 => {
+                            expected.swap(1, 2);
+                            PlaylistEdit::Move {
+                                entry_id: "102".into(),
+                                direction: PlaylistMoveDirection::Up,
+                            }
+                        }
+                        2 => {
+                            expected.retain(|id| *id != remove);
+                            PlaylistEdit::Remove {
+                                entry_id: remove.into(),
+                            }
+                        }
+                        _ => break,
+                    };
+                    state
+                        .edit_playlist(&owned, detail["revision"].as_str().unwrap(), edit)
+                        .await
+                        .unwrap();
+                }
+                task.abort();
+            }
+        }
+    });
 }
 
 #[test]

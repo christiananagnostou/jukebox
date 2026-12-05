@@ -401,6 +401,29 @@ impl PlaybackState {
         true
     }
 
+    async fn checkpoint_position(
+        &self,
+        observation: PlaybackPositionObservation,
+    ) -> Result<PlaybackPositionState, PlaybackCommandError> {
+        let expected_revision = observation.expected_revision;
+        let discontinuity = observation.discontinuity;
+        let (position, checkpoint) = {
+            let mut machine = self
+                .machine
+                .lock()
+                .map_err(|_| PlaybackCommandError::unavailable())?;
+            let position = machine.observe_position(observation)?;
+            let due =
+                discontinuity || (position.revision > expected_revision && self.checkpoint_due());
+            self.record_position_history(&machine.snapshot, due, discontinuity);
+            (position, due.then(|| machine.snapshot.clone()))
+        };
+        if let Some(snapshot) = checkpoint {
+            self.persist(snapshot).await;
+        }
+        Ok(position)
+    }
+
     fn snapshot(&self) -> Result<PlaybackSnapshot, PlaybackCommandError> {
         self.machine
             .lock()
@@ -554,53 +577,44 @@ impl PlaybackState {
         self.record_command_history(&command, &previous, &snapshot);
         Ok(snapshot)
     }
+}
 
+impl PlaybackMachine {
     fn observe_position(
-        &self,
+        &mut self,
         observation: PlaybackPositionObservation,
     ) -> Result<PlaybackPositionState, PlaybackCommandError> {
-        let mut machine = self
-            .machine
-            .lock()
-            .map_err(|_| PlaybackCommandError::unavailable())?;
-        if observation.expected_revision != machine.snapshot.revision {
-            return Err(PlaybackCommandError::stale(machine.snapshot.revision));
+        let snapshot = &mut self.snapshot;
+        if observation.expected_revision != snapshot.revision {
+            return Err(PlaybackCommandError::stale(snapshot.revision));
         }
-        if machine.rollback.is_some() {
-            return Err(PlaybackCommandError::transition_pending(
-                machine.snapshot.revision,
-            ));
+        if self.rollback.is_some() {
+            return Err(PlaybackCommandError::transition_pending(snapshot.revision));
         }
-        validate_id(&observation.track_id, machine.snapshot.revision)?;
-        if machine
-            .snapshot
+        validate_id(&observation.track_id, snapshot.revision)?;
+        if snapshot
             .current
             .as_ref()
             .is_none_or(|current| current.track_id != observation.track_id)
         {
             return Err(PlaybackCommandError::invalid(
-                machine.snapshot.revision,
+                snapshot.revision,
                 "The position observation does not match the current track.",
             ));
         }
 
         let position_ms = observation.position_ms.min(observation.duration_ms);
-        if machine.snapshot.duration_ms != observation.duration_ms
-            || machine.snapshot.position_ms != position_ms
-        {
-            machine.snapshot.duration_ms = observation.duration_ms;
-            machine.snapshot.position_ms = position_ms;
-            machine.snapshot.revision = machine.snapshot.revision.saturating_add(1);
+        if snapshot.duration_ms != observation.duration_ms || snapshot.position_ms != position_ms {
+            snapshot.duration_ms = observation.duration_ms;
+            snapshot.position_ms = position_ms;
+            snapshot.revision = snapshot.revision.saturating_add(1);
         }
         Ok(PlaybackPositionState {
-            duration_ms: machine.snapshot.duration_ms,
-            position_ms: machine.snapshot.position_ms,
-            revision: machine.snapshot.revision,
+            duration_ms: snapshot.duration_ms,
+            position_ms: snapshot.position_ms,
+            revision: snapshot.revision,
         })
     }
-}
-
-impl PlaybackMachine {
     fn discard_queue_undo(&mut self) -> PlaybackSnapshot {
         if self.queue_undo.take().is_some() {
             self.snapshot.can_undo_queue_edit = false;
@@ -698,17 +712,7 @@ pub async fn observe_playback_position(
         .await
         .map_err(|_| PlaybackCommandError::unavailable())?;
     state.ensure_restored().await;
-    let expected_revision = observation.expected_revision;
-    let discontinuity = observation.discontinuity;
-    let position = state.observe_position(observation)?;
-    let checkpoint_due =
-        position.revision > expected_revision && (discontinuity || state.checkpoint_due());
-    let snapshot = state.snapshot()?;
-    state.record_position_history(&snapshot, checkpoint_due, discontinuity);
-    if checkpoint_due {
-        state.persist(snapshot).await;
-    }
-    Ok(position)
+    state.checkpoint_position(observation).await
 }
 
 #[tauri::command]
@@ -789,6 +793,7 @@ impl PlaybackSnapshot {
         available: &HashSet<String>,
     ) -> Result<Self, &'static str> {
         self.validate_persisted()?;
+        self.repair_history_occurrences();
         self.revision = u64::try_from(
             self.persistence_revision()?
                 .checked_add(1)
@@ -1237,11 +1242,14 @@ impl PlaybackSnapshot {
             validate_id(&entry.entry_id, self.revision)?;
             validate_id(&entry.track_id, self.revision)?;
         }
-        let mut entry_ids = self
-            .queue
-            .iter()
-            .map(|entry| entry.entry_id.as_str())
-            .collect::<HashSet<_>>();
+        let mut entry_ids: HashSet<_> = self
+            .live_queue_ids()
+            .chain(
+                self.history
+                    .iter()
+                    .filter_map(|entry| entry.queue_entry_id.as_deref()),
+            )
+            .collect();
         for entry in &entries {
             if !entry_ids.insert(entry.entry_id.as_str()) {
                 return Err(PlaybackCommandError::invalid(
@@ -1252,6 +1260,44 @@ impl PlaybackSnapshot {
         }
         self.queue.extend(entries);
         Ok(true)
+    }
+
+    fn live_queue_ids(&self) -> impl Iterator<Item = &str> {
+        self.queue
+            .iter()
+            .map(|entry| entry.entry_id.as_str())
+            .chain(
+                self.current
+                    .iter()
+                    .filter_map(|entry| entry.queue_entry_id.as_deref()),
+            )
+    }
+
+    fn repair_history_occurrences(&mut self) {
+        // Older producers could reuse the ID of a consumed occurrence. Preserve the visible
+        // queue and repair only ambiguous history IDs, so Previous can restore each one.
+        let mut used: HashSet<_> = self.live_queue_ids().collect();
+        let collisions: Vec<_> = self
+            .history
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(i, entry)| {
+                let id = entry.queue_entry_id.as_deref()?;
+                (!used.insert(id)).then_some(i)
+            })
+            .collect();
+        if collisions.is_empty() {
+            return;
+        }
+        let replacements: Vec<_> = (0..)
+            .map(|i| format!("restored-{i}"))
+            .filter(|id| !used.contains(id.as_str()))
+            .take(collisions.len())
+            .collect();
+        for (i, id) in collisions.into_iter().zip(replacements) {
+            self.history[i].queue_entry_id = Some(id);
+        }
     }
 
     fn remove_queue_entry(&mut self, entry_id: &str) -> Result<bool, PlaybackCommandError> {
@@ -2066,6 +2112,73 @@ mod tests {
     }
 
     #[test]
+    fn enqueue_rejects_reused_current_and_rewindable_occurrence_ids_atomically() {
+        for in_history in [false, true] {
+            let state = PlaybackState::default();
+            dispatch_committed(&state, replace(&["one", "two"], 0));
+            dispatch_committed(
+                &state,
+                PlaybackCommand::Enqueue {
+                    entries: vec![queue("used", "one")],
+                },
+            );
+            dispatch_committed(&state, PlaybackCommand::Next);
+            if in_history {
+                dispatch_committed(&state, PlaybackCommand::Next);
+            }
+            let before = state.snapshot().unwrap();
+            let result = state.dispatch(request(
+                before.revision,
+                PlaybackCommand::Enqueue {
+                    entries: vec![queue("fresh", "one"), queue("used", "two")],
+                },
+            ));
+            assert_eq!(result.unwrap_err().code, "invalid_command");
+            assert_eq!(state.snapshot().unwrap(), before);
+            let after = dispatch_committed(
+                &state,
+                PlaybackCommand::Enqueue {
+                    entries: vec![queue("fresh", "one")],
+                },
+            );
+            after.committed_for_persistence().unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_history_collisions_keep_the_visible_queue_and_can_be_rewound_after_restore() {
+        let state = PlaybackState::default();
+        dispatch_committed(&state, replace(&["one", "two"], 0));
+        dispatch_committed(
+            &state,
+            PlaybackCommand::Enqueue {
+                entries: vec![queue("old", "one")],
+            },
+        );
+        dispatch_committed(&state, PlaybackCommand::Next);
+        dispatch_committed(&state, PlaybackCommand::Next);
+        let mut saved = dispatch_committed(
+            &state,
+            PlaybackCommand::Enqueue {
+                entries: vec![queue("live", "two"), queue("restored-0", "one")],
+            },
+        )
+        .committed_for_persistence()
+        .unwrap();
+        saved.history.last_mut().unwrap().queue_entry_id = Some("live".into());
+        let mut restored = saved
+            .restored_from_persistence(&HashSet::from(["one".into(), "two".into()]))
+            .unwrap();
+        assert!(restored.previous());
+        assert_eq!(current(&restored), Some("one"));
+        assert_eq!(
+            restored.queue,
+            vec![queue("live", "two"), queue("restored-0", "one")]
+        );
+        restored.committed_for_persistence().unwrap();
+    }
+
+    #[test]
     fn one_step_queue_undo_restores_exact_identity_order_and_duplicates() {
         let state = PlaybackState::default();
         let original = vec![
@@ -2317,6 +2430,9 @@ mod tests {
         let state = PlaybackState::default();
         let current = dispatch_committed(&state, replace(&["one"], 0));
         let observed = state
+            .machine
+            .lock()
+            .unwrap()
             .observe_position(PlaybackPositionObservation {
                 discontinuity: false,
                 duration_ms: 60_000,
@@ -2330,6 +2446,9 @@ mod tests {
         assert_eq!(observed.duration_ms, 60_000);
 
         let mismatch = state
+            .machine
+            .lock()
+            .unwrap()
             .observe_position(PlaybackPositionObservation {
                 discontinuity: false,
                 duration_ms: 60_000,
@@ -2531,27 +2650,27 @@ mod tests {
             let mut revision = resumed.revision;
             for position_ms in [7_000, 100, 8_000, 3_000, 9_000] {
                 revision = state
-                    .observe_position(PlaybackPositionObservation {
+                    .checkpoint_position(PlaybackPositionObservation {
                         discontinuity: true,
                         duration_ms,
                         expected_revision: revision,
                         position_ms,
                         track_id: "one".to_owned(),
                     })
+                    .await
                     .unwrap()
                     .revision;
-                state.record_position_history(&state.snapshot().unwrap(), true, true);
             }
             let observed = state
-                .observe_position(PlaybackPositionObservation {
+                .checkpoint_position(PlaybackPositionObservation {
                     discontinuity: false,
                     duration_ms,
                     expected_revision: revision,
                     position_ms: 9_500,
                     track_id: "one".to_owned(),
                 })
+                .await
                 .unwrap();
-            state.record_position_history(&state.snapshot().unwrap(), true, false);
             let draft = state
                 .dispatch_with_history(request(observed.revision, replace(&["two"], 0)))
                 .unwrap();
@@ -2688,6 +2807,45 @@ mod tests {
         let state = PlaybackState::default();
         assert!(state.checkpoint_due());
         assert!(!state.checkpoint_due());
+    }
+
+    #[test]
+    fn an_explicit_seek_is_durable_even_if_a_time_update_already_reported_the_position() {
+        tauri::async_runtime::block_on(async {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            sqlx::raw_sql(crate::database::PLAYBACK_SESSION_SCHEMA)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let repo = PlaybackRepository::new(pool);
+            let state = PlaybackState {
+                repository: Some(repo.clone()),
+                ..PlaybackState::default()
+            };
+            let id = "jf_1234567890abcdef_b1_ab";
+            let mut revision = dispatch_committed(&state, replace(&[id], 0)).revision;
+            for (position_ms, discontinuity) in [(1000, false), (48_000, false), (48_000, true)] {
+                revision = state
+                    .checkpoint_position(PlaybackPositionObservation {
+                        expected_revision: revision,
+                        track_id: id.into(),
+                        position_ms,
+                        duration_ms: 60_000,
+                        discontinuity,
+                    })
+                    .await
+                    .unwrap()
+                    .revision;
+            }
+            let restored = repo.load().await.unwrap().unwrap();
+            assert_eq!(restored.position_ms, 48_000);
+            assert_eq!(restored.status, PlaybackStatus::Paused);
+            assert_eq!(current(&restored), Some(id));
+        });
     }
 
     #[test]

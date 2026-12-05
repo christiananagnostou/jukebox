@@ -95,6 +95,27 @@ describe('library reads', () => {
 })
 
 describe('offline audio', () => {
+  it('reads only through the requested byte of a saved song and releases its cache stream', async () => {
+    for (const [range, expected, reads] of [
+      ['bytes=0-0', 'a', 1],
+      ['bytes=3-4', 'de', 2],
+      ['bytes=9-', '', 0],
+    ]) {
+      const chunks = ['abc', 'def', 'ghi']
+      const pull = vi.fn((controller) => controller.enqueue(new TextEncoder().encode(chunks.shift())))
+      const cancel = vi.fn()
+      const saved = new Response(new ReadableStream({ pull, cancel }, { highWaterMark: 0 }), {
+        headers: { 'Content-Length': '9' },
+      })
+      vi.spyOn(saved, 'arrayBuffer').mockRejectedValue(new Error('whole-track read'))
+      const part = await cachedAudioResponse(saved, range)
+      expect(part.status).toBe(reads ? 206 : 416)
+      expect(await part.text()).toBe(expected)
+      expect(pull).toHaveBeenCalledTimes(reads)
+      expect(cancel).toHaveBeenCalledOnce()
+    }
+  })
+
   it.each([
     ['bytes=2-5', '2345'],
     ['bytes=7-', '789'],

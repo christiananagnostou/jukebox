@@ -20,7 +20,11 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll([...SHELL_PATHS].map((path) => new Request(path, { cache: 'reload' }))))
+      .then((cache) =>
+        cache.addAll(
+          [...SHELL_PATHS].map((path) => new Request(new URL(path, self.location.origin), { cache: 'reload' }))
+        )
+      )
       .then(() => self.skipWaiting())
   )
 })
@@ -98,7 +102,19 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return
   if (SHELL_PATHS.has(url.pathname)) {
-    event.respondWith(networkWithFallback(event.request, CACHE_NAME, SHELL_PATHS.size))
+    event.respondWith(
+      (async () => {
+        // The active worker's HTML and lazy modules were installed as one build.
+        // An online host can already be serving the next build before its worker installs.
+        let saved
+        try {
+          saved = await (await caches.open(CACHE_NAME)).match(url.pathname)
+        } catch {
+          /* An evicted shell can still load online. */
+        }
+        return saved ?? fetch(event.request)
+      })()
+    )
   } else if (/^\/(build|assets)\/[A-Za-z0-9_-]+\.(js|mjs|json|css)$/.test(url.pathname)) {
     event.respondWith(
       (async () => {

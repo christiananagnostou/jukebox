@@ -121,9 +121,9 @@ export default component$(() => {
       if (musicFolder) {
         try {
           const snapshot = await invoke<SettingsSnapshot>('set_settings', {
-            settings: { ...store.settings, musicFolder },
+            settings: { musicFolder },
           })
-          store.settings = snapshot.settings
+          store.settings.musicFolder = snapshot.settings.musicFolder
           store.bootstrap.settingsWarning = snapshot.warning?.message || ''
         } catch {
           store.bootstrap.settingsWarning = SETTINGS_SAVE_ERROR_MESSAGE

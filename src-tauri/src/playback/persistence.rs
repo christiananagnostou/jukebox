@@ -282,6 +282,46 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_delivery_order_never_rewinds_the_restored_occurrence_or_position() {
+        tauri::async_runtime::block_on(async {
+            let (_, repository) = repository().await;
+            for order in [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ] {
+                repository.discard().await.unwrap();
+                for version in order {
+                    let mut draft =
+                        serde_json::to_value(populated_snapshot(version + 10, false)).unwrap();
+                    draft["positionMs"] = json!(version * 5_000);
+                    draft["queue"] = json!([
+                        {"entryId":"first","trackId":"two"},
+                        {"entryId":format!("repeat-{version}"),"trackId":"two"}
+                    ]);
+                    repository
+                        .save(&serde_json::from_value(draft).unwrap())
+                        .await
+                        .unwrap();
+                }
+                let restored =
+                    serde_json::to_value(repository.load().await.unwrap().unwrap()).unwrap();
+                assert_eq!(restored["revision"], 13);
+                assert_eq!(restored["positionMs"], 10_000);
+                assert_eq!(restored["status"], "paused");
+                assert_eq!(restored["queue"][1]["entryId"], "repeat-2");
+                assert_eq!(
+                    restored["queue"][0]["trackId"],
+                    restored["queue"][1]["trackId"]
+                );
+            }
+        });
+    }
+
+    #[test]
     fn malformed_unknown_or_constraint_violating_rows_fail_closed() {
         tauri::async_runtime::block_on(async {
             let (pool, repository) = repository().await;

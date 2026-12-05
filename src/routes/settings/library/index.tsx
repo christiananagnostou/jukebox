@@ -3,7 +3,7 @@ import { Link, type DocumentHead } from '@builder.io/qwik-city'
 import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
 
-import type { Settings, SettingsSnapshot } from '~/App'
+import type { PreferenceChanges, SettingsSnapshot } from '~/App'
 import { JellyfinConnection } from '~/components/settings/JellyfinConnection'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { pickMusicFolders } from '~/services/dialog-client'
@@ -79,10 +79,10 @@ export default component$(() => {
     })
   })
 
-  const saveSettings = $(async (settings: Settings): Promise<boolean> => {
+  const saveSettings = $(async (settings: PreferenceChanges): Promise<boolean> => {
     try {
       const snapshot = await invoke<SettingsSnapshot>('set_settings', { settings })
-      store.settings = snapshot.settings
+      Object.assign(store.settings, settings)
       store.bootstrap.settingsWarning = snapshot.warning?.message || ''
       return true
     } catch (error) {
@@ -92,7 +92,7 @@ export default component$(() => {
   })
 
   const registerFolder = $(async (path: string) => {
-    if (!(await saveSettings({ ...store.settings, musicFolder: path }))) return
+    if (!(await saveSettings({ musicFolder: path }))) return
     const root = await addLibraryRoot(path)
     state.roots = [...state.roots.filter((item) => item.id !== root.id), root]
     state.error = ''
@@ -205,7 +205,7 @@ export default component$(() => {
               const collapseDuplicateCopies = !store.settings.collapseDuplicateCopies
               state.savingDisplay = true
               state.error = ''
-              if (!(await saveSettings({ ...store.settings, collapseDuplicateCopies })))
+              if (!(await saveSettings({ collapseDuplicateCopies })))
                 input.checked = store.settings.collapseDuplicateCopies
               state.savingDisplay = false
             }}

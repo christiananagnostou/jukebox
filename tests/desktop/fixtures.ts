@@ -265,7 +265,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'get_settings':
             return { settings }
           case 'set_settings':
-            settings = args.settings
+            settings = { ...settings, ...(args.settings as Record<string, unknown>) }
             localStorage.setItem(settingsKey, JSON.stringify(settings))
             return { settings }
           case 'list_library_roots':

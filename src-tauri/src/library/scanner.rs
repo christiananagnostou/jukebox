@@ -126,16 +126,32 @@ impl ScannerService {
     }
 
     pub async fn recover_interrupted(&self) -> Result<(), LibraryError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|_| LibraryError::database())?;
+        sqlx::query(
+            "DELETE FROM library_scan_files WHERE scan_id IN (
+                SELECT id FROM library_scans WHERE status IN ('pending', 'running')
+             )",
+        )
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| LibraryError::database())?;
         sqlx::query(
             "UPDATE library_scans
              SET status = 'interrupted', completed_at = CURRENT_TIMESTAMP,
                  error_summary = 'The application stopped before discovery completed.'
              WHERE status IN ('pending', 'running')",
         )
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-        Ok(())
+        transaction
+            .commit()
+            .await
+            .map_err(|_| LibraryError::database())
     }
 
     pub(crate) async fn begin(
@@ -496,7 +512,18 @@ impl ScannerService {
         .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-        if settled.rows_affected() == 1 && status != "completed" {
+        if settled.rows_affected() == 1 && status == "completed" {
+            // Preparation can only start from the newest completed scan of this root.
+            // Retain the small diagnostic records and any preparation still reading its rows.
+            sqlx::query(
+                "DELETE FROM library_scan_files WHERE scan_id IN (
+                   SELECT old.id FROM library_scans old JOIN library_scans current ON old.root_id=current.root_id
+                   WHERE current.id=? AND old.id<current.id
+                     AND NOT EXISTS (SELECT 1 FROM library_reconciliations r WHERE r.scan_id=old.id
+                                     AND r.status IN ('pending','preparing','applying'))
+                 )"
+            ).bind(scan_id).execute(&mut *transaction).await.map_err(|_| LibraryError::database())?;
+        } else if settled.rows_affected() == 1 {
             let cleanup = sqlx::query("DELETE FROM library_scan_files WHERE scan_id = ?")
                 .bind(scan_id)
                 .execute(&mut *transaction)

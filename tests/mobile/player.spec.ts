@@ -4,6 +4,31 @@ test.afterEach(async ({ request }) => {
   await request.post('/test/network?offline=0')
   await request.post('/test/large-library?enabled=0')
 })
+test('keeps Now Playing reachable by keyboard at narrow, phone and desktop widths', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/')
+  await page.locator('.album-item').filter({ hasText: 'Together' }).click()
+  await page.locator('[data-track-id="0"]').click()
+  const opener = page.locator('#open-player')
+  const sheet = page.locator('#now-playing-panel')
+  for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {
+    await page.setViewportSize({ width, height })
+    await expect(opener).toBeInViewport()
+    await opener.focus()
+    await page.keyboard.press('Enter')
+    await expect(sheet).toBeVisible()
+    expect(await sheet.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      return rect.left >= 0 && rect.right <= innerWidth + 1 && element.scrollWidth <= element.clientWidth + 1
+    })).toBe(true)
+    await expect(sheet.locator('[data-transport="toggle"]')).toBeInViewport()
+    expect(await sheet.locator('#seek').evaluate((control) => control.getBoundingClientRect().height)).toBeGreaterThanOrEqual(54)
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+    await expect(opener).toBeFocused()
+  }
+})
+
 test('Qwik resumes under strict CSP, navigates without replacing audio, and retains controls', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))

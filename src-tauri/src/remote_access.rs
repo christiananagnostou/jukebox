@@ -5,7 +5,7 @@ use crate::library::{
     ArtistPage as LibraryArtistPage, LibraryError, LibraryState, TrackQuery as LibraryTrackQuery,
     TrackSort, TrackSummary as LibraryTrackSummary, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE,
 };
-use crate::settings::{save_settings, AppState};
+use crate::settings::{persist_settings_update, save_settings, AppState};
 use axum::body::Body;
 use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::header::{
@@ -15,8 +15,10 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path as FilePath, PathBuf};
 use std::str::FromStr;
@@ -25,8 +27,9 @@ use std::time::Duration;
 use tauri::Manager;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::Mutex;
 use tokio_util::io::ReaderStream;
+use tokio_util::sync::CancellationToken;
 
 #[path = "remote_access/catalog_search.rs"]
 mod catalog_search;
@@ -55,7 +58,7 @@ struct RemoteAccessInner {
 }
 
 struct RemoteServerHandle {
-    shutdown: Option<oneshot::Sender<()>>,
+    shutdown: CancellationToken,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -288,89 +291,158 @@ impl IntoResponse for ApiError {
     }
 }
 
-impl RemoteAccessState {
-    pub async fn start(&self, app: tauri::AppHandle) -> Result<(), String> {
-        let mut inner = self.inner.lock().await;
-        if inner
-            .handle
-            .as_ref()
-            .is_some_and(|handle| !handle.task.is_finished())
-        {
-            return Ok(());
-        }
-
+impl RemoteServerHandle {
+    async fn start(app: tauri::AppHandle) -> Result<Self, String> {
         let diagnostics = app
             .try_state::<DiagnosticsState>()
             .map(|state| state.inner().clone());
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, REMOTE_ACCESS_PORT));
-        let listener = match tokio::net::TcpListener::bind(address).await {
-            Ok(listener) => listener,
-            Err(error) => {
-                if let Some(diagnostics) = &diagnostics {
-                    diagnostics.record_error("remote_access", "bind_failed", "port=45321");
+        let listener = tokio::net::TcpListener::bind(address)
+            .await
+            .map_err(|error| {
+                if let Some(log) = &diagnostics {
+                    log.record_error("remote_access", "bind_failed", "port=45321");
                 }
-                let message = format!("Could not bind {address}: {error}");
-                inner.last_error = Some(message.clone());
-                return Err(message);
-            }
-        };
-        let state = HttpState::new(app)?;
-        let router = router(state);
-        let (shutdown, receiver) = oneshot::channel();
+                format!("Could not bind {address}: {error}")
+            })?;
+        let service = router(HttpState::new(app)?);
+        if let Some(log) = &diagnostics {
+            log.record_info("remote_access", "started", "port=45321");
+        }
+        Ok(Self::serve(listener, service, diagnostics))
+    }
 
-        let task_diagnostics = diagnostics.clone();
+    fn serve(
+        listener: tokio::net::TcpListener,
+        service: Router,
+        diagnostics: Option<DiagnosticsState>,
+    ) -> Self {
+        let shutdown = CancellationToken::new();
+        let service = service.layer(axum::middleware::from_fn_with_state(
+            shutdown.clone(),
+            respond_while_listening,
+        ));
+        let listener_shutdown = shutdown.clone();
         let task = tokio::spawn(async move {
-            let server = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = receiver.await;
-                })
+            let result = axum::serve(listener, service)
+                .with_graceful_shutdown(listener_shutdown.cancelled_owned())
                 .await;
-            if server.is_err() {
-                if let Some(diagnostics) = task_diagnostics {
-                    diagnostics.record_error("remote_access", "server_stopped", "port=45321");
+            if result.is_err() {
+                if let Some(log) = diagnostics {
+                    log.record_error("remote_access", "server_stopped", "port=45321");
                 }
             }
         });
+        Self { shutdown, task }
+    }
 
-        inner.last_error = None;
-        inner.handle = Some(RemoteServerHandle {
-            shutdown: Some(shutdown),
-            task,
-        });
-        if let Some(diagnostics) = diagnostics {
-            diagnostics.record_info("remote_access", "started", "port=45321");
+    async fn stop(mut self) {
+        self.shutdown.cancel();
+        if tokio::time::timeout(Duration::from_secs(2), &mut self.task)
+            .await
+            .is_err()
+        {
+            self.task.abort();
+            let _ = self.task.await;
+        }
+    }
+}
+
+async fn respond_while_listening(
+    State(stopped): State<CancellationToken>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let streaming = request.uri().path().ends_with("/stream");
+    let response = tokio::select! {
+        biased;
+        _ = stopped.cancelled() => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        response = next.run(request) => response,
+    };
+    if !streaming {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let chunks = body
+        .into_data_stream()
+        .take_until(stopped.cancelled_owned());
+    Response::from_parts(parts, Body::from_stream(chunks))
+}
+
+impl RemoteAccessState {
+    pub async fn restore(&self, app: tauri::AppHandle) -> Result<(), String> {
+        let mut inner = self.inner.lock().await;
+        // A user may already have disabled listening while startup was pending.
+        if remote_enabled(&app.state::<AppState>())? {
+            inner
+                .ensure_started(|| RemoteServerHandle::start(app))
+                .await?;
         }
         Ok(())
     }
 
-    async fn stop(&self) {
-        let handle = self.inner.lock().await.handle.take();
-        if let Some(mut handle) = handle {
-            if let Some(shutdown) = handle.shutdown.take() {
-                let _ = shutdown.send(());
+    async fn change_enabled<F: Future<Output = Result<RemoteServerHandle, String>>>(
+        &self,
+        enabled: bool,
+        start: impl FnOnce() -> F,
+        persist: impl FnOnce(bool) -> Result<(), String>,
+    ) -> Result<RemoteAccessStatus, String> {
+        let mut inner = self.inner.lock().await;
+        let started_here = if enabled {
+            inner.ensure_started(start).await?
+        } else {
+            false
+        };
+        if let Err(error) = persist(enabled) {
+            if started_here {
+                inner.stop().await;
             }
-            if tokio::time::timeout(Duration::from_secs(2), &mut handle.task)
+            return Err(error);
+        }
+        if !enabled {
+            inner.stop().await;
+            inner.last_error = None;
+        }
+        Ok(inner.status(enabled))
+    }
+}
+
+impl RemoteAccessInner {
+    async fn ensure_started<F: Future<Output = Result<RemoteServerHandle, String>>>(
+        &mut self,
+        start: impl FnOnce() -> F,
+    ) -> Result<bool, String> {
+        if self.running() {
+            return Ok(false);
+        }
+        self.handle = Some(
+            start()
                 .await
-                .is_err()
-            {
-                handle.task.abort();
-                let _ = handle.task.await;
-            }
+                .inspect_err(|err| self.last_error = Some(err.clone()))?,
+        );
+        self.last_error = None;
+        Ok(true)
+    }
+
+    async fn stop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.stop().await;
         }
     }
 
-    async fn status(&self, enabled: bool) -> RemoteAccessStatus {
-        let inner = self.inner.lock().await;
-        let running = inner
-            .handle
+    fn running(&self) -> bool {
+        self.handle
             .as_ref()
-            .is_some_and(|handle| !handle.task.is_finished());
+            .is_some_and(|handle| !handle.task.is_finished())
+    }
+
+    fn status(&self, enabled: bool) -> RemoteAccessStatus {
         RemoteAccessStatus {
             enabled,
-            running,
+            running: self.running(),
             port: REMOTE_ACCESS_PORT,
             url: format!("http://127.0.0.1:{REMOTE_ACCESS_PORT}"),
-            error: inner.last_error.clone(),
+            error: self.last_error.clone(),
         }
     }
 }
@@ -1043,17 +1115,21 @@ fn content_type(path: &FilePath) -> &'static str {
     }
 }
 
+fn remote_enabled(settings: &AppState) -> Result<bool, String> {
+    Ok(settings
+        .settings
+        .read()
+        .map_err(|error| error.to_string())?
+        .remote_access_enabled)
+}
+
 #[tauri::command]
 pub async fn get_remote_access_status(
     settings: tauri::State<'_, AppState>,
     remote: tauri::State<'_, RemoteAccessState>,
 ) -> Result<RemoteAccessStatus, String> {
-    let enabled = settings
-        .settings
-        .read()
-        .map_err(|error| error.to_string())?
-        .remote_access_enabled;
-    Ok(remote.status(enabled).await)
+    let inner = remote.inner.lock().await;
+    Ok(inner.status(remote_enabled(&settings)?))
 }
 
 #[tauri::command]
@@ -1063,34 +1139,20 @@ pub async fn set_remote_access_enabled(
     remote: tauri::State<'_, RemoteAccessState>,
     enabled: bool,
 ) -> Result<RemoteAccessStatus, String> {
-    if enabled {
-        remote.start(app.clone()).await?;
-    }
-
-    let updated = {
-        let current = settings
-            .settings
-            .read()
-            .map_err(|error| error.to_string())?;
-        let mut updated = current.clone();
-        updated.remote_access_enabled = enabled;
-        updated
-    };
-    if let Err(error) = save_settings(&app, &updated) {
-        if enabled {
-            remote.stop().await;
-        }
-        return Err(error);
-    }
-    *settings
-        .settings
-        .write()
-        .map_err(|error| error.to_string())? = updated;
-
-    if !enabled {
-        remote.stop().await;
-    }
-    Ok(remote.status(enabled).await)
+    remote
+        .change_enabled(
+            enabled,
+            || RemoteServerHandle::start(app.clone()),
+            |enabled| {
+                persist_settings_update(
+                    &settings,
+                    |next| next.remote_access_enabled = enabled,
+                    |next| save_settings(&app, next),
+                )
+                .map(|_| ())
+            },
+        )
+        .await
 }
 
 #[cfg(test)]
@@ -1105,6 +1167,95 @@ mod tests {
 
     fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
         tauri::async_runtime::block_on(future)
+    }
+
+    #[test]
+    fn listening_changes_serialize_and_failed_saves_roll_back_only_their_own_start() {
+        run_async(async {
+            use std::cell::Cell;
+            let remote = RemoteAccessState::default();
+            let persisted = Cell::new(false);
+            let save = |enabled| {
+                persisted.set(enabled);
+                Ok(())
+            };
+            let start = || async {
+                let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    .await
+                    .unwrap();
+                Ok(RemoteServerHandle::serve(listener, Router::new(), None))
+            };
+            let (release, blocked) = tokio::sync::oneshot::channel::<()>();
+            let enable = remote.change_enabled(
+                true,
+                || async {
+                    blocked.await.unwrap();
+                    start().await
+                },
+                save,
+            );
+            let disable = remote.change_enabled(false, start, save);
+            tokio::pin!(enable, disable);
+            assert!(futures_util::poll!(&mut enable).is_pending());
+            assert!(futures_util::poll!(&mut disable).is_pending());
+            release.send(()).unwrap();
+            assert!(enable.await.unwrap().running);
+            assert!(!disable.await.unwrap().running);
+            assert!(!persisted.get());
+
+            let fail = |_| Err("fixture write failed".to_owned());
+            assert!(remote.change_enabled(true, start, fail).await.is_err());
+            assert!(!remote.inner.lock().await.status(false).running);
+            assert!(
+                remote
+                    .change_enabled(true, start, save)
+                    .await
+                    .unwrap()
+                    .running
+            );
+            assert!(remote.change_enabled(true, start, fail).await.is_err());
+            assert!(remote.change_enabled(false, start, fail).await.is_err());
+            assert!(remote.inner.lock().await.status(persisted.get()).running);
+            assert!(persisted.get());
+            remote.change_enabled(false, start, save).await.unwrap();
+        });
+    }
+
+    #[test]
+    fn disabling_listening_finishes_an_active_stream_and_releases_the_port() {
+        run_async(async {
+            let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let route = Router::new().route(
+                "/song/stream",
+                get(|| async {
+                    let first = futures_util::stream::once(async {
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"audio"))
+                    });
+                    Body::from_stream(first.chain(futures_util::stream::pending()))
+                }),
+            );
+            let handle = RemoteServerHandle::serve(listener, route, None);
+            let mut response = reqwest::get(format!("http://{address}/song/stream"))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.chunk().await.unwrap().as_deref(),
+                Some(b"audio".as_slice())
+            );
+            handle.stop().await;
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), response.chunk())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .is_none()
+            );
+            let rebound = tokio::net::TcpListener::bind(address).await.unwrap();
+            assert_eq!(rebound.local_addr().unwrap(), address);
+        });
     }
 
     fn test_path(label: &str) -> PathBuf {
@@ -1639,9 +1790,6 @@ mod tests {
         assert_eq!(png_dimensions(ICON_512), (512, 512));
         assert!(SERVICE_WORKER.contains("const BUILD_SHELL ="));
         assert!(SERVICE_WORKER.contains("/build/"));
-        assert!(SERVICE_WORKER.contains("new Request(path, { cache: 'reload' })"));
-        assert!(SERVICE_WORKER.contains("cachedAudioResponse"));
-        assert!(SERVICE_WORKER.contains("self.skipWaiting()"));
         for view in ["tracks", "albums", "artists"] {
             assert!(INDEX_HTML.contains(&format!("data-view=\"{view}\"")));
         }

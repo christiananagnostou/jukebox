@@ -45,6 +45,22 @@ describe('complete Jellyfin album playback', () => {
     expect(songs[0].visualsPath).toBe(item.artwork)
   })
 
+  it('refuses a changed total, an overfilled page, or an album beyond the native context bound', async () => {
+    for (const total of [1, 3]) {
+      const read = vi
+        .fn()
+        .mockResolvedValueOnce({ items: [track(0)], total: 2, revision: 5 })
+        .mockResolvedValueOnce({ items: [track(1)], total, revision: 5 })
+      await expect(loadJellyfinAlbum('a1', 'ab', '', read)).rejects.toThrow('changed')
+      expect(read).toHaveBeenCalledTimes(2)
+    }
+    const impossible = vi.fn(async () => ({ items: [track(0), track(1)], total: 1 }))
+    await expect(loadJellyfinAlbum('a1', 'ab', '', impossible)).rejects.toThrow('changed')
+    const oversized = vi.fn(async () => ({ items: [track(0)], total: 10_001 }))
+    await expect(loadJellyfinAlbum('a1', 'ab', '', oversized)).rejects.toThrow('10,000')
+    expect(oversized).toHaveBeenCalledTimes(1)
+  })
+
   it('does not start stale playback when another selection supersedes an in-flight request', async () => {
     let cancelled = false
     const fetch = vi.fn(async () => {

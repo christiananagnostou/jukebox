@@ -152,7 +152,7 @@ fn main() {
                 let app_handle = app.handle().clone();
                 let remote_diagnostics = diagnostics.clone();
                 tauri::async_runtime::spawn(async move {
-                    if remote_access.start(app_handle).await.is_err() {
+                    if remote_access.restore(app_handle).await.is_err() {
                         remote_diagnostics.record_error("remote_access", "startup_failed", "");
                     }
                 });

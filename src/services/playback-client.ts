@@ -1,5 +1,7 @@
 import { invoke } from '~/services/native-command'
 
+export const MAX_PLAYBACK_CONTEXT_TRACKS = 10_000
+
 export type PlaybackErrorCode = 'decoder' | 'output' | 'unavailable' | 'unknown'
 export type PlaybackStatus = 'stopped' | 'paused' | 'playing'
 

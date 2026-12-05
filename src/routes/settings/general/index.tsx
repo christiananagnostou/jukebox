@@ -1,7 +1,7 @@
 import { $, component$, useContext, useStore } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
 
-import type { Settings, SettingsSnapshot } from '~/App'
+import type { PreferenceChanges, SettingsSnapshot } from '~/App'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
@@ -12,13 +12,13 @@ export default component$(() => {
   const store = useContext(StoreContext)
   const state = useStore({ busy: false, error: '' })
 
-  const saveSettings = $(async (settings: Settings) => {
+  const saveSettings = $(async (settings: PreferenceChanges) => {
     if (state.busy) return
     state.busy = true
     state.error = ''
     try {
       const snapshot = await invoke<SettingsSnapshot>('set_settings', { settings })
-      store.settings = snapshot.settings
+      Object.assign(store.settings, settings)
       store.bootstrap.settingsWarning = snapshot.warning?.message || ''
     } catch (error) {
       state.error = getErrorMessage(error)
@@ -51,7 +51,7 @@ export default component$(() => {
             aria-busy={state.busy}
             disabled={state.busy}
             data-checked={store.settings.closeOnX ? 'true' : 'false'}
-            onClick$={() => saveSettings({ ...store.settings, closeOnX: !store.settings.closeOnX })}
+            onClick$={() => saveSettings({ closeOnX: !store.settings.closeOnX })}
           >
             <span aria-hidden="true" />
             <span class="sr-only">Close app when the window closes</span>

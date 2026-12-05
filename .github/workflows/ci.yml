@@ -34,6 +34,8 @@ jobs:
         run: npm run fmt.check
       - name: Public source portability
         run: npm run check:public-source
+      - name: Historical acceptance census and design integrity
+        run: python3 audits/2026-12-guidance/verify_acceptance.py
       - name: App packaging and identity boundary
         run: npm run check:app-identity
       - name: Desktop security boundary

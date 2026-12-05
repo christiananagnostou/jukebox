@@ -1656,7 +1656,22 @@ impl JellyfinState {
             artwork.permits_album(&key)
         };
         let headers = HeaderMap::new();
-        let response = if granted {
+        let response = if granted || version.is_some() {
+            if let Some(tag) = version.filter(|_| !granted) {
+                // A stale list can outlive its artwork grant. Validate the current album tag
+                // before putting any bytes under that version's cache key.
+                self.finish(&s, Self::require_music_root(&s, library).await)
+                    .await?;
+                let album = self
+                    .finish(
+                        &s,
+                        Self::media_item(&s, library, item_id, "MusicAlbum", true).await,
+                    )
+                    .await?;
+                if album.image_tags.and_then(|tags| tags.primary).as_deref() != Some(tag) {
+                    return Err(JellyfinError::missing());
+                }
+            }
             self.fetch_media(&s, Self::cover_request(&s, item_id, version)?, &headers)
                 .await?
         } else {

@@ -69,6 +69,8 @@ export interface SettingsWarning {
   message: string
 }
 
+export type PreferenceChanges = Partial<Omit<Settings, 'remoteAccessEnabled'>>
+
 export interface SettingsSnapshot {
   settings: Settings
   warning?: SettingsWarning | null
