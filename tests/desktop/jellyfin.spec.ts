@@ -225,3 +225,15 @@ test('recovers a truncated Jellyfin stream at its checkpoint and preserves it if
   expect(calls.filter(({ command, args }) => command === 'dispatch_playback_command' &&
     (args.request as { command: { type: string } }).command.type === 'ended')).toHaveLength(0)
 })
+
+test('finishes an overlong Jellyfin stream at the catalog duration', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, transcodedJellyfin: true, jellyfinDurationMs: 1500 })
+  await page.goto('/songs/')
+  await page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true }).click()
+  const slider = page.getByRole('slider', { name: 'Playback position' })
+  await expect(slider).toHaveAttribute('max', '1.5')
+  const completions = async () => (await recordedCalls(page)).filter(({ command, args }) =>
+    command === 'dispatch_playback_command' && (args.request as { command: { type: string } }).command.type === 'ended'
+  ).length
+  await expect.poll(completions, { timeout: 8000 }).toBe(1)
+})

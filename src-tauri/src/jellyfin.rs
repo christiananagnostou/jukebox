@@ -388,13 +388,30 @@ struct Item {
     image_tags: Option<ImageTags>,
     provider_ids: Option<HashMap<String, Option<String>>>,
 }
+fn streams_original_audio(container: &str) -> bool {
+    container.split(',').any(|alias| {
+        ["mp3", "mp4", "m4a", "aac", "flac", "wav"]
+            .iter()
+            .any(|format| alias.trim().eq_ignore_ascii_case(format))
+    })
+}
+
+impl MusicItem {
+    pub(crate) fn from_catalog(metadata: &str) -> serde_json::Result<Self> {
+        let mut item: Self = serde_json::from_str(metadata)?;
+        if let Some(audio) = &mut item.audio {
+            // Older snapshots classified FFmpeg's comma-separated container aliases as transcodes.
+            audio.transcodes = !streams_original_audio(&item.codec);
+        }
+        Ok(item)
+    }
+}
+
 impl Item {
     fn streams_original_audio(&self) -> bool {
-        self.container.as_deref().is_some_and(|container| {
-            ["mp3", "m4a", "aac", "flac", "wav"]
-                .iter()
-                .any(|kind| container.eq_ignore_ascii_case(kind))
-        })
+        self.container
+            .as_deref()
+            .is_some_and(streams_original_audio)
     }
 
     fn parent_or_self_id(&self) -> &str {
@@ -1756,8 +1773,10 @@ impl JellyfinState {
             return Err(JellyfinError::invalid());
         }
         let session = self.session(false).await?;
-        self.media_for_session(&session, id, MediaRequest::Audio(request), headers)
-            .await
+        let response = self
+            .media_for_session(&session, id, MediaRequest::Audio(request), headers)
+            .await?;
+        audio_resume_response(response, headers)
     }
 
     async fn media_for_session(
@@ -1897,6 +1916,63 @@ impl JellyfinState {
                     .take_until(s.cancel.clone().cancelled_owned()),
             ))
             .map_err(|_| JellyfinError::unavailable())
+    }
+}
+
+// A progressive encoder can answer a reconnect with the beginning of the song.
+// Let the player recover by timestamp instead of feeding those bytes to the decoder.
+fn audio_resume_response(
+    response: Response,
+    headers: &HeaderMap,
+) -> Result<Response, JellyfinError> {
+    if !response.status().is_success() {
+        return Ok(response);
+    }
+    let Some((start, suffix)) = headers
+        .get("range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|range| range.strip_prefix("bytes="))
+        .and_then(|range| range.split_once('-'))
+    else {
+        return Ok(response);
+    };
+    let start = start.parse::<u64>().ok();
+    if start == Some(0) {
+        return Ok(response);
+    }
+    let range = response
+        .headers()
+        .get("content-range")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|range| range.strip_prefix("bytes "))
+        .and_then(|range| range.split_once('/'));
+    let matches = range.is_some_and(|(interval, total)| {
+        let Some((first, last)) = interval.split_once('-') else {
+            return false;
+        };
+        let Ok(first) = first.parse::<u64>() else {
+            return false;
+        };
+        if let Some(start) = start {
+            return first == start;
+        }
+        match (
+            suffix.parse::<u64>(),
+            total.parse::<u64>(),
+            last.parse::<u64>(),
+        ) {
+            (Ok(length), Ok(total), Ok(last)) => {
+                length > 0
+                    && total.checked_sub(1) == Some(last)
+                    && first == total.saturating_sub(length)
+            }
+            _ => false,
+        }
+    });
+    if response.status() == StatusCode::PARTIAL_CONTENT && matches {
+        Ok(response)
+    } else {
+        Err(JellyfinError::unavailable())
     }
 }
 

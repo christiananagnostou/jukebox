@@ -21,6 +21,7 @@ struct Fixture {
     index_revoked: Arc<AtomicBool>,
     index_track_reads: Arc<std::sync::Mutex<Vec<(usize, bool)>>>,
     stream_sessions: Arc<std::sync::Mutex<Vec<String>>>,
+    audio_container: Arc<std::sync::Mutex<Option<String>>>,
     calls: Arc<std::sync::Mutex<Vec<String>>>,
 }
 async fn endpoint(
@@ -110,6 +111,7 @@ async fn endpoint(
                 "Artists": ["Synthetic artist"],
                 "ArtistItems": if kind == "Audio" { Some(serde_json::json!([{"Id":"ac","Name":"Synthetic artist"}])) } else { None },
                 "AlbumArtists": if kind == "MusicAlbum" { Some(serde_json::json!([{"Id":"ac","Name":"Synthetic artist"}])) } else { None },
+                "Container": f.audio_container.lock().unwrap().clone(),
                 "RunTimeTicks": 1200000000u64,
                 "IndexNumber": 1,
                 "ProductionYear": 2001,
@@ -123,6 +125,11 @@ async fn endpoint(
         }
         "/Items/cf/Ancestors" => StatusCode::NOT_FOUND.into_response(),
         "/Items/cd/Ancestors" => Json(serde_json::json!([{"Id":"a1"}])).into_response(),
+        "/Audio/aa/stream" => {
+            assert_eq!(q.get("Static").map(String::as_str), Some("true"));
+            assert_eq!(headers["range"], "bytes=4-");
+            (StatusCode::PARTIAL_CONTENT, [("content-type","audio/mp4"),("content-range","bytes 4-9/10")], "456789").into_response()
+        }
         "/Audio/aa/stream.mp3" => {
             assert_eq!(headers["accept-encoding"], "identity");
             if let Some(session) = q.get("PlaySessionId") {
@@ -1935,6 +1942,60 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
             "item_missing"
         );
         task.abort();
+    });
+}
+
+#[test]
+fn mp4_aliases_use_original_audio_and_repair_old_catalog_timelines() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, server) = fixture(false).await;
+        let container = "mov,mp4,m4a,3gp,3g2,mj2";
+        *fixture.audio_container.lock().unwrap() = Some(container.into());
+        let session = state.session(false).await.unwrap();
+        let id = session.identity("a1", "aa");
+        let item = state
+            .query(tracks("a1"), false)
+            .await
+            .unwrap()
+            .items
+            .pop()
+            .unwrap();
+        assert!(!item.audio.as_ref().unwrap().transcodes);
+        let mut legacy = serde_json::to_value(item).unwrap();
+        legacy["audio"]["transcodes"] = true.into();
+        assert!(
+            !MusicItem::from_catalog(&legacy.to_string())
+                .unwrap()
+                .audio
+                .unwrap()
+                .transcodes
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("range", "bytes=4-".parse().unwrap());
+        let resumed = state
+            .desktop_audio(&id, DesktopAudioRequest::default(), &headers)
+            .await
+            .unwrap();
+        assert_eq!(resumed.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(to_bytes(resumed.into_body(), 64).await.unwrap(), "456789");
+        *fixture.audio_container.lock().unwrap() = Some("aiff".into());
+        // The synthetic progressive encoder restarts at byte zero for this request.
+        assert!(state
+            .desktop_audio(&id, DesktopAudioRequest::default(), &headers)
+            .await
+            .is_err());
+        assert!(state
+            .desktop_audio(
+                &id,
+                DesktopAudioRequest {
+                    start_ms: Some(20_000),
+                    ..Default::default()
+                },
+                &headers
+            )
+            .await
+            .is_err());
+        server.abort();
     });
 }
 

@@ -32,6 +32,7 @@ type DesktopFixtureOptions = {
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
+  jellyfinDurationMs?: number
   truncatedJellyfinLoads?: number
   searchMetadata?: boolean
   groupedCopies?: boolean
@@ -84,7 +85,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
   await page.addInitScript((options) => {
     const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections, providerPlaylists, transcodedJellyfin } =
       options
-    const audioTimeline = transcodedJellyfin ? { audio: { durationMs: 30_000, transcodes: true } } : {}
+    const audioTimeline = transcodedJellyfin
+      ? { audio: { durationMs: options.jellyfinDurationMs ?? 30_000, transcodes: true } }
+      : {}
     if (transcodedJellyfin) {
       window.Audio = new Proxy(window.Audio, {
         construct(Audio, args: [string?]) {
@@ -334,7 +337,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               playback.context.order.push(...command.trackIds.map((_, index) => length + index))
               playback.context.trackIds.push(...command.trackIds)
             }
-            if (command.type === 'next') {
+            if (command.type === 'next' || command.type === 'ended') {
               const cursor = (playback.context.cursor ?? -1) + 1
               const contextIndex = playback.context.order[cursor]
               if (contextIndex !== undefined) {

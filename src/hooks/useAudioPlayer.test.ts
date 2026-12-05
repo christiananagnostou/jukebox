@@ -1396,6 +1396,26 @@ describe('Jellyfin playback interruptions', () => {
     expect(store.playback.isPaused).toBe(false)
   })
 
+  it.each([true, false])('bounds an overlong Jellyfin clock and advances once (transcoded %s)', async (transcodes) => {
+    const track = { ...remote, jellyfinAudio: { durationMs: 229_459, transcodes } }
+    const { controller, store, bridge, transport } = setup(playbackStore([track, next]))
+    await controller.initialize()
+    await controller.playTracks([track, next], 0)
+    const cleanup = bindPlaybackEvents(store, transport, controller)
+    transport.currentTime = 229.6
+    transport.emit('timeupdate')
+    expect(store.playback.currentTime).toBe(229.459)
+    transport.currentTime = 664
+    transport.emit('timeupdate')
+    transport.emit('durationchange')
+    transport.emit('ended')
+    await flushPromises()
+    expect(bridge.commands.filter((command) => command.type === 'ended')).toHaveLength(1)
+    expect(store.playback.current?.id).toBe(next.id)
+    expect(store.playback.currentTime).toBe(0)
+    cleanup()
+  })
+
   it('still repeats from the beginning after the expected end', async () => {
     const { controller, store, transport } = setup(playbackStore([remote]))
     await controller.initialize()
