@@ -18,7 +18,10 @@ import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
 import TrackMetadataCells from '~/components/library/TrackMetadataCells'
 import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
-import JellyfinPlaylistIndex from '~/components/playlists/JellyfinPlaylistIndex'
+import PlaylistIndex from '~/components/playlists/PlaylistIndex'
+import PlaylistEntryActions from '~/components/playlists/PlaylistEntryActions'
+import PlaylistTrackSearch from '~/components/playlists/PlaylistTrackSearch'
+import { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
 import JellyfinPlaylistView from '~/components/playlists/JellyfinPlaylistView'
 import M3uImportView from '~/components/playlists/M3uImportView'
 import SmartPlaylistView from '~/components/playlists/SmartPlaylistView'
@@ -49,14 +52,12 @@ import {
   duplicatePlaylist,
   getPlaylistPlayback,
   isManualPlaylistKind,
-  playlistAt,
   type PlaylistCatalogState,
   type PlaylistEntry,
   playlistEntryAt,
   PlaylistEntryPager,
   PLAYLIST_ENTRY_PAGE_SIZE,
   playlistErrorMessage,
-  PlaylistPager,
   type PlaylistSummary,
   removePlaylistEntries,
   renamePlaylist,
@@ -65,7 +66,6 @@ import {
 } from '~/services/playlist-client'
 import { StoreActionsContext, StoreContext } from '../layout'
 
-const PLAYLIST_ROW_HEIGHT = 44
 const ENTRY_ROW_HEIGHT = 52
 function catalogState<Item>(): PlaylistCatalogState<Item> {
   return { error: '', pages: {}, status: 'loading', total: 0 }
@@ -74,9 +74,8 @@ function catalogState<Item>(): PlaylistCatalogState<Item> {
 export default component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
-  const playlists = useStore(catalogState<PlaylistSummary>())
+  const catalog = usePlaylistCatalog()
   const entries = useStore(catalogState<PlaylistEntry>())
-  const playlistPager = useSignal<NoSerialize<PlaylistPager>>()
   const entryPager = useSignal<NoSerialize<PlaylistEntryPager>>()
   const entryRange = useSignal({ start: 0, end: 0 })
   const retainedRemoteIds = useComputed$(() =>
@@ -94,7 +93,6 @@ export default component$(() => {
     return ids
   })
   const remote = useJellyfinTrackMetadata(retainedRemoteIds, visibleRemoteIds)
-  const nameSearch = useSignal('')
   const entrySearch = useSignal('')
   const exportSummaryRef = useSignal<HTMLElement>()
   const exportPreview = useSignal<{ playlistId: string; summary: M3uExportResult }>()
@@ -112,34 +110,19 @@ export default component$(() => {
     selectedBuiltIn: '' as '' | BuiltInCollectionKind,
     selectedId: '',
     selectedKind: '' as '' | PlaylistSummary['kind'] | 'jellyfin',
+    selectedGeneration: -1,
     selectedName: '',
     smartCreating: false,
   })
 
   useVisibleTask$(({ cleanup }) => {
-    const playlistsController = new PlaylistPager(playlists)
     const entriesController = new PlaylistEntryPager(entries)
-    playlistPager.value = noSerialize(playlistsController)
     entryPager.value = noSerialize(entriesController)
 
     cleanup(() => {
-      playlistsController.dispose()
       entriesController.dispose()
-      playlistPager.value = undefined
       entryPager.value = undefined
     })
-  })
-
-  useTask$(({ track, cleanup }) => {
-    const controller = track(() => playlistPager.value)
-    const preference = track(() => store.musicSources.preference.state)
-    const scope = track(() => musicScope(store.musicSources))
-    const q = track(() => nameSearch.value.trim())
-    if (!controller || preference !== 'ready') return
-    const sourceIds = scope.kind === 'selected' ? [...scope.sourceIds] : undefined
-    const next = q ? setTimeout(() => void controller.reset({ q, sourceIds }), LIBRARY_SEARCH_DELAY_MS) : undefined
-    if (!q) void controller.reset({ sourceIds })
-    else cleanup(() => clearTimeout(next))
   })
 
   useTask$(({ track }) => {
@@ -191,12 +174,29 @@ export default component$(() => {
     state.smartCreating = false
     state.selectedId = playlist.id
     state.selectedKind = playlist.kind
+    state.selectedGeneration = store.musicSources.jellyfin.generation
     state.selectedName = playlist.name
     state.renameName = playlist.name
   })
 
+  useTask$(({ track }) => {
+    const kind = track(() => state.selectedKind)
+    const access = track(() => catalog.access.value)
+    const generation = track(() => store.musicSources.jellyfin.generation)
+    if (kind === 'jellyfin' && (access === 'hidden' || generation !== state.selectedGeneration)) {
+      state.selectedId = ''
+      state.selectedKind = ''
+      state.selectedName = ''
+    }
+  })
+
+  const jellyfinPlaylistRenamed = $(async (id: string, name: string) => {
+    if (state.selectedId === id && state.selectedKind === 'jellyfin') state.selectedName = name
+    await catalog.reloadServer()
+  })
+
   const jellyfinPlaylistCopied = $(async (playlist: PlaylistSummary, copiedFrom: string) => {
-    void playlistPager.value?.reload()
+    void catalog.reloadSaved()
     if (state.selectedKind !== 'jellyfin' || state.selectedId !== copiedFrom) return
     await selectPlaylist(playlist)
     state.notice = `Copied ${playlist.entryCount} ${playlist.entryCount === 1 ? 'track' : 'tracks'} from Jellyfin.`
@@ -234,13 +234,13 @@ export default component$(() => {
     state.selectedKind = 'smart'
     state.selectedName = playlist.name
     state.notice = `Created ${playlist.name}.`
-    await playlistPager.value?.reload()
+    await catalog.reloadSaved()
   })
 
   const smartPlaylistUpdated = $(async (playlist: PlaylistSummary) => {
     state.selectedName = playlist.name
     state.notice = `Updated ${playlist.name}.`
-    await playlistPager.value?.reload()
+    await catalog.reloadSaved()
   })
 
   const smartPlaylistDeleted = $(async () => {
@@ -249,7 +249,7 @@ export default component$(() => {
     state.selectedKind = ''
     state.selectedName = ''
     state.notice = `Deleted ${deletedName}.`
-    await playlistPager.value?.reload()
+    await catalog.reloadSaved()
   })
 
   const beginM3uImport = $(async () => {
@@ -289,7 +289,7 @@ export default component$(() => {
     state.notice = `Imported ${result.playlist.entryCount} ${result.playlist.entryCount === 1 ? 'track' : 'tracks'}${
       result.skippedEntries ? ` and skipped ${result.skippedEntries}` : ''
     }.`
-    await playlistPager.value?.reload()
+    await catalog.reloadSaved()
   })
 
   const m3uImportDiscarded = $(() => {
@@ -314,7 +314,7 @@ export default component$(() => {
       state.selectedName = created.name
       state.renameName = created.name
       state.notice = `Created ${created.name}.`
-      await playlistPager.value?.reload()
+      await catalog.reloadSaved()
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not create that playlist.')
     } finally {
@@ -334,7 +334,7 @@ export default component$(() => {
       state.renameName = renamed.name
       state.editing = false
       state.notice = `Renamed playlist to ${renamed.name}.`
-      await playlistPager.value?.reload()
+      await catalog.reloadSaved()
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not rename that playlist.')
     } finally {
@@ -356,7 +356,7 @@ export default component$(() => {
       state.renameName = ''
       state.confirmDelete = false
       state.notice = `Deleted ${deletedName}.`
-      await playlistPager.value?.reload()
+      await catalog.reloadSaved()
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not delete that playlist.')
     } finally {
@@ -379,7 +379,7 @@ export default component$(() => {
       state.selectedName = duplicated.name
       state.renameName = duplicated.name
       state.notice = `Created ${duplicated.name}.`
-      await playlistPager.value?.reload()
+      await catalog.reloadSaved()
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not duplicate that playlist.')
     } finally {
@@ -397,7 +397,7 @@ export default component$(() => {
       exportPreview.value = undefined
       await addPlaylistEntries(state.selectedId, [song.id])
       state.notice = `Added ${song.title}.`
-      await Promise.all([entryPager.value?.reload(), playlistPager.value?.reload()])
+      await Promise.all([entryPager.value?.reload(), catalog.reloadSaved()])
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not add that track.')
     } finally {
@@ -414,7 +414,7 @@ export default component$(() => {
       exportPreview.value = undefined
       await removePlaylistEntries(state.selectedId, [entry.id])
       state.notice = entry.title ? `Removed ${entry.title}.` : 'Removed Jellyfin track.'
-      await Promise.all([entryPager.value?.reload(), playlistPager.value?.reload()])
+      await Promise.all([entryPager.value?.reload(), catalog.reloadSaved()])
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not remove that playlist entry.')
     } finally {
@@ -524,6 +524,9 @@ export default component$(() => {
   return (
     <section class="desktop-page">
       <PageToolbar title="Playlists">
+        <button type="button" class="page-toolbar-button" onClick$={catalog.refresh}>
+          Refresh playlists
+        </button>
         <details class="page-toolbar-menu">
           <summary>New playlist</summary>
           <div class="page-toolbar-menu-options">
@@ -604,69 +607,16 @@ export default component$(() => {
               class={`${INPUT_CLASS} w-full`}
               aria-label="Search playlist names"
               placeholder="Search playlists"
-              value={nameSearch.value}
+              value={catalog.search.value}
               maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-              onInput$={(_, input) => (nameSearch.value = input.value)}
+              onInput$={(_, input) => (catalog.search.value = input.value)}
             />
           </div>
 
-          <details
-            class="playlist-section playlist-section-grow"
-            style={{ '--playlist-index-content-height': `${Math.max(2, playlists.total) * PLAYLIST_ROW_HEIGHT}px` }}
-            open
-          >
-            <summary class="playlist-section-summary">
-              <span>Your playlists</span>
-              <span class="playlist-section-count">{playlists.total.toLocaleString()}</span>
-              <span class="playlist-section-chevron" aria-hidden="true">
-                ›
-              </span>
-            </summary>
-            <div class="relative min-h-0 flex-1">
-              {playlists.status === 'ready' && playlists.total === 0 && (
-                <p class="p-4 text-sm leading-relaxed text-slate-400">
-                  {nameSearch.value || musicScope(store.musicSources).kind === 'selected'
-                    ? 'No playlists match.'
-                    : 'Create a playlist to collect tracks for later.'}
-                </p>
-              )}
-              {playlists.error && (
-                <p role="alert" class="m-3 border border-red-900 bg-red-950 p-3 text-sm text-red-200">
-                  {playlists.error}
-                </p>
-              )}
-              <VirtualList
-                numItems={playlists.total}
-                itemHeight={PLAYLIST_ROW_HEIGHT}
-                onRangeChange={$((startIndex, endIndex) => playlistPager.value?.ensureRange(startIndex, endIndex))}
-                renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-                  const playlist = playlistAt(playlists, index)
-                  if (!playlist) return <div style={{ ...style, height: `${PLAYLIST_ROW_HEIGHT}px` }} />
-                  const selected = playlist.id === state.selectedId
-                  return (
-                    <button
-                      key={playlist.id}
-                      class="desktop-list-row playlist-index-row"
-                      style={{ ...style, height: `${PLAYLIST_ROW_HEIGHT}px` }}
-                      onClick$={() => selectPlaylist(playlist)}
-                      disabled={busy.value}
-                      aria-label={playlist.kind === 'smart' ? playlist.name : `${playlist.name} ${playlist.entryCount}`}
-                      aria-current={selected ? 'page' : undefined}
-                    >
-                      <span class="truncate">{playlist.name}</span>
-                      <span class="flex shrink-0 items-center gap-2 text-xs tabular-nums text-slate-500">
-                        {playlist.kind !== 'smart' && playlist.entryCount}
-                        <MusicSourceIcon kind="local" />
-                      </span>
-                    </button>
-                  )
-                })}
-              />
-            </div>
-          </details>
-          <JellyfinPlaylistIndex
-            search={nameSearch.value}
+          <PlaylistIndex
+            catalog={catalog}
             selectedId={state.selectedId}
+            filtered={musicScope(store.musicSources).kind === 'selected'}
             disabled={busy.value}
             onSelect$={selectPlaylist}
           />
@@ -700,6 +650,7 @@ export default component$(() => {
               key={state.selectedId}
               playlist={{ id: state.selectedId, kind: 'jellyfin', name: state.selectedName }}
               onCopied$={jellyfinPlaylistCopied}
+              onRenamed$={jellyfinPlaylistRenamed}
             />
           ) : state.selectedKind === 'smart' ? (
             <SmartPlaylistView
@@ -711,18 +662,7 @@ export default component$(() => {
           ) : (
             <>
               <PageToolbar title={state.selectedName} secondary>
-                <input
-                  type="search"
-                  class={`${INPUT_CLASS} playlist-track-search`}
-                  aria-label="Search tracks in this playlist"
-                  placeholder="Find saved tracks"
-                  value={entrySearch.value}
-                  maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-                  onInput$={(_, input) => (entrySearch.value = input.value)}
-                />
-                <span class="tabular-nums">
-                  {entries.total} {entrySearch.value ? 'matches' : 'entries'}
-                </span>
+                <PlaylistTrackSearch search={entrySearch} count={entries.total} />
                 <details class="page-toolbar-menu">
                   <summary>Actions</summary>
                   <div class="page-toolbar-menu-options">
@@ -971,33 +911,15 @@ export default component$(() => {
                               {available ? 'Ready' : entry.availability === 'missing' ? 'Missing' : 'Offline'}
                             </span>
                           )}
-                          <span class="flex items-center gap-2">
-                            <button
-                              class="px-1 py-2 text-xs text-slate-400 hover:text-white disabled:opacity-30"
-                              onClick$={() => moveEntry(entry, 'up')}
-                              disabled={busy.value || Boolean(entrySearch.value) || index === 0}
-                              aria-label={`Move ${title} up`}
-                            >
-                              Up
-                            </button>
-                            <button
-                              class="px-1 py-2 text-xs text-slate-400 hover:text-white disabled:opacity-30"
-                              onClick$={() => moveEntry(entry, 'down')}
-                              disabled={busy.value || Boolean(entrySearch.value) || index === entries.total - 1}
-                              aria-label={`Move ${title} down`}
-                            >
-                              Down
-                            </button>
-                            <button
-                              class="px-1 py-2 text-xs text-slate-400 hover:text-red-300 disabled:opacity-40"
-                              onClick$={() => removeEntry(entry)}
-                              disabled={busy.value}
-                              aria-label={`Remove ${title} from ${state.selectedName}`}
-                              title="Remove entry"
-                            >
-                              Remove
-                            </button>
-                          </span>
+                          <PlaylistEntryActions
+                            title={title}
+                            playlist={state.selectedName}
+                            disabled={busy.value}
+                            canMoveUp={!entrySearch.value.trim() && index > 0}
+                            canMoveDown={!entrySearch.value.trim() && index < entries.total - 1}
+                            onMove$={(direction) => moveEntry(entry, direction)}
+                            onRemove$={() => removeEntry(entry)}
+                          />
                         </span>
                       </div>
                     )
@@ -1021,7 +943,7 @@ export const head: DocumentHead = {
   meta: [
     {
       name: 'description',
-      content: 'Create and manage local Jukebox playlists.',
+      content: 'Browse, play, and manage playlists across your music sources.',
     },
   ],
 }

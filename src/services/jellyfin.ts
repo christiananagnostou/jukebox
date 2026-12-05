@@ -10,6 +10,7 @@ import type {
   JellyfinQuery,
   JellyfinPage,
   JellyfinPlaylistDetail,
+  JellyfinPlaylistEdit,
   JellyfinPlaylistSummary,
 } from '~/jellyfin/model'
 import type { LiveOffsetPage } from './library-client'
@@ -76,21 +77,30 @@ export const jellyfinQuery = (query: JellyfinQuery) =>
   readSession(() => invoke<JellyfinPage>('jellyfin_query', { query }))
 export const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>
   readSession(() => invoke<JellyfinItem>('jellyfin_collection', { id, kind }))
-export async function listJellyfinPlaylists(
+export function listJellyfinPlaylists(
   query: PlaylistPageQuery & { q: string }
 ): Promise<LiveOffsetPage<JellyfinPlaylistSummary>> {
-  const page = await readSession(() =>
-    invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>>>('list_jellyfin_playlists', { query })
+  return readSession(() =>
+    jellyfinBrowseCache.playlistPage(query, async () => {
+      const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>>>('list_jellyfin_playlists', {
+        query: {},
+      })
+      return page.items.map((item) => ({ ...item, kind: 'jellyfin' }))
+    })
   )
-  return {
-    kind: 'live',
-    items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })),
-    itemIds: page.items.map(({ id }) => id),
-    total: page.total,
-  }
 }
 export const getJellyfinPlaylist = (id: string) =>
   readSession(() => invoke<JellyfinPlaylistDetail>('get_jellyfin_playlist', { id }))
+export const getJellyfinPlaylistEditAccess = (id: string) =>
+  readSession(() => invoke<{ name: string; canEdit: boolean }>('get_jellyfin_playlist_edit_access', { id }))
+export async function editJellyfinPlaylist(id: string, revision: string, edit: JellyfinPlaylistEdit): Promise<void> {
+  try {
+    await readSession(() => invoke<void>('edit_jellyfin_playlist', { id, revision, edit }))
+  } finally {
+    // A rename can reach the server even if its acknowledgement never reaches the page.
+    if (edit.kind === 'rename') jellyfinBrowseCache.clearPlaylists()
+  }
+}
 export const copyJellyfinPlaylist = (id: string, revision: string, name: string) =>
   readSession(() => invoke<PlaylistSummary>('copy_jellyfin_playlist', { id, revision, name }))
 export const jellyfinBrowseCache = new JellyfinBrowseCache(jellyfinQuery, jellyfinCollection)

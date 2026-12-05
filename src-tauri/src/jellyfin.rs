@@ -49,6 +49,7 @@ use credentials::{access, CredentialStore, OsCredentials};
 #[derive(Clone)]
 pub struct JellyfinState {
     connection: Arc<RwLock<Connection>>,
+    playlist_edits: Arc<Mutex<()>>,
     credentials: Arc<dyn CredentialStore>,
     aliases: JellyfinAliases,
     catalog: Option<catalog::Catalog>,
@@ -528,9 +529,16 @@ impl Session {
         self.base.join(path).map_err(|_| JellyfinError::invalid())
     }
     fn request(&self, path: &str) -> Result<reqwest::RequestBuilder, JellyfinError> {
+        self.request_with_method(reqwest::Method::GET, path)
+    }
+    fn request_with_method(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+    ) -> Result<reqwest::RequestBuilder, JellyfinError> {
         Ok(self
             .client
-            .get(self.url(path)?)
+            .request(method, self.url(path)?)
             .header("Authorization", self.authorization_header()))
     }
     fn source_id(&self, library: &str) -> String {
@@ -659,6 +667,7 @@ impl JellyfinState {
     fn with_credentials(credentials: Arc<dyn CredentialStore>, aliases: JellyfinAliases) -> Self {
         Self {
             connection: Arc::default(),
+            playlist_edits: Arc::default(),
             credentials,
             aliases,
             catalog: None,

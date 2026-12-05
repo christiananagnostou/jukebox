@@ -26,7 +26,7 @@ describe('Jellyfin playlist playback', () => {
     const tracks = { [first]: makeTrack(first, 'First song'), [second]: makeTrack(second, 'Second song') }
     for (let sequence = 0; sequence < rows.length ** 5; sequence += 1) {
       const entries = Array.from({ length: 5 }, (_, i) => rows[Math.floor(sequence / rows.length ** i) % rows.length])
-      const detail: JellyfinPlaylistDetail = { entries, tracks, revision: 'fixture' }
+      const detail: JellyfinPlaylistDetail = { entries, tracks, revision: 'fixture', canReorder: false }
       const expected = entries
         .map((entry, position) => ({ entry, position }))
         .filter(
@@ -49,6 +49,7 @@ describe('Jellyfin playlist playback', () => {
 
   it('searches the authorized metadata and keeps its original occurrence positions', () => {
     const detail = {
+      canReorder: false,
       entries: [...rows, rows[0]],
       tracks: { [first]: makeTrack(first, 'Ａudio'), [second]: makeTrack(second, 'Different song') },
       revision: 'fixture',

@@ -11,12 +11,19 @@ test('Jellyfin playlists load independently and play and copy the same authorize
   await expect.poll(async () => (await recordedCalls(page)).some(
     ({ command, done }) => command === 'list_jellyfin_playlists' && done === undefined
   )).toBe(true)
-  await expect(page.getByRole('button', { name: 'Local only 1', exact: true })).toBeEnabled()
+  const index = page.getByRole('region', { name: 'Your playlists', exact: true })
+  const local = index.getByRole('button', { name: 'Local only 1', exact: true })
+  await local.press('Enter')
+  await expect(page.getByRole('heading', { name: 'Local only', exact: true })).toBeVisible()
+  await expect(page.getByText(/Loading Jellyfin playlists/)).toHaveCount(0)
   await finishProviderPlaylists(page)
 
   const evening = page.getByRole('button', { name: 'Evening mix', exact: true })
   const search = page.getByRole('searchbox', { name: 'Search playlist names', exact: true })
   await expect(page.getByRole('button', { name: 'Restricted mix', exact: true })).toBeVisible()
+  await expect(index.getByRole('button', { name: 'Evening mix', exact: true })).toBeVisible()
+  await expect(local).toBeFocused()
+  await expect(local).toHaveAttribute('aria-current', 'page')
   await search.fill('evening')
   await expect(evening).toBeEnabled()
   await expect(page.getByRole('button', { name: 'Restricted mix', exact: true })).toHaveCount(0)
@@ -80,4 +87,123 @@ test('denial leaves Jellyfin connected and a changed copy can be reviewed again'
   await page.getByRole('button', { name: 'Reload playlist', exact: true }).click()
   await expect(form).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Copy to Jukebox', exact: true })).toBeEnabled()
+  await expect(page.getByText('Jellyfin · Read-only', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Edit playlist', exact: true })).toHaveCount(0)
+})
+
+test('an empty account settles once across visits and explicit refresh reads it again', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, holdProviderPlaylists: true })
+  await page.goto('/playlists/')
+  const index = page.getByRole('region', { name: 'Your playlists', exact: true })
+  const empty = index.getByText('Create a playlist to collect tracks for later.')
+  await expect(index.getByRole('status')).toHaveText('Loading playlists…')
+  await expect(empty).toHaveCount(0)
+  await expect(page.getByText(/Loading Jellyfin playlists/)).toHaveCount(0)
+  await finishProviderPlaylists(page)
+  await expect(empty).toBeVisible()
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  await nav.getByRole('link', { name: 'Albums', exact: true }).click()
+  await expect(index).toHaveCount(0)
+  await nav.getByRole('link', { name: 'Playlists', exact: true }).click()
+  await expect(empty).toBeVisible()
+  const reads = async () =>
+    (await recordedCalls(page)).filter(({ command }) => command === 'list_jellyfin_playlists').length
+  expect(await reads()).toBe(1)
+  await page.getByRole('button', { name: 'Refresh playlists', exact: true }).click()
+  await expect.poll(reads).toBe(2)
+  await expect(empty).toBeVisible()
+})
+
+test('a slow earlier search cannot replace a newer playlist result and a failed source can retry', async ({ page }) => {
+  await mockDesktop(page, {
+    exposeSources: true,
+    providerPlaylists: true,
+    mixedPlaylists: true,
+    holdProviderPlaylists: true,
+    failProviderListOnce: true,
+  })
+  await page.goto('/playlists/')
+  const index = page.getByRole('region', { name: 'Your playlists', exact: true })
+  await expect(index.getByRole('button', { name: 'Local only 1' })).toBeVisible()
+  await page.getByRole('searchbox', { name: 'Search playlist names' }).fill('evening')
+  await expect.poll(async () => (await recordedCalls(page)).some(
+    ({ command, args }) => command === 'list_playlists' && (args.query as { q?: string }).q === 'evening'
+  )).toBe(true)
+  await finishProviderPlaylists(page)
+  await expect(index.getByRole('alert')).toContainText('Jellyfin playlists are unavailable.')
+  await index.getByRole('button', { name: 'Retry Jellyfin' }).click()
+  await expect(index.getByRole('button', { name: 'Evening mix', exact: true })).toBeVisible()
+  await expect
+    .poll(
+      async () =>
+        (await recordedCalls(page)).filter(({ command }) => command === 'list_jellyfin_playlists').length
+    )
+    .toBe(2)
+  await expect(index.getByRole('button', { name: 'Restricted mix', exact: true })).toHaveCount(0)
+  await expect(index.getByRole('button', { name: 'Your playlists 1', exact: true })).toBeVisible()
+})
+
+test('edits an original in place and preserves the selected occurrence and authored order', async ({ page }) => {
+  await mockDesktop(page, {
+    exposeSources: true,
+    mixedPlaylists: true,
+    providerPlaylists: true,
+    editableProviderPlaylist: true,
+  })
+  await page.goto('/playlists/')
+  await page.getByRole('button', { name: 'Evening mix', exact: true }).press('Enter')
+  const detail = page.getByRole('region', { name: 'Evening mix', exact: true })
+  await detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true }).press('Enter')
+  await detail.getByRole('button', { name: 'Edit playlist', exact: true }).press('Enter')
+  await expect(detail.getByRole('button', { name: 'Add current track' })).toBeDisabled()
+  await detail.getByRole('button', { name: 'Move Track 1 up', exact: true }).last().press('Enter')
+  await expect(detail.getByRole('status')).toHaveText('Saved on Jellyfin.')
+  const remove = detail.getByRole('button', { name: 'Remove Track 2 from Evening mix', exact: true })
+  await expect(remove).toBeEnabled()
+  await remove.press('Enter')
+  await expect(detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true })).toHaveCount(0)
+  const add = detail.getByRole('button', { name: 'Add current track' })
+  await expect(add).toBeEnabled()
+  await add.press('Enter')
+  await expect(detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true })).toBeVisible()
+  const rename = detail.getByRole('form', { name: 'Rename Jellyfin playlist' })
+  await rename.getByRole('textbox', { name: 'Playlist name' }).fill('Evening original')
+  await rename.getByRole('button', { name: 'Save name' }).press('Enter')
+  await expect(page.getByRole('heading', { name: 'Evening original', exact: true })).toBeVisible()
+  await expect(
+    page
+      .getByRole('region', { name: 'Your playlists', exact: true })
+      .getByRole('button', { name: 'Evening original', exact: true })
+  ).toHaveAttribute('aria-current', 'page')
+  const calls = await recordedCalls(page)
+  expect(calls.filter(({ command }) => command === 'edit_jellyfin_playlist').map(({ args }) => args.edit)).toEqual([
+    { kind: 'move', entryId: '104', direction: 'up' },
+    { kind: 'remove', entryId: '103' },
+    { kind: 'add', trackId: second },
+    { kind: 'rename', name: 'Evening original', previousName: 'Evening mix' },
+  ])
+  expect(calls.filter(({ command }) => command === 'copy_jellyfin_playlist')).toHaveLength(0)
+})
+
+test('a lost edit acknowledgement requires a reload and never repeats a removal', async ({ page }) => {
+  await mockDesktop(page, {
+    exposeSources: true,
+    providerPlaylists: true,
+    editableProviderPlaylist: true,
+    loseProviderEditResponseOnce: true,
+  })
+  await page.goto('/playlists/')
+  await page.getByRole('button', { name: 'Evening mix', exact: true }).click()
+  const detail = page.getByRole('region', { name: 'Evening mix', exact: true })
+  const edit = detail.getByRole('button', { name: 'Edit playlist', exact: true })
+  await edit.click()
+  const remove = detail.getByRole('button', { name: 'Remove Track 2 from Evening mix' })
+  await remove.click()
+  await expect(detail.getByRole('alert')).toContainText('Reload the playlist')
+  await expect(remove).toBeDisabled()
+  await detail.getByRole('button', { name: 'Reload playlist' }).click()
+  await expect(edit).toBeEnabled()
+  await expect(detail.getByRole('button', { name: 'Play Track 2 by Artist 1' })).toHaveCount(0)
+  const writes = (await recordedCalls(page)).filter(({ command }) => command === 'edit_jellyfin_playlist')
+  expect(writes).toHaveLength(1)
 })

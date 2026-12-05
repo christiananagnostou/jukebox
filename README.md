@@ -53,8 +53,17 @@ streams are restricted to audio, music albums, and music artists inside those
 libraries. The library-discovery envelope is reduced to collection types and
 IDs. Names and items are requested only for music roots. Jellyfin audio requires
 a live connection. Jukebox playlists can contain both local and Jellyfin tracks,
-and Jukebox keeps its own favorites and listening history. Visible server playlists
-are read-only and can be copied into an editable Jukebox playlist.
+and Jukebox keeps its own favorites and listening history.
+
+**Playlists** lists and searches your Jukebox playlists alongside the audio
+playlists shared with your Jellyfin account. Open a playlist to search its tracks
+or play them in order. Jukebox also recognizes playlists that Jellyfin leaves
+untyped when their tracks belong to your music libraries. **Edit playlist** lets
+you rename a writable Jellyfin original, add the current Jellyfin track, or move
+and remove entries. If the
+server supplies ambiguous entry IDs, Jukebox limits those actions to protect
+other occurrences. **Copy to Jukebox** creates a separate editable playlist
+from the playable tracks, including from a read-only original.
 
 Desktop Songs playback starts from the selected source and follows its result
 order when you navigate elsewhere. The private player queues a window of up to

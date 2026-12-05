@@ -46,6 +46,46 @@ const fixtureCollection = async (destination: JellyfinDestination): Promise<Jell
 })
 
 describe('Jellyfin virtual browsing', () => {
+  it('shares the account index across searches and pages, expires empty results and retires old accounts', async () => {
+    let time = 0
+    const cache = new JellyfinBrowseCache(fixturePage, fixtureCollection, () => time)
+    const query = { q: '', offset: 0, limit: 1 }
+    const rows = [
+      { kind: 'jellyfin' as const, id: 'a', name: 'Current mix' },
+      { kind: 'jellyfin' as const, id: 'b', name: 'Quiet night' },
+    ]
+    let finish!: (items: typeof rows) => void
+    const held = vi.fn(
+      () =>
+        new Promise<typeof rows>((resolve) => {
+          finish = resolve
+        })
+    )
+    const first = cache.playlistPage(query, held)
+    const search = cache.playlistPage({ ...query, q: 'old' }, held)
+    expect(held).toHaveBeenCalledTimes(1)
+    cache.clear()
+    const read = vi.fn(async () => rows)
+    expect(await cache.playlistPage(query, read)).toMatchObject({ itemIds: ['a'], total: 2 })
+    finish([{ kind: 'jellyfin', id: 'old', name: 'Old mix' }])
+    await Promise.all([first, search])
+    expect(await cache.playlistPage({ ...query, offset: 1 }, read)).toMatchObject({ itemIds: ['b'], total: 2 })
+    expect(await cache.playlistPage({ ...query, q: 'QUIET   night' }, read)).toMatchObject({ itemIds: ['b'], total: 1 })
+    expect(read).toHaveBeenCalledTimes(1)
+    cache.clearPlaylists()
+    await expect(
+      cache.playlistPage(query, async () => {
+        throw Error('offline')
+      })
+    ).rejects.toThrow('offline')
+    const noLists = vi.fn(async () => [])
+    await cache.playlistPage(query, noLists)
+    await cache.playlistPage({ ...query, q: 'missing' }, noLists)
+    expect(noLists).toHaveBeenCalledTimes(1)
+    time += 5 * 60_000
+    await cache.playlistPage(query, noLists)
+    expect(noLists).toHaveBeenCalledTimes(2)
+  })
   it('applies the shared search without changing the selected view or collection', () => {
     const state = { ...context(), kind: 'tracks' as const, album: 'ab', albumName: 'Album', restoreTop: 2400 }
     expect(applyBrowseSearch(state, 'new search')).toBe(true)

@@ -22,6 +22,7 @@ export function useMusicSources(store: Store) {
   })
 
   const refreshMusicSources = $(async () => {
+    jellyfinBrowseCache.clearPlaylists()
     const generation = store.musicSources.jellyfin.generation + 1
     store.musicSources = reduceMusicSources(store.musicSources, { type: 'checkJellyfin', generation })
     try {
