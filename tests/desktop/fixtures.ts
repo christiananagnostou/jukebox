@@ -9,6 +9,7 @@ type FixtureWindow = Window & {
   finishPlaybackLookup?: () => void
   finishSourceQuery?: () => void
   finishSourceDiscovery?: () => void
+  finishCatalogRefresh?: () => void
   finishFavoriteRating?: () => void
   finishProviderPlaylists?: () => void
   expireJellyfinOnNextRead?: () => void
@@ -21,6 +22,7 @@ type DesktopFixtureOptions = {
   holdPlaybackLookup?: boolean
   exposeSources?: boolean
   holdFirstSourceQuery?: boolean
+  holdCatalogRefresh?: boolean
   mixedPlaylists?: boolean
   holdPlaylistTracks?: boolean
   mixedCollections?: boolean
@@ -827,7 +829,11 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               revision: catalogRevision,
             }
           case 'jellyfin_refresh_catalog':
-            await wait(200)
+            if (options.holdCatalogRefresh) {
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishCatalogRefresh = resolve
+              })
+            }
             return { refreshing: false, indexedLibraries: 1, totalLibraries: 1, revision: ++catalogRevision }
           case 'jellyfin_libraries':
             if (holdDiscovery) {
@@ -988,6 +994,11 @@ export async function finishPlaybackLookup(page: Page) {
 export async function finishSourceDiscovery(page: Page) {
   await page.waitForFunction(() => Boolean((window as FixtureWindow).finishSourceDiscovery))
   await page.evaluate(() => (window as FixtureWindow).finishSourceDiscovery?.())
+}
+
+export async function finishCatalogRefresh(page: Page) {
+  await page.waitForFunction(() => Boolean((window as FixtureWindow).finishCatalogRefresh))
+  await page.evaluate(() => (window as FixtureWindow).finishCatalogRefresh?.())
 }
 
 export async function finishSourceQuery(page: Page) {
