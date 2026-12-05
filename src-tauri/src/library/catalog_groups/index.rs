@@ -1,8 +1,10 @@
 use crate::metadata::hash_string;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use super::super::music_identity::{name_key, same_credit, EditionEvidence, TrackEvidence};
+use super::BrowseKind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,26 +58,43 @@ pub(super) struct Artist {
 }
 
 pub(super) struct Group {
-    pub id: String,
+    id: OnceLock<String>,
     pub members: Vec<usize>,
 }
 
-fn group_id(kind: &str, origin: &Origin, authority: Option<&str>) -> String {
+impl Group {
+    pub(super) fn id(&self, view: BrowseKind, primary: &Origin, authority: Option<&str>) -> &str {
+        self.id.get_or_init(|| group_id(view, primary, authority))
+    }
+}
+
+fn group_id(view: BrowseKind, origin: &Origin, authority: Option<&str>) -> String {
+    let kind = match view {
+        BrowseKind::Artists => "artist",
+        BrowseKind::Albums => "album",
+        BrowseKind::Tracks => "track",
+    };
     let key = authority.map_or_else(|| origin.seed(), |id| format!("mb\0{id}"));
     format!("{kind}_{}", hash_string(&key))
 }
 
 fn group_lookup<'a>(
-    kind: &str,
+    view: BrowseKind,
     groups: &[Group],
     origin: impl Fn(usize) -> &'a Origin,
+    authority: impl Fn(usize, &Group) -> Option<&'a str>,
 ) -> HashMap<String, usize> {
-    let mut lookup = HashMap::new();
+    let mut lookup = HashMap::with_capacity(groups.len() * 2);
     for (index, group) in groups.iter().enumerate() {
-        lookup.insert(group.id.clone(), index);
+        let primary = group.members[0];
+        let authority = authority(index, group);
+        let id = group.id(view, origin(primary), authority);
+        lookup.insert(id.to_owned(), index);
         for &member in &group.members {
             let copy = origin(member);
-            lookup.insert(group_id(kind, copy, None), index);
+            if member != primary || authority.is_some() {
+                lookup.insert(group_id(view, copy, None), index);
+            }
             lookup.insert(copy.id.clone(), index);
         }
     }
@@ -117,13 +136,7 @@ impl<K: Eq + std::hash::Hash + Clone> CandidateGroups<K> {
         }
     }
 
-    fn place(
-        &mut self,
-        keys: &[K],
-        member: usize,
-        id: impl FnOnce() -> String,
-        compatible: impl Fn(usize) -> bool,
-    ) -> usize {
+    fn place(&mut self, keys: &[K], member: usize, compatible: impl Fn(usize) -> bool) -> usize {
         let mut candidates = keys
             .iter()
             .filter_map(|key| self.lookup.get(key))
@@ -142,7 +155,7 @@ impl<K: Eq + std::hash::Hash + Clone> CandidateGroups<K> {
         } else {
             let group = self.groups.len();
             self.groups.push(Group {
-                id: id(),
+                id: OnceLock::new(),
                 members: vec![member],
             });
             group
@@ -198,17 +211,31 @@ pub(super) fn complete_track_list(members: &[&Track]) -> bool {
 }
 
 fn album_evidence(album: &Album, tracks: &[Track]) -> EditionEvidence {
-    let members = ordered_album_tracks(&album.tracks, tracks);
+    // A one-track release needs a recording ID to match by track list.
+    // Incomplete releases can still match by release ID and year.
+    let members = match album.tracks.as_slice() {
+        [only] if tracks[*only].evidence.recording_id.is_none() => Vec::new(),
+        members => ordered_album_tracks(members, tracks),
+    };
     let complete = complete_track_list(&members);
+    let (title, credit, tracks) = if complete {
+        (
+            name_key(&album.name),
+            name_key(&album.credit),
+            members
+                .into_iter()
+                .map(|track| track.evidence.clone())
+                .collect(),
+        )
+    } else {
+        Default::default()
+    };
     EditionEvidence {
-        title: name_key(&album.name),
-        credit: name_key(&album.credit),
+        title,
+        credit,
         year: album.year,
         release_id: album.release_id.clone(),
-        tracks: members
-            .into_iter()
-            .map(|track| track.evidence.clone())
-            .collect(),
+        tracks,
         complete,
     }
 }
@@ -284,43 +311,24 @@ impl Index {
             |album| &album.origin,
         ) {
             let evidence = &editions[index];
-            let album = &copies.albums[index];
-            album_groups[index] = album_map.place(
-                &album_keys(evidence),
-                index,
-                || group_id("album", &album.origin, None),
-                |peer| evidence.matches(&editions[peer]),
-            );
+            album_groups[index] = album_map.place(&album_keys(evidence), index, |peer| {
+                evidence.matches(&editions[peer])
+            });
         }
-        for (index, group) in album_map.groups.iter_mut().enumerate() {
-            let identified_album = group
-                .members
-                .iter()
-                .map(|&member| &copies.albums[member])
-                .find_map(|album| Some((album, album.release_id.as_deref()?)));
-            if let Some((album, id)) = identified_album {
-                // Conflicting metadata can put one provider ID in multiple groups.
-                if album_map.lookup[&format!("release\0{id}")].as_slice() == [index] {
-                    group.id = group_id("album", &album.origin, Some(id));
-                }
-            }
-        }
-
         let mut track_map = CandidateGroups::new();
         let mut track_groups = vec![0; copies.tracks.len()];
         for index in scope_order(&copies.tracks, |_| (), |track| &track.origin) {
             let track = &copies.tracks[index];
-            let keys = track
+            let key = track
                 .album
-                .map(|album| (album_groups[album], track.evidence.position()))
-                .into_iter()
-                .collect::<Vec<_>>();
-            track_groups[index] = track_map.place(
-                &keys,
-                index,
-                || group_id("track", &track.origin, None),
-                |peer| track.evidence.matches(&copies.tracks[peer].evidence),
-            );
+                .filter(|&album| {
+                    copies.albums[album].tracks.len() > 1
+                        || album_map.groups[album_groups[album]].members.len() > 1
+                })
+                .map(|album| (album_groups[album], track.evidence.position()));
+            track_groups[index] = track_map.place(key.as_slice(), index, |peer| {
+                track.evidence.matches(&copies.tracks[peer].evidence)
+            });
         }
 
         let mut shared = vec![HashSet::new(); copies.artists.len()];
@@ -365,20 +373,15 @@ impl Index {
             let keys = std::iter::once(format!("name:{}", names[index]))
                 .chain(artist.authority.iter().map(|id| format!("id:{id}")))
                 .collect::<Vec<_>>();
-            artist_groups[index] = artist_map.place(
-                &keys,
-                index,
-                || group_id("artist", &artist.origin, artist.authority.as_deref()),
-                |peer| {
-                    same_credit(
-                        &names[index],
-                        artist.authority.as_deref(),
-                        &names[peer],
-                        copies.artists[peer].authority.as_deref(),
-                        shared[index].contains(&peer),
-                    )
-                },
-            );
+            artist_groups[index] = artist_map.place(&keys, index, |peer| {
+                same_credit(
+                    &names[index],
+                    artist.authority.as_deref(),
+                    &names[peer],
+                    copies.artists[peer].authority.as_deref(),
+                    shared[index].contains(&peer),
+                )
+            });
         }
 
         let mut artist_tracks = vec![Vec::new(); artist_map.groups.len()];
@@ -403,12 +406,25 @@ impl Index {
             members.sort_unstable();
             members.dedup();
         }
-        let artist_lookup = group_lookup("artist", &artist_map.groups, |index| {
-            &copies.artists[index].origin
-        });
-        let album_lookup = group_lookup("album", &album_map.groups, |index| {
-            &copies.albums[index].origin
-        });
+        let artist_lookup = group_lookup(
+            BrowseKind::Artists,
+            &artist_map.groups,
+            |index| &copies.artists[index].origin,
+            |_, group| copies.artists[group.members[0]].authority.as_deref(),
+        );
+        let album_lookup = group_lookup(
+            BrowseKind::Albums,
+            &album_map.groups,
+            |index| &copies.albums[index].origin,
+            |index, group| {
+                let id = group
+                    .members
+                    .iter()
+                    .find_map(|&copy| copies.albums[copy].release_id.as_deref())?;
+                // Conflicting release metadata can put a provider ID in multiple groups.
+                (album_map.lookup[&format!("release\0{id}")].as_slice() == [index]).then_some(id)
+            },
+        );
         Self {
             copies,
             artists: artist_map.groups,
@@ -429,36 +445,57 @@ impl Index {
 mod tests {
     use super::*;
 
+    fn provider_editions(editions: &[(&str, Option<u16>)]) -> Index {
+        let albums = editions
+            .iter()
+            .map(|&(id, year)| Album {
+                origin: Origin {
+                    source_id: if id == "local-a" { "local" } else { "server" }.into(),
+                    id: id.into(),
+                },
+                row: None,
+                name: "Field Notes".into(),
+                credit: "Amara Green".into(),
+                year,
+                release_id: Some("provider-release".into()),
+                artists: Vec::new(),
+                tracks: Vec::new(),
+            })
+            .collect();
+        Index::new(Copies {
+            albums,
+            ..Copies::default()
+        })
+    }
+
+    #[test]
+    fn provider_editions_resolve_every_copy_alias_before_track_lists_arrive() {
+        let index = provider_editions(&[("stream-a", Some(1981)), ("local-a", Some(1981))]);
+        assert_eq!(index.albums.len(), 1);
+        for album in &index.copies.albums {
+            let alias = group_id(BrowseKind::Albums, &album.origin, None);
+            let provider = group_id(BrowseKind::Albums, &album.origin, Some("provider-release"));
+            assert_eq!(index.id(BrowseKind::Albums, 0), provider);
+            assert_eq!(index.album_lookup[&provider], 0);
+            assert_eq!(index.album_lookup[&alias], 0);
+            assert_eq!(index.album_lookup[&album.origin.id], 0);
+        }
+    }
+
     #[test]
     fn conflicting_release_years_keep_distinct_addressable_editions() {
-        let albums = [
+        let index = provider_editions(&[
             ("stream-a", Some(1981)),
             ("stream-b", Some(1999)),
             ("local-a", None),
-        ]
-        .into_iter()
-        .map(|(id, year)| Album {
-            origin: Origin {
-                source_id: if id == "local-a" { "local" } else { "server" }.into(),
-                id: id.into(),
-            },
-            row: None,
-            name: "Field Notes".into(),
-            credit: "Amara Green".into(),
-            year,
-            release_id: Some("provider-release".into()),
-            artists: Vec::new(),
-            tracks: Vec::new(),
-        })
-        .collect();
-        let index = Index::new(Copies {
-            albums,
-            ..Copies::default()
-        });
+        ]);
         assert_eq!(index.albums.len(), 3);
         for (copy, group) in index.copies.albums.iter().zip(&index.album_groups) {
             assert_eq!(index.album_lookup[&copy.origin.id], *group);
-            assert_eq!(index.album_lookup[&index.albums[*group].id], *group);
+            assert_eq!(
+                index.album_lookup[index.id(BrowseKind::Albums, *group)],
+                *group
+            );
         }
     }
 }

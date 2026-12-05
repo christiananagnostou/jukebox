@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use sqlx::{QueryBuilder, Sqlite, SqliteConnection};
+use futures_util::TryStreamExt;
+use sqlx::{QueryBuilder, Row as _, Sqlite, SqliteConnection};
 
 use crate::jellyfin::MusicItem;
 use crate::metadata::hash_string;
@@ -14,7 +15,8 @@ use super::index::{
     complete_track_list, ordered_album_tracks, Album, Artist, Copies, Index, Origin, Row, Track,
 };
 
-#[derive(sqlx::FromRow)]
+// SQLite returns this projection as a positional JSON array in load_index.
+#[derive(serde::Deserialize)]
 struct LocalTrack {
     rowid: i64,
     id: String,
@@ -26,9 +28,9 @@ struct LocalTrack {
     disc: u32,
     track: u32,
     track_total: i64,
-    compilation: bool,
+    compilation: i64,
     duration: String,
-    music_identity: String,
+    music_identity: MusicIdentity,
     date_added: String,
     favorite: i64,
     sample_rate: String,
@@ -108,47 +110,57 @@ fn local_artist(
     )
 }
 
-fn add_local(copies: &mut Copies, rows: Vec<LocalTrack>) -> Result<(), LibraryError> {
-    let mut albums = HashMap::<_, Vec<LocalAlbum>>::new();
-    let mut artists = HashMap::new();
-    for row in rows {
-        let identity: MusicIdentity =
-            serde_json::from_str(&row.music_identity).map_err(|_| LibraryError::database())?;
+type AlbumFamily = (String, String, String, Option<String>);
+
+#[derive(Default)]
+struct LocalCatalog {
+    albums: HashMap<AlbumFamily, Vec<LocalAlbum>>,
+    artists: HashMap<(String, Option<String>), usize>,
+}
+
+impl LocalCatalog {
+    fn add(&mut self, copies: &mut Copies, row: LocalTrack) {
+        let identity = row.music_identity;
+        let compilation = row.compilation != 0;
+        let track_credit = name_key(&row.artist);
         let artist = local_artist(
             copies,
-            &mut artists,
+            &mut self.artists,
             &row.artist,
             identity.artist_id.clone(),
         );
-        let album_credit = identity
-            .album_artist
-            .as_deref()
-            .unwrap_or(if row.compilation {
-                "Various Artists"
-            } else {
-                row.artist.as_str()
-            });
+        let album_credit = identity.album_artist.as_deref().unwrap_or(if compilation {
+            "Various Artists"
+        } else {
+            row.artist.as_str()
+        });
         if !row.album.trim().is_empty() {
+            let credit_key = if album_credit == row.artist {
+                track_credit.clone()
+            } else {
+                name_key(album_credit)
+            };
+            let same_credit = credit_key == track_credit;
+            let various_artists = compilation && credit_key == "various artists";
             let family = (
                 local_album_folder(&row.path, row.disc).to_owned(),
                 name_key(&row.album),
-                name_key(album_credit),
+                credit_key,
                 identity.release_id,
             );
-            let infer_credit = row.compilation && identity.album_artist.is_none();
+            let infer_credit = compilation && identity.album_artist.is_none();
             let year = release_year(&row.date);
-            let drafts = albums.entry(family).or_default();
+            let drafts = self.albums.entry(family).or_default();
             let index = drafts
                 .iter()
                 .position(|album| album.year == year)
                 .unwrap_or_else(|| {
-                    let credit_key = name_key(album_credit);
-                    let album_artists = if credit_key == name_key(&row.artist) {
+                    let album_artists = if same_credit {
                         artist.into_iter().collect()
-                    } else if row.compilation && credit_key == "various artists" {
+                    } else if various_artists {
                         Vec::new()
                     } else {
-                        local_artist(copies, &mut artists, album_credit, None)
+                        local_artist(copies, &mut self.artists, album_credit, None)
                             .into_iter()
                             .collect()
                     };
@@ -176,7 +188,7 @@ fn add_local(copies: &mut Copies, rows: Vec<LocalTrack>) -> Result<(), LibraryEr
                 disc: row.disc.max(1),
                 number: row.track,
                 title: name_key(&row.title),
-                credit: name_key(&row.artist),
+                credit: track_credit,
                 duration_ms: duration_ms(&row.duration),
                 recording_id: identity.recording_id,
             },
@@ -190,70 +202,72 @@ fn add_local(copies: &mut Copies, rows: Vec<LocalTrack>) -> Result<(), LibraryEr
             artwork: row.artwork,
         });
     }
-    for ((folder, title, credit, release_id), mut drafts) in albums {
-        // The date on a track can describe the original recording within a compilation.
-        let recombine = drafts.len() > 1 && {
-            let tracks = ordered_album_tracks(
-                drafts.iter().flat_map(|album| &album.tracks),
-                &copies.tracks,
-            );
-            tracks.iter().all(|track| track.declared_total.is_some())
-                && complete_track_list(&tracks)
-        };
-        let mixed_years =
-            recombine && drafts.iter().filter_map(|album| album.year).take(2).count() > 1;
-        if recombine {
-            drafts.sort_unstable_by_key(|album| album.year);
-            let Some(mut album) = drafts.pop() else {
-                continue;
+
+    fn finish(self, copies: &mut Copies) {
+        for ((folder, title, credit, release_id), mut drafts) in self.albums {
+            // The date on a track can describe the original recording within a compilation.
+            let recombine = drafts.len() > 1 && {
+                let tracks = ordered_album_tracks(
+                    drafts.iter().flat_map(|album| &album.tracks),
+                    &copies.tracks,
+                );
+                tracks.iter().all(|track| track.declared_total.is_some())
+                    && complete_track_list(&tracks)
             };
-            for part in drafts.drain(..) {
-                album.tracks.extend(part.tracks);
-                album.artists.extend(part.artists);
-                album.infer_credit &= part.infer_credit;
-            }
-            album.artists.sort_unstable();
-            album.artists.dedup();
-            drafts.push(album);
-        }
-        for mut album in drafts {
-            if album.infer_credit {
-                let sole_artist = album
-                    .tracks
-                    .first()
-                    .and_then(|&track| copies.tracks[track].artists.first().copied())
-                    .filter(|artist| {
-                        album
-                            .tracks
-                            .iter()
-                            .all(|&track| copies.tracks[track].artists.as_slice() == [*artist])
-                    });
-                if let Some(artist) = sole_artist {
-                    album.credit = copies.artists[artist].name.clone();
-                    album.artists = vec![artist];
+            let mixed_years =
+                recombine && drafts.iter().filter_map(|album| album.year).take(2).count() > 1;
+            if recombine {
+                drafts.sort_unstable_by_key(|album| album.year);
+                let Some(mut album) = drafts.pop() else {
+                    continue;
+                };
+                for part in drafts.drain(..) {
+                    album.tracks.extend(part.tracks);
+                    album.artists.extend(part.artists);
+                    album.infer_credit &= part.infer_credit;
                 }
+                album.artists.sort_unstable();
+                album.artists.dedup();
+                drafts.push(album);
             }
-            let year = album.year;
-            let key = hash_string(&format!(
-                "{folder}\0{title}\0{credit}\0{year:?}\0{}",
-                release_id.as_deref().unwrap_or_default()
-            ));
-            for &track in &album.tracks {
-                copies.tracks[track].album = Some(copies.albums.len());
+            for mut album in drafts {
+                if album.infer_credit {
+                    let sole_artist = album
+                        .tracks
+                        .first()
+                        .and_then(|&track| copies.tracks[track].artists.first().copied())
+                        .filter(|artist| {
+                            album
+                                .tracks
+                                .iter()
+                                .all(|&track| copies.tracks[track].artists.as_slice() == [*artist])
+                        });
+                    if let Some(artist) = sole_artist {
+                        album.credit = copies.artists[artist].name.clone();
+                        album.artists = vec![artist];
+                    }
+                }
+                let year = album.year;
+                let key = hash_string(&format!(
+                    "{folder}\0{title}\0{credit}\0{year:?}\0{}",
+                    release_id.as_deref().unwrap_or_default()
+                ));
+                for &track in &album.tracks {
+                    copies.tracks[track].album = Some(copies.albums.len());
+                }
+                copies.albums.push(Album {
+                    origin: origin(key, "local"),
+                    row: None,
+                    name: album.name,
+                    credit: album.credit,
+                    year: if mixed_years { None } else { year },
+                    release_id: release_id.clone(),
+                    artists: album.artists,
+                    tracks: album.tracks,
+                });
             }
-            copies.albums.push(Album {
-                origin: origin(key, "local"),
-                row: None,
-                name: album.name,
-                credit: album.credit,
-                year: if mixed_years { None } else { year },
-                release_id: release_id.clone(),
-                artists: album.artists,
-                tracks: album.tracks,
-            });
         }
     }
-    Ok(())
 }
 
 fn add_jellyfin(copies: &mut Copies, rows: Vec<RemoteItem>) -> Result<(), LibraryError> {
@@ -357,21 +371,30 @@ pub(super) async fn load_index(
     local: bool,
     snapshots: &[(String, i64)],
 ) -> Result<Index, LibraryError> {
-    let local_rows = if local {
-        sqlx::query_as::<_, LocalTrack>(&format!(
-            "SELECT rowid, id, title, artist, album, date, path,
-                    MAX(side, 0) AS disc, MAX(trackNumber, 0) AS track, trackTotal AS track_total,
-                    compilation <> 0 AS compilation, duration, music_identity,
-                    dateAdded AS date_added, favorRating AS favorite, sampleRate AS sample_rate,
-                    visualsPath AS artwork
+    let mut copies = Copies::default();
+    let mut catalog = LocalCatalog::default();
+    if local {
+        // SQLx transfers each SQLite result value to its receiver. A single packed
+        // value per song lets the reader build groups while SQLite scans ahead.
+        let sql = format!(
+            "SELECT json_array(rowid, id, title, artist, album, date, path,
+                    MAX(side, 0), MAX(trackNumber, 0), trackTotal, compilation, duration, json(music_identity),
+                    dateAdded, favorRating, sampleRate, visualsPath)
              FROM songs WHERE {LOCAL_AVAILABLE} ORDER BY id"
-        ))
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|_| LibraryError::database())?
-    } else {
-        Vec::new()
-    };
+        );
+        let mut rows = sqlx::query(&sql).fetch(&mut *connection);
+        while let Some(row) = rows
+            .try_next()
+            .await
+            .map_err(|_| LibraryError::database())?
+        {
+            let packed: &str = row.try_get(0).map_err(|_| LibraryError::database())?;
+            let track = serde_json::from_str(packed).map_err(|_| LibraryError::database())?;
+            catalog.add(&mut copies, track);
+            // Buffered rows can stay ready for the entire scan on a fast disk.
+            tokio::task::consume_budget().await;
+        }
+    }
     let remote_rows = if snapshots.is_empty() {
         Vec::new()
     } else {
@@ -392,11 +415,62 @@ pub(super) async fn load_index(
             .map_err(|_| LibraryError::database())?
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let mut copies = Copies::default();
-        add_local(&mut copies, local_rows)?;
+        catalog.finish(&mut copies);
         add_jellyfin(&mut copies, remote_rows)?;
         Ok(Index::new(copies))
     })
     .await
     .map_err(|_| LibraryError::database())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Connection;
+
+    #[test]
+    fn local_projection_preserves_identity_positions_and_sort_fields() {
+        tauri::async_runtime::block_on(async {
+            let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+            crate::database::NATIVE_MIGRATOR.run(&mut db).await.unwrap();
+            let rowid: i64 = sqlx::query_scalar(
+                "INSERT INTO songs (id, path, file, title, artist, album, genre, bpm, compilation,
+                    date, encoder, trackTotal, trackNumber, codec, duration, sampleRate, side,
+                    startTime, favorRating, dateAdded, visualsPath, music_identity)
+                 VALUES ('one', '/music/disc 2/one.flac', 'one.flac', ?, 'Guest', 'Café', '', 0,
+                    1, '2003-04', '', 12, 7, 'flac', '2:03.456', '96000', 2, 0, 2,
+                    '2026-01-02', 'art/cover.png', ?) RETURNING rowid",
+            )
+            .bind("Étude \"Blue\"\nLive")
+            .bind(
+                serde_json::json!({
+                    "artistId": "credited-artist", "releaseId": "release",
+                    "recordingId": "recording", "albumArtist": "Ensemble"
+                })
+                .to_string(),
+            )
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+            let index = load_index(&mut db, true, &[]).await.unwrap();
+            let track = &index.copies.tracks[0];
+            assert!(track.row == Row::Local(rowid));
+            assert_eq!(track.origin.id, "one");
+            assert_eq!(track.evidence.title, "étude \"blue\" live");
+            assert_eq!(track.evidence.credit, "guest");
+            assert_eq!(track.evidence.position(), (2, 7));
+            assert_eq!(track.evidence.duration_ms, Some(123_456));
+            assert_eq!(track.evidence.recording_id.as_deref(), Some("recording"));
+            assert_eq!(track.declared_total, Some(12));
+            assert_eq!(track.date, "2003-04");
+            assert_eq!(track.date_added, "2026-01-02");
+            assert_eq!((track.favorite, track.sample_rate), (2, 96_000));
+            assert_eq!(track.artwork, "art/cover.png");
+            let artist = &index.copies.artists[track.artists[0]];
+            assert_eq!(artist.authority.as_deref(), Some("credited-artist"));
+            let album = &index.copies.albums[track.album.unwrap()];
+            assert_eq!((&*album.name, &*album.credit), ("Café", "Ensemble"));
+            assert_eq!(album.release_id.as_deref(), Some("release"));
+        });
+    }
 }

@@ -80,7 +80,7 @@ struct ExtractedVisual {
 }
 
 pub(crate) fn hash_string(value: &str) -> String {
-    format!("{:x}", md5::compute(value.as_bytes()))
+    hex::encode(md5::compute(value.as_bytes()).0)
 }
 
 pub(crate) fn extract_metadata(path: &Path) -> Result<ExtractedMetadata, String> {
