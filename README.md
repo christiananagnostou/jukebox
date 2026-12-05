@@ -115,6 +115,14 @@ Build a desktop bundle with:
 npm run tauri build
 ```
 
+### Interface design
+
+Jukebox uses a compact charcoal-and-blue workspace. Album art supplies the color and imagery. Keep headings plain, make keyboard focus and selection distinct, and put each desktop page's tools in its top bar. On a phone, the mini-player stays within reach while browsing and opens into one artwork-led Now Playing sheet. Reserve motion for interactions and respect reduced motion.
+
+The implemented values live in the [desktop styles](src/global.css) and [mobile styles](src-tauri/src/remote_access/app.css). The original [design brief](https://github.com/christiananagnostou/jukebox/blob/10fa432073ad6dff15e71e0330897217045bd1bd/DESIGN.md) and [product constraints](https://github.com/christiananagnostou/jukebox/blob/10fa432073ad6dff15e71e0330897217045bd1bd/PRODUCT.md) preserve the rationale behind the layout, color, motion, and source boundaries.
+
+An [offline copy of both briefs](audits/2026-12-guidance/design-briefs.zip) ships with the source. The [acceptance ledger](audits/2026-12-guidance/acceptance.csv) records which historical requirements have executable coverage and which still need design or device work.
+
 ## Local data
 
 Jukebox stores its SQLite catalog, settings, and cached album art in the platform-specific application data directory. The Settings page controls close-on-X behavior and the default music folder, and provides scan and cleanup actions.
