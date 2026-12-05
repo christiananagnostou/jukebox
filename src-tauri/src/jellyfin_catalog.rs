@@ -401,7 +401,7 @@ impl Catalog {
 }
 
 fn decode_item(metadata: &str) -> Result<MusicItem, JellyfinError> {
-    serde_json::from_str(metadata).map_err(|_| {
+    MusicItem::from_catalog(metadata).map_err(|_| {
         JellyfinError::new(
             "catalog_storage",
             "Jukebox could not read the Jellyfin music index.",

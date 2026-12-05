@@ -9,6 +9,7 @@ type FixtureWindow = Window & {
   finishPlaybackLookup?: () => void
   finishSourceQuery?: () => void
   finishSourceDiscovery?: () => void
+  finishCatalogRefresh?: () => void
   finishFavoriteRating?: () => void
   finishProviderPlaylists?: () => void
   expireJellyfinOnNextRead?: () => void
@@ -21,6 +22,7 @@ type DesktopFixtureOptions = {
   holdPlaybackLookup?: boolean
   exposeSources?: boolean
   holdFirstSourceQuery?: boolean
+  holdCatalogRefresh?: boolean
   mixedPlaylists?: boolean
   holdPlaylistTracks?: boolean
   mixedCollections?: boolean
@@ -32,6 +34,7 @@ type DesktopFixtureOptions = {
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
+  jellyfinDurationMs?: number
   truncatedJellyfinLoads?: number
   searchMetadata?: boolean
   groupedCopies?: boolean
@@ -84,7 +87,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
   await page.addInitScript((options) => {
     const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections, providerPlaylists, transcodedJellyfin } =
       options
-    const audioTimeline = transcodedJellyfin ? { audio: { durationMs: 30_000, transcodes: true } } : {}
+    const audioTimeline = transcodedJellyfin
+      ? { audio: { durationMs: options.jellyfinDurationMs ?? 30_000, transcodes: true } }
+      : {}
     if (transcodedJellyfin) {
       window.Audio = new Proxy(window.Audio, {
         construct(Audio, args: [string?]) {
@@ -334,7 +339,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               playback.context.order.push(...command.trackIds.map((_, index) => length + index))
               playback.context.trackIds.push(...command.trackIds)
             }
-            if (command.type === 'next') {
+            if (command.type === 'next' || command.type === 'ended') {
               const cursor = (playback.context.cursor ?? -1) + 1
               const contextIndex = playback.context.order[cursor]
               if (contextIndex !== undefined) {
@@ -824,7 +829,11 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               revision: catalogRevision,
             }
           case 'jellyfin_refresh_catalog':
-            await wait(200)
+            if (options.holdCatalogRefresh) {
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishCatalogRefresh = resolve
+              })
+            }
             return { refreshing: false, indexedLibraries: 1, totalLibraries: 1, revision: ++catalogRevision }
           case 'jellyfin_libraries':
             if (holdDiscovery) {
@@ -985,6 +994,11 @@ export async function finishPlaybackLookup(page: Page) {
 export async function finishSourceDiscovery(page: Page) {
   await page.waitForFunction(() => Boolean((window as FixtureWindow).finishSourceDiscovery))
   await page.evaluate(() => (window as FixtureWindow).finishSourceDiscovery?.())
+}
+
+export async function finishCatalogRefresh(page: Page) {
+  await page.waitForFunction(() => Boolean((window as FixtureWindow).finishCatalogRefresh))
+  await page.evaluate(() => (window as FixtureWindow).finishCatalogRefresh?.())
 }
 
 export async function finishSourceQuery(page: Page) {

@@ -116,7 +116,7 @@ export interface PlaybackController {
   enqueueSong(song: Song): Promise<void>
   handleEnded(): Promise<void>
   handleMediaError(): Promise<void>
-  acceptMediaPosition(position: number): boolean
+  mediaPosition(position: number): number | undefined
   initialize(): Promise<void>
   isCommittedMedia(): boolean
   moveQueuedSong(entryId: string, beforeEntryId?: string | null): Promise<void>
@@ -952,15 +952,23 @@ export function createPlaybackController(
         pendingQueueTracks.delete(entryId)
       }
     },
-    acceptMediaPosition: (position) => {
-      if (!Number.isFinite(position)) return false
+    mediaPosition: (position) => {
+      if (!Number.isFinite(position) || position < 0) return undefined
       const duration = remoteDuration()
       const previous = store.playback.currentTime
-      if (!duration || position + REMOTE_END_TOLERANCE_SECONDS >= previous) return true
+      if (!duration) return position
+      if (position >= duration) {
+        if (position > duration + REMOTE_END_TOLERANCE_SECONDS && !intent && mirroredSnapshot?.status === 'playing') {
+          transport.pause()
+          void playByTransport({ type: 'ended' }).catch(() => recordPlaybackFailure(store))
+        }
+        return duration
+      }
+      if (position + REMOTE_END_TOLERANCE_SECONDS >= previous) return position
       if (!intent && mirroredSnapshot?.status === 'playing') {
         void recoverRemote(previous, duration).catch(() => recordPlaybackFailure(store))
       }
-      return false
+      return undefined
     },
     handleEnded: () => {
       if (intent || mirroredSnapshot?.status !== 'playing') return Promise.resolve()
@@ -1131,8 +1139,8 @@ export function bindPlaybackEvents(
   }
   const updateTimeline = (durationChanged: boolean) => {
     if (!controller.isCommittedMedia()) return
-    const position = transport.currentTime
-    if (!controller.acceptMediaPosition(position)) return
+    const position = controller.mediaPosition(transport.currentTime)
+    if (position === undefined) return
     store.playback.currentTime = position
     if (Number.isFinite(transport.duration) && transport.duration > 0) {
       store.playback.duration = transport.duration

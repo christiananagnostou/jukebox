@@ -680,8 +680,8 @@ async fn load_tracks(
             .await
             .map_err(|_| LibraryError::database())?
         {
-            let item = serde_json::from_str(&metadata).map_err(|_| LibraryError::database())?;
-            tracks.insert(Row::Jellyfin(row), TrackItem::Jellyfin(item));
+            let item = MusicItem::from_catalog(&metadata).map_err(|_| LibraryError::database())?;
+            tracks.insert(Row::Jellyfin(row), TrackItem::Jellyfin(Box::new(item)));
         }
     }
     Ok(tracks)
