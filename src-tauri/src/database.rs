@@ -45,11 +45,7 @@ pub(crate) const PLAYLIST_PATH_LOOKUP_SCHEMA: &str =
 pub(crate) static NATIVE_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    const PRE_0002_FIXTURE: &str = r#"
+pub(crate) const PRE_0002_FIXTURE: &str = r#"
         INSERT INTO songs VALUES
           ('01', '/Music/Björk/Jóga.flac', 'Jóga.flac', 'Jóga', 'Homogenic', 'Björk', 'Electronic', 90, 0, '1997', 'encoder', 10, 2, 'flac', '0:05:05.000', '44100', 1, 0, 0, '2025-01-01', ''),
           ('02', '/Music/Björk/All Is Full of Love.flac', 'All Is Full of Love.flac', 'All Is Full of Love', 'Homogenic', 'Björk', 'Electronic', 72, 0, '1997', 'encoder', 10, 10, 'flac', '0:04:32.000', '48000', 1, 0, 1, '2025-01-02', ''),
@@ -57,6 +53,11 @@ mod tests {
           ('04', '/Music/Various/Intro B.flac', 'Intro B.flac', 'Intro', 'Duplicate Album', 'Álvaro', '', 0, 1, '2020', 'encoder', 4, 1, 'flac', '0:01:01.000', '44100', 2, 0, 1, '2025-02-02', ''),
           ('05', '/Music/Percent/100_percent.flac', '100_percent.flac', '100% Real', 'Symbols_%', 'Test Artist', '', 0, 0, '2026', 'encoder', 1, 1, 'flac', '0:02:00.000', '96000', 1, 0, 0, '2025-03-01', '');
     "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
 
     fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
         tauri::async_runtime::block_on(future)

@@ -451,6 +451,67 @@ mod tests {
     }
 
     #[test]
+    fn legacy_song_contents_survive_migration_failed_mutations_and_reopen() {
+        run_async(async {
+            use sqlx::sqlite::SqliteConnectOptions;
+            let directory = tempfile::tempdir().unwrap();
+            let options = SqliteConnectOptions::new()
+                .filename(directory.path().join("library.db"))
+                .create_if_missing(true);
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options.clone())
+                .await
+                .unwrap();
+            sqlx::raw_sql(crate::database::INITIAL_SCHEMA)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::raw_sql(crate::database::PRE_0002_FIXTURE)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "UPDATE songs SET visualsPath='art/old-cover.png', startTime=17 WHERE id='03'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let contents = || {
+                sqlx::query_scalar::<_, String>(
+                "SELECT json_array(id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
+                 trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating, dateAdded, visualsPath)
+                 FROM songs ORDER BY id"
+            )
+            };
+            let original = contents().fetch_all(&pool).await.unwrap();
+            crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+            let mut change = song(1);
+            change.id = "03".into();
+            assert!(
+                upsert_songs_in_pool(&pool, &[change], |_| Err("fixture rollback".into()))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                delete_songs_in_pool(&pool, &["02".into(), "04".into()], |_| Err(
+                    "fixture rollback".into()
+                ))
+                .await
+                .is_err()
+            );
+            pool.close().await;
+            let reopened = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            assert_eq!(contents().fetch_all(&reopened).await.unwrap(), original);
+            reopened.close().await;
+        });
+    }
+
+    #[test]
     fn upserts_across_the_chunk_boundary_and_preserves_user_fields() {
         run_async(async {
             let pool = test_pool().await;
