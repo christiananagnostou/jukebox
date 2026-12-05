@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use futures_util::TryStreamExt;
-use sqlx::{QueryBuilder, Row as _, Sqlite, SqliteConnection};
+use sqlx::{Row as _, SqliteConnection};
 
 use crate::jellyfin::MusicItem;
 use crate::metadata::hash_string;
@@ -14,6 +14,7 @@ use super::super::LibraryError;
 use super::index::{
     complete_track_list, ordered_album_tracks, Album, Artist, Copies, Index, Origin, Row, Track,
 };
+use super::BrowseKind;
 
 // SQLite returns this projection as a positional JSON array in load_index.
 #[derive(serde::Deserialize)]
@@ -44,14 +45,6 @@ struct LocalAlbum {
     infer_credit: bool,
     artists: Vec<usize>,
     tracks: Vec<usize>,
-}
-
-#[derive(sqlx::FromRow)]
-struct RemoteItem {
-    rowid: i64,
-    source_id: String,
-    disc_number: u32,
-    metadata: String,
 }
 
 fn origin(id: String, source_id: &str) -> Origin {
@@ -270,94 +263,133 @@ impl LocalCatalog {
     }
 }
 
-fn add_jellyfin(copies: &mut Copies, rows: Vec<RemoteItem>) -> Result<(), LibraryError> {
-    let entries = rows
-        .into_iter()
-        .map(|row| {
-            let item: MusicItem =
-                serde_json::from_str(&row.metadata).map_err(|_| LibraryError::database())?;
-            Ok((row, item))
-        })
-        .collect::<Result<Vec<_>, LibraryError>>()?;
-    let mut artist_ids = HashMap::new();
-    let mut named_artists = HashMap::<_, Option<usize>>::new();
-    for (row, item) in entries.iter().filter(|(_, item)| item.kind == "artists") {
-        let index = copies.artists.len();
-        artist_ids.insert(item.id.as_str(), index);
-        named_artists
-            .entry((row.source_id.as_str(), name_key(&item.name)))
-            .and_modify(|unique| *unique = None)
-            .or_insert(Some(index));
-        copies.artists.push(Artist {
-            origin: origin(item.id.clone(), &row.source_id),
-            row: Some(Row::Jellyfin(row.rowid)),
-            name: item.name.clone(),
-            authority: item.identity.artist_id.clone(),
-        });
-    }
-    let credits = |row: &RemoteItem, item: &MusicItem| {
+// Provider IDs and fallback display credits belong to this snapshot's library.
+#[derive(Default)]
+struct RemoteCatalog {
+    artist_ids: HashMap<String, usize>,
+    named_artists: HashMap<String, Option<usize>>,
+    album_ids: HashMap<String, usize>,
+}
+
+impl RemoteCatalog {
+    fn credits(&self, item: &MusicItem) -> Vec<usize> {
         let mut credits = item
             .artists
             .iter()
-            .filter_map(|credit| artist_ids.get(credit.id.as_str()).copied())
+            .filter_map(|credit| self.artist_ids.get(&credit.id).copied())
             .collect::<Vec<_>>();
-        if let Some(Some(display)) =
-            named_artists.get(&(row.source_id.as_str(), name_key(&item.artist)))
-        {
+        if let Some(Some(display)) = self.named_artists.get(&name_key(&item.artist)) {
             credits.push(*display);
         }
         credits.sort_unstable();
         credits.dedup();
         credits
-    };
-    let mut album_ids = HashMap::new();
-    for (row, item) in entries.iter().filter(|(_, item)| item.kind == "albums") {
-        album_ids.insert(item.id.as_str(), copies.albums.len());
-        copies.albums.push(Album {
-            origin: origin(item.id.clone(), &row.source_id),
-            row: Some(Row::Jellyfin(row.rowid)),
-            name: item.name.clone(),
-            credit: item.artist.clone(),
-            year: item.year.and_then(|year| u16::try_from(year).ok()),
-            release_id: item.identity.release_id.clone(),
-            artists: credits(row, item),
-            tracks: Vec::new(),
-        });
     }
-    for (row, item) in entries.iter().filter(|(_, item)| item.kind == "tracks") {
-        let album = item
-            .album_id
-            .as_deref()
-            .and_then(|id| album_ids.get(id).copied());
-        if let Some(album) = album {
-            copies.albums[album].tracks.push(copies.tracks.len());
-        }
-        copies.tracks.push(Track {
-            origin: origin(item.id.clone(), &row.source_id),
-            row: Row::Jellyfin(row.rowid),
-            album,
-            artists: credits(row, item),
-            evidence: TrackEvidence {
-                disc: row.disc_number.max(1),
-                number: item.track_number,
-                title: name_key(&item.name),
-                credit: name_key(&item.artist),
-                duration_ms: item
-                    .audio
+
+    fn add(
+        &mut self,
+        copies: &mut Copies,
+        source: &str,
+        kind: BrowseKind,
+        item: MusicItem,
+        rowid: i64,
+        disc: u32,
+    ) {
+        let row = Row::Jellyfin(rowid);
+        match kind {
+            BrowseKind::Artists => {
+                let index = copies.artists.len();
+                self.artist_ids.insert(item.id.clone(), index);
+                self.named_artists
+                    .entry(name_key(&item.name))
+                    .and_modify(|unique| *unique = None)
+                    .or_insert(Some(index));
+                copies.artists.push(Artist {
+                    origin: origin(item.id, source),
+                    row: Some(row),
+                    name: item.name,
+                    authority: item.identity.artist_id,
+                });
+            }
+            BrowseKind::Albums => {
+                let artists = self.credits(&item);
+                self.album_ids.insert(item.id.clone(), copies.albums.len());
+                copies.albums.push(Album {
+                    origin: origin(item.id, source),
+                    row: Some(row),
+                    name: item.name,
+                    credit: item.artist,
+                    year: item.year.and_then(|year| u16::try_from(year).ok()),
+                    release_id: item.identity.release_id,
+                    artists,
+                    tracks: Vec::new(),
+                });
+            }
+            BrowseKind::Tracks => {
+                let artists = self.credits(&item);
+                let album = item
+                    .album_id
                     .as_ref()
-                    .and_then(|audio| (audio.duration_ms > 0).then_some(audio.duration_ms)),
-                recording_id: item.identity.recording_id.clone(),
-            },
-            declared_total: None,
-            date: album
-                .and_then(|album| copies.albums[album].year)
-                .map(|year| year.to_string())
-                .unwrap_or_default(),
-            date_added: String::new(),
-            favorite: 0,
-            sample_rate: 0,
-            artwork: String::new(),
-        });
+                    .and_then(|id| self.album_ids.get(id).copied());
+                if let Some(album) = album {
+                    copies.albums[album].tracks.push(copies.tracks.len());
+                }
+                copies.tracks.push(Track {
+                    origin: origin(item.id, source),
+                    row,
+                    album,
+                    artists,
+                    evidence: TrackEvidence {
+                        disc: disc.max(1),
+                        number: item.track_number,
+                        title: name_key(&item.name),
+                        credit: name_key(&item.artist),
+                        duration_ms: item
+                            .audio
+                            .and_then(|audio| (audio.duration_ms > 0).then_some(audio.duration_ms)),
+                        recording_id: item.identity.recording_id,
+                    },
+                    declared_total: None,
+                    date: album
+                        .and_then(|album| copies.albums[album].year)
+                        .map(|year| year.to_string())
+                        .unwrap_or_default(),
+                    date_added: String::new(),
+                    favorite: 0,
+                    sample_rate: 0,
+                    artwork: String::new(),
+                });
+            }
+        }
+    }
+}
+
+async fn add_jellyfin(
+    connection: &mut SqliteConnection,
+    copies: &mut Copies,
+    source: &str,
+    snapshot: i64,
+) -> Result<(), LibraryError> {
+    let mut catalog = RemoteCatalog::default();
+    for (kind, label) in [
+        (BrowseKind::Artists, "artists"),
+        (BrowseKind::Albums, "albums"),
+        (BrowseKind::Tracks, "tracks"),
+    ] {
+        let mut rows = sqlx::query("SELECT rowid, disc_number, metadata FROM jellyfin_catalog_items WHERE snapshot_id = ? AND kind = ? ORDER BY item_id")
+            .bind(snapshot).bind(label).fetch(&mut *connection);
+        while let Some(row) = rows
+            .try_next()
+            .await
+            .map_err(|_| LibraryError::database())?
+        {
+            let metadata: &str = row.try_get(2).map_err(|_| LibraryError::database())?;
+            let item = serde_json::from_str(metadata).map_err(|_| LibraryError::database())?;
+            let rowid = row.try_get(0).map_err(|_| LibraryError::database())?;
+            let disc = row.try_get(1).map_err(|_| LibraryError::database())?;
+            catalog.add(copies, source, kind, item, rowid, disc);
+            tokio::task::consume_budget().await;
+        }
     }
     Ok(())
 }
@@ -395,32 +427,18 @@ pub(super) async fn load_index(
             tokio::task::consume_budget().await;
         }
     }
-    let remote_rows = if snapshots.is_empty() {
-        Vec::new()
-    } else {
-        let mut sql = QueryBuilder::<Sqlite>::new(
-            "SELECT item.rowid, snapshot.source_id, item.disc_number, item.metadata
-             FROM jellyfin_catalog_items AS item
-             JOIN jellyfin_catalog_snapshots AS snapshot ON snapshot.id = item.snapshot_id
-             WHERE item.snapshot_id IN (",
-        );
-        let mut ids = sql.separated(", ");
-        for (_, snapshot) in snapshots {
-            ids.push_bind(*snapshot);
-        }
-        ids.push_unseparated(") ORDER BY item.item_id");
-        sql.build_query_as::<RemoteItem>()
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(|_| LibraryError::database())?
-    };
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut copies = tauri::async_runtime::spawn_blocking(move || {
         catalog.finish(&mut copies);
-        add_jellyfin(&mut copies, remote_rows)?;
-        Ok(Index::new(copies))
+        copies
     })
     .await
-    .map_err(|_| LibraryError::database())?
+    .map_err(|_| LibraryError::database())?;
+    for (source, snapshot) in snapshots {
+        add_jellyfin(connection, &mut copies, source, *snapshot).await?;
+    }
+    tauri::async_runtime::spawn_blocking(move || Index::new(copies))
+        .await
+        .map_err(|_| LibraryError::database())
 }
 
 #[cfg(test)]
