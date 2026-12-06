@@ -96,11 +96,21 @@ const NUMBER_FIELDS = new Set<SmartRuleField>(['year', 'favorite', 'play_count',
 const DATE_FIELDS = new Set<SmartRuleField>(['date_added', 'last_played'])
 const EQUALITY_FIELDS = new Set<SmartRuleField>(['availability', 'root'])
 
+export const SMART_MAX_RULES = 32
+export const SMART_MAX_RESULTS = 10_000
+const MAX_DURATION_SECONDS = 604_800
+
 const NUMBER_BOUNDS: Partial<Record<SmartRuleField, readonly [number, number]>> = {
   favorite: [0, 2],
   play_count: [0, 1_000_000],
   sample_rate: [1, 1_000_000],
   year: [1, 9_999],
+}
+
+export function smartRuleInputBounds(field: SmartRuleField) {
+  if (field === 'duration_ms') return { min: 0, max: MAX_DURATION_SECONDS, step: 0.001 }
+  const bounds = NUMBER_BOUNDS[field]
+  return bounds && { min: bounds[0], max: bounds[1], step: 1 }
 }
 
 export function defaultSmartRuleDraft(field: SmartRuleField = 'availability'): SmartRuleDraft {
@@ -143,11 +153,12 @@ export function smartRuleWithField(field: SmartRuleField): SmartRuleDraft {
 
 function assertText(value: string, label: string): string {
   const normalized = value.trim()
+  if (!normalized) throw new Error('Enter a value for ' + label.toLowerCase() + '.')
   const hasControlCharacter = [...normalized].some((character) => {
     const code = character.charCodeAt(0)
     return code < 32 || code === 127
   })
-  if (!normalized || [...normalized].length > 1_024 || hasControlCharacter) {
+  if ([...normalized].length > 1_024 || hasControlCharacter) {
     throw new Error(`${label} must contain between 1 and 1,024 printable characters.`)
   }
   return normalized
@@ -182,7 +193,7 @@ function parseDurationMs(value: string): number {
   if (
     !Number.isFinite(seconds) ||
     seconds < 0 ||
-    seconds > 604_800 ||
+    seconds > MAX_DURATION_SECONDS ||
     !Number.isSafeInteger(milliseconds) ||
     Math.abs(milliseconds / 1_000 - seconds) > Number.EPSILON * Math.max(1, seconds)
   ) {
@@ -239,7 +250,7 @@ function definitionRule(draft: SmartRuleDraft, index: number): SmartRule {
 
 export function smartPlaylistDefinitionFromDraft(draft: SmartPlaylistDraft): SmartPlaylistDefinition {
   if (!['all', 'any'].includes(draft.matchMode)) throw new Error('Choose whether all or any rules should match.')
-  if (draft.rules.length < 1 || draft.rules.length > 32)
+  if (draft.rules.length < 1 || draft.rules.length > SMART_MAX_RULES)
     throw new Error('Smart playlists require between 1 and 32 rules.')
   if (!SMART_SORT_OPTIONS.some((option) => option.value === draft.sort))
     throw new Error('Choose a supported sort order.')
@@ -248,7 +259,7 @@ export function smartPlaylistDefinitionFromDraft(draft: SmartPlaylistDraft): Sma
     version: 1,
     matchMode: draft.matchMode,
     rules: draft.rules.map(definitionRule),
-    resultLimit: parseInteger(draft.resultLimit, 1, 10_000, 'Result limit'),
+    resultLimit: parseInteger(draft.resultLimit, 1, SMART_MAX_RESULTS, 'Result limit'),
     sort: draft.sort,
     direction: draft.direction,
   }

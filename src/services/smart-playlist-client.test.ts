@@ -17,6 +17,7 @@ import {
   type SmartPlaylistCatalogState,
   type SmartPlaylistDefinition,
   type SmartPlaylistItem,
+  type SmartPlaylistSource,
 } from './smart-playlist-client'
 
 const playlistId = 'playlist_0123456789abcdef0123456789abcdef'
@@ -101,9 +102,68 @@ describe('native smart playlist client', () => {
     expect(invokeMock).toHaveBeenCalledWith('query_smart_playlist', { playlistId, query })
   })
 
+  it('debounces draft edits, reuses equivalent rules, and cancels an incomplete draft', async () => {
+    vi.useFakeTimers()
+    try {
+      invokeMock.mockResolvedValue({ items: [item('latest')], revision: 'latest', total: 1 })
+      const state = catalogState()
+      const pager = new SmartPlaylistPager(state)
+      const pending = [300, 200, 100].map((resultLimit) => pager.reset({ ...definition, resultLimit }, 120))
+      await vi.advanceTimersByTimeAsync(119)
+      expect(invokeMock).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await Promise.all(pending)
+      await pager.reset({ ...definition, resultLimit: 100 }, 120)
+      expect(invokeMock).toHaveBeenCalledTimes(1)
+      expect(invokeMock).toHaveBeenCalledWith('preview_smart_playlist', {
+        definition: { ...definition, resultLimit: 100 },
+        query: { limit: 100, offset: 0 },
+      })
+      const interrupted = pager.reset(definition, 120)
+      expect(smartPlaylistItemAt(state, 0)?.track.id).toBe('latest')
+      expect(state.status).toBe('loading')
+      pager.clear()
+      await vi.advanceTimersByTimeAsync(120)
+      await interrupted
+      expect(invokeMock).toHaveBeenCalledTimes(1)
+      expect(state.total).toBe(0)
+      expect(state.pages).toEqual({})
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['resolve', 'reject'])(
+    'starts a new preview while an old request is pending and ignores its late %s',
+    async (outcome) => {
+      let release!: () => void
+      const pending = new Promise<void>((resolve) => {
+        release = resolve
+      }).then(() => {
+        if (outcome === 'reject') throw new Error('stale failure')
+        return { items: [], revision: 'old', total: 0 }
+      })
+      const state = catalogState()
+      const fetch = vi
+        .fn()
+        .mockReturnValueOnce(pending)
+        .mockResolvedValueOnce({ items: [item('current')], revision: 'new', total: 1 })
+      const pager = new SmartPlaylistPager(state, fetch)
+      const old = pager.reset(definition)
+      await Promise.resolve()
+      await pager.reset({ ...definition, resultLimit: 30 })
+      expect(smartPlaylistItemAt(state, 0)?.track.id).toBe('current')
+      release()
+      await old
+      expect(state.status).toBe('ready')
+      expect(state.error).toBe('')
+      expect(smartPlaylistItemAt(state, 0)?.track.id).toBe('current')
+    }
+  )
+
   it('loads bounded pages and retains only the five nearest pages', async () => {
     const state = catalogState()
-    const fetchPage = vi.fn(async (_playlistId: string, query: { limit: number; offset: number }) => ({
+    const fetchPage = vi.fn(async (_source: SmartPlaylistSource, query: { limit: number; offset: number }) => ({
       items: Array.from({ length: query.limit }, (_, index) => item(`track-${query.offset + index}`)),
       revision: 'catalog:history:rules',
       total: 10_000,
@@ -142,9 +202,9 @@ describe('native smart playlist client', () => {
     const firstPage = new Promise<{ items: SmartPlaylistItem[]; revision: string; total: number }>((resolve) => {
       finishFirst = resolve
     })
-    const fetchPage = vi.fn((id: string, query: { offset: number }) => {
+    const fetchPage = vi.fn((id: SmartPlaylistSource, query: { offset: number }) => {
       if (id === 'first') return firstPage
-      return Promise.resolve({ items: [item(`${id}-${query.offset}`)], revision: id, total: 1_000 })
+      return Promise.resolve({ items: [item(`${id}-${query.offset}`)], revision: String(id), total: 1_000 })
     })
     const pager = new SmartPlaylistPager(state, fetchPage)
 

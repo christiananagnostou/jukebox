@@ -36,6 +36,15 @@ export interface PlaylistMutation {
 
 export type PlaylistMoveDirection = 'up' | 'down'
 
+export function validPlaylistName(value: string): boolean {
+  const normalized = value.trim()
+  const hasControlCharacter = [...normalized].some((character) => {
+    const code = character.charCodeAt(0)
+    return code < 32 || code === 127
+  })
+  return Boolean(normalized && [...normalized].length <= 200 && !hasControlCharacter)
+}
+
 export function isManualPlaylistKind(kind: string): kind is 'manual' {
   return kind === 'manual'
 }

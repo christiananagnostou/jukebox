@@ -1,4 +1,5 @@
 import type { M3uImportIssueKind, M3uImportPreview } from '~/services/m3u-client'
+import { validPlaylistName } from '~/services/playlist-client'
 
 export interface M3uPreviewStat {
   label: string
@@ -6,17 +7,8 @@ export interface M3uPreviewStat {
   value: number
 }
 
-export function validM3uPlaylistName(value: string): boolean {
-  const normalized = value.trim()
-  const hasControlCharacter = [...normalized].some((character) => {
-    const code = character.charCodeAt(0)
-    return code < 32 || code === 127
-  })
-  return Boolean(normalized && [...normalized].length <= 200 && !hasControlCharacter)
-}
-
 export function canApplyM3uImport(preview: M3uImportPreview, name: string): boolean {
-  return preview.matchedEntries > 0 && validM3uPlaylistName(name)
+  return preview.matchedEntries > 0 && validPlaylistName(name)
 }
 
 export function skippedM3uEntries(preview: M3uImportPreview): number {
