@@ -3036,11 +3036,6 @@ html,
 .track-context-menu button:is(:focus-visible, :hover) {
   background: var(--app-row-selected);
 }
-.song-extra {
-  gap: 0.5rem;
-  justify-content: flex-end;
-  font-size: 0.75rem;
-}
 .songs-title:disabled {
   color: var(--app-text-muted);
 }

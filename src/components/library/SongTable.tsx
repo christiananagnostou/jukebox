@@ -75,10 +75,21 @@ export const SongTable = component$<SongTableProps>((props) => {
   useVisibleTask$(
     ({ cleanup }) => {
       const root = viewport.value
-      if (!root) return
+      const panel = menu.value
+      if (!root || !panel) return
       cleanup(bindColumnResize(root, (id, width) => changeColumns(settings, { kind: 'width', id, width })))
       const close = () => {
-        if (session.value) menu.value?.hidePopover()
+        if (session.value) panel.hidePopover()
+      }
+      const outside = (event: PointerEvent) => {
+        if (!panel.contains(event.target as Node)) close()
+      }
+      const toggle = (event: ToggleEvent) => {
+        if (event.newState === 'open') root.ownerDocument.addEventListener('pointerdown', outside, true)
+        else {
+          root.ownerDocument.removeEventListener('pointerdown', outside, true)
+          session.value = undefined
+        }
       }
       const key = (event: KeyboardEvent) => {
         if ((event.target as Element).closest('.songs-header')) {
@@ -96,9 +107,12 @@ export const SongTable = component$<SongTableProps>((props) => {
       }
       root.addEventListener('keydown', key)
       root.addEventListener('scroll', close, true)
+      panel.addEventListener('beforetoggle', toggle)
       cleanup(() => {
         root.removeEventListener('keydown', key)
         root.removeEventListener('scroll', close, true)
+        panel.removeEventListener('beforetoggle', toggle)
+        root.ownerDocument.removeEventListener('pointerdown', outside, true)
       })
     },
     { strategy: 'document-ready' }
@@ -127,10 +141,7 @@ export const SongTable = component$<SongTableProps>((props) => {
       </VirtualList>
       <div
         ref={menu}
-        popover="auto"
-        onToggle$={(_, panel) => {
-          if (!panel.matches(':popover-open')) session.value = undefined
-        }}
+        popover="manual"
         role="menu"
         aria-label="Track actions"
         class="track-context-menu"
