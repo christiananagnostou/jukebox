@@ -102,7 +102,7 @@ export function jellyfinSong(item: JellyfinItem, artwork = item.artwork || ''): 
     genre: '',
     bpm: 0,
     compilation: 0,
-    date: '',
+    date: item.year ? String(item.year) : '',
     encoder: '',
     trackTotal: 0,
     codec: item.codec || 'mp3',
