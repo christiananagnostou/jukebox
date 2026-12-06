@@ -18,6 +18,7 @@ import { computeVirtualRange, scrollTopForVirtualRow } from './virtual-range'
 type Props = {
   listWrapClass?: string
   numItems: number
+  stickyHeaderHeight?: number
   itemHeight: number
   renderItem: Component<{ index: number; style: ListItemStyle }>
   overscan?: number
@@ -47,7 +48,7 @@ export default component$((props: Props) => {
     if (!scrollElement) return
 
     const updateViewportHeight = () => {
-      viewportHeight.value = scrollElement.clientHeight
+      viewportHeight.value = Math.max(0, scrollElement.clientHeight - (props.stickyHeaderHeight ?? 0))
     }
     const resizeObserver = new ResizeObserver(updateViewportHeight)
 
@@ -98,6 +99,11 @@ export default component$((props: Props) => {
 
   return (
     <div class="scroll min-h-0 h-full w-full overflow-y-auto overflow-x-hidden" onScroll$={onScroll} ref={scrollRef}>
+      {props.stickyHeaderHeight && (
+        <div class="virtual-list-header" style={{ height: props.stickyHeaderHeight + 'px' }}>
+          <Slot name="header" />
+        </div>
+      )}
       <div class={['inner relative', props.listWrapClass]} style={{ height: `${innerHeight.value}px` }}>
         {visibleIndexes.value.map((index) =>
           props.renderItem(

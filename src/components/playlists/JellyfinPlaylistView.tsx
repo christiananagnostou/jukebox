@@ -404,7 +404,7 @@ export default component$<{
             <SongTable
               count={positions.value.length}
               label={props.playlist.name}
-              extraHeading={editing.value ? 'Manage' : undefined}
+              collectionColumn={editing.value ? 'manage' : undefined}
               renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                 const current = detail.value
                 const position = positions.value[index]
@@ -441,7 +441,6 @@ export default component$<{
                           })
                         : undefined
                     }
-                    extra={editing.value}
                   >
                     {editing.value && entryId && track && (
                       <PlaylistEntryActions

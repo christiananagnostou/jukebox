@@ -1,19 +1,13 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
-import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
-import MetadataLink from '~/components/library/MetadataLink'
+import { SongTable, SONG_HEADER_HEIGHT, SONG_ROW_HEIGHT } from '~/components/library/SongTable'
 import { BUILT_IN_COLLECTIONS } from '~/components/playlists/built-in-collections'
+import { CollectionTrackRow } from '~/components/playlists/CollectionTrackRow'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
 import type { BuiltInCollectionItem, BuiltInCollectionKind } from '~/services/library-client'
-import {
-  collectionPlayback,
-  collectionSong,
-  jellyfinCollectionTrackIds,
-  queryBuiltInCollection,
-} from '~/services/library-client'
-import { trackMetadataDestinations } from '~/services/library-destination'
+import { collectionPlayback, jellyfinCollectionTrackIds, queryBuiltInCollection } from '~/services/library-client'
 import { musicScope, scopeIncludesLocal } from '~/services/music-sources'
 
 import { StoreActionsContext, StoreContext } from './layout'
@@ -145,52 +139,34 @@ export default component$(() => {
                     {preview.error}
                   </p>
                 ) : preview.items.length ? (
-                  <ol>
-                    {preview.items.map((item, index) => {
-                      const song = collectionSong(item.track, remote.tracks.value)
-                      const track = remote.tracks.value[item.track.id]
-                      const artistDestination = song && trackMetadataDestinations(song).artist
-                      const title = song
-                        ? song.title || song.file || 'Untitled track'
-                        : track?.state === 'unavailable'
-                          ? 'Unavailable track'
-                          : 'Loading track…'
-                      return (
-                        <li key={`${definition.kind}:${item.track.id}`}>
-                          <div class="workspace-track-row">
-                            <span class="workspace-row-number">{index + 1}</span>
-                            <span class="min-w-0 flex-1 text-left">
-                              <button
-                                type="button"
-                                class="workspace-track-play block w-full truncate text-left"
-                                onClick$={() => playPreview(definition.kind, index)}
-                                disabled={!song}
-                                title={song ? `Play ${title}` : title}
-                              >
-                                {title}
-                              </button>
-                              {artistDestination ? (
-                                <MetadataLink
-                                  destination={artistDestination}
-                                  class="workspace-track-artist mt-1 block truncate"
-                                >
-                                  {song?.artist}
-                                </MetadataLink>
-                              ) : (
-                                song && <span class="workspace-track-artist mt-1 block truncate">Unknown artist</span>
-                              )}
-                            </span>
-                            {'sourceId' in item.track && (
-                              <JellyfinTrackAvailability track={track} onRetry$={() => remote.retry(item.track.id)} />
-                            )}
-                            {definition.kind === 'most_played' && (
-                              <span class="workspace-row-meta">{item.playCount} plays</span>
-                            )}
-                          </div>
-                        </li>
-                      )
-                    })}
-                  </ol>
+                  <div
+                    style={{
+                      height: `calc(${SONG_HEADER_HEIGHT + preview.items.length * SONG_ROW_HEIGHT}px + var(--scrollbar-width))`,
+                    }}
+                  >
+                    <SongTable
+                      label={definition.label}
+                      count={preview.items.length}
+                      collectionColumn={definition.kind === 'most_played' ? 'history' : undefined}
+                      renderItem={component$(({ index, style }) => {
+                        const item = preview.items[index]
+                        if (!item) return null
+                        return (
+                          <CollectionTrackRow
+                            item={item}
+                            remote={remote.tracks.value}
+                            index={index}
+                            style={style}
+                            onRetry$={remote.retry}
+                            onPlay$={$(() => playPreview(definition.kind, index))}
+                            onError$={$((message) => {
+                              state.error = message
+                            })}
+                          />
+                        )
+                      })}
+                    />
+                  </div>
                 ) : (
                   <p class="workspace-collection-empty">
                     {definition.kind === 'never_played' && !scopeIncludesLocal(store.musicSources)

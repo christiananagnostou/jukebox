@@ -48,6 +48,28 @@ describe('column resizing', () => {
     expect(root.style.getPropertyValue('--song-title-width')).toBe('260px')
     expect(commit).not.toHaveBeenCalled()
   })
+  it('commits the release coordinate even without a final move and ignores late capture loss', () => {
+    pointer('pointerdown', 100)
+    pointer('pointermove', 120)
+    pointer('pointerup', 155)
+    pointer('lostpointercapture', 0)
+    expect(commit).toHaveBeenCalledExactlyOnceWith('title', 315)
+    expect(root.style.getPropertyValue('--song-title-width')).toBe('315px')
+  })
+
+  it.each(['escape', 'blur', 'lost capture', 'dispose'])('rolls back an interrupted drag on %s', (reason) => {
+    pointer('pointerdown', 100)
+    pointer('pointermove', 200)
+    if (reason === 'escape') handle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    if (reason === 'blur') window.dispatchEvent(new Event('blur'))
+    if (reason === 'lost capture') pointer('lostpointercapture', 200)
+    if (reason === 'dispose') dispose()
+    pointer('pointerup', 200)
+    expect(commit).not.toHaveBeenCalled()
+    expect(root.style.getPropertyValue('--song-title-width')).toBe('260px')
+    expect(root.dataset.resizing).toBeUndefined()
+  })
+
   it('supports keyboard adjustments and reset without trapping Tab', () => {
     const right = new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
     handle.dispatchEvent(right)

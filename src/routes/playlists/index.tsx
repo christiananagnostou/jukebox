@@ -963,7 +963,7 @@ export default component$(() => {
                 <SongTable
                   count={entries.total}
                   label={state.selectedName}
-                  extraHeading={state.managingEntries ? 'Manage' : undefined}
+                  collectionColumn={state.managingEntries ? 'manage' : undefined}
                   onRangeChange={$((start, end) => {
                     entryRange.value = { start, end }
                     return entryPager.value?.ensureRange(start, end)
@@ -981,15 +981,7 @@ export default component$(() => {
                         key={entry.id}
                         index={index}
                         style={style}
-                        song={
-                          song ?? {
-                            id: entry.songId,
-                            title,
-                            artist: entry.artist,
-                            album: entry.album,
-                            duration: entry.duration,
-                          }
-                        }
+                        song={song ?? { ...entry, id: entry.songId, title }}
                         disabled={!available}
                         playing={isPlayingPlaylistEntry(store.playback, state.selectedId, entry.id, entry.songId)}
                         onPlay$={$(() => playEntry(entry))}
@@ -1002,7 +994,6 @@ export default component$(() => {
                             state.error = playlistErrorMessage(error, 'Could not add this track to the queue.')
                           }
                         })}
-                        extra={state.managingEntries}
                       >
                         {jellyfin && !available && (
                           <span q:slot="status">

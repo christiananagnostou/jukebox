@@ -9,9 +9,21 @@ export const SONG_COLUMNS = [
   { id: 'date', label: 'Year', width: 80, min: 64, visible: false },
   { id: 'date-added', label: 'Date added', width: 120, min: 100, visible: false },
   { id: 'fave', label: 'Favorites', width: 88, min: 80, visible: true },
+  { id: 'history', label: 'Play history', width: 210, min: 110, visible: true },
+  { id: 'manage', label: 'Manage', width: 108, min: 98, visible: true },
 ] as const
 
-export type SongColumnId = (typeof SONG_COLUMNS)[number]['id']
+export type SongColumn = (typeof SONG_COLUMNS)[number]
+export type SongColumnId = SongColumn['id']
+export type CollectionColumn = 'history' | 'manage'
+
+export function availableColumns(collection?: CollectionColumn) {
+  return SONG_COLUMNS.filter(({ id }) => (id !== 'history' && id !== 'manage') || id === collection)
+}
+
+export function isSortable(id: SongColumnId) {
+  return id !== 'duration' && id !== 'source' && id !== 'history' && id !== 'manage'
+}
 export type ColumnPreferences = Record<SongColumnId, { width: number; visible: boolean }>
 export const COLUMN_STORAGE_KEY = 'jukebox.song-columns.v1'
 export const MAX_COLUMN_WIDTH = 800
@@ -37,15 +49,12 @@ export function columnPreferences(value?: unknown): ColumnPreferences {
   ) as ColumnPreferences
 }
 
-export function columnLayout(preferences: ColumnPreferences): Record<string, string> {
-  const visible = SONG_COLUMNS.filter((column) => preferences[column.id].visible)
-  const widths = visible.map((column) => `var(--song-${column.id}-width)`)
+export function columnLayout(preferences: ColumnPreferences, visible: readonly SongColumn[]): Record<string, string> {
+  const widths = visible.map(({ id }) => `var(--song-${id}-width)`)
   return {
-    ...Object.fromEntries(
-      SONG_COLUMNS.map((column) => [`--song-${column.id}-width`, `${preferences[column.id].width}px`])
-    ),
-    '--song-grid': `24px ${widths.join(' ')}`,
-    '--song-min-width': `calc(24px + ${widths.join(' + ')} + var(--scrollbar-width))`,
+    ...Object.fromEntries(visible.map(({ id }) => [`--song-${id}-width`, `${preferences[id].width}px`])),
+    '--song-grid': [...widths, 'minmax(0, 1fr)', 'var(--song-tools-width)'].join(' '),
+    '--song-min-width': `calc(${widths.join(' + ')} + var(--song-tools-width))`,
   }
 }
 

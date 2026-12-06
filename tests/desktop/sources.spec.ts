@@ -33,7 +33,8 @@ test('aligns album headings and track cells for both local and Jellyfin albums',
       }
     }
     for (let i = 0; i < geometry.headings.length; i += 1) {
-      expect(Math.abs(geometry.headings[i].x - geometry.cells[i].x)).toBeLessThanOrEqual(8)
+      expect(geometry.headings[i].x).toBe(geometry.cells[i].x)
+      expect(geometry.headings[i].width).toBe(geometry.cells[i].width)
     }
   }
 })
@@ -97,6 +98,11 @@ test('keeps one artist and album edition while offering a physical copy and a pe
   )).toBe(true)
   await page.goto('/albums/')
   await expect(main.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toHaveCount(2)
+  await page.goto('/songs/')
+  const table = main.getByRole('table', { name: 'Music library' })
+  await table.getByRole('button', { name: 'Edit columns' }).click()
+  await expect(table.getByRole('checkbox', { name: 'Source', exact: true })).not.toBeChecked()
+  await expect(table.getByRole('columnheader', { name: 'Source', exact: true })).toHaveCount(0)
 })
 
 async function selectOnlySource(page: Page, source: 'On this device' | 'Fixture music') {
@@ -292,12 +298,12 @@ test('combines both song catalogs in one full-height virtual table and plays in 
   await expect(table.getByRole('columnheader', { name: 'Source' })).toHaveCount(0)
   await expect(local).toBeVisible()
   await expect(remote).toBeVisible()
-  await page.getByText('Columns', { exact: true }).click()
+  await table.getByRole('button', { name: 'Edit columns', exact: true }).click()
   await page.getByRole('checkbox', { name: 'Source', exact: true }).check()
   await expect(table.getByRole('columnheader', { name: 'Source' })).toHaveCount(1)
   await expect(table.getByRole('row').filter({ has: local }).getByRole('img', { name: 'On this device' })).toBeVisible()
   await expect(table.getByRole('row').filter({ has: remote }).getByRole('img', { name: 'Jellyfin' })).toBeVisible()
-  await page.getByText('Columns', { exact: true }).click()
+  await table.getByRole('button', { name: 'Edit columns', exact: true }).click()
   await expect(table).toHaveAttribute('aria-rowcount', '8601')
   await expect(page.getByRole('main').getByRole('table')).toHaveCount(1)
   const scroller = table.locator('.scroll')

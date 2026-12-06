@@ -565,7 +565,7 @@ export default component$((props: SmartPlaylistViewProps) => {
             <SongTable
               count={catalog.total}
               label={state.savedName}
-              extraHeading="Play history"
+              collectionColumn="history"
               onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
               renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                 const item = smartPlaylistItemAt(catalog, index)
@@ -587,7 +587,6 @@ export default component$((props: SmartPlaylistViewProps) => {
                         state.error = getErrorMessage(error)
                       }
                     })}
-                    extra
                   >
                     <span title={formatLastPlayed(item.lastPlayedAt)}>
                       {available ? `${item.playCount} plays · ${formatLastPlayed(item.lastPlayedAt)}` : 'Unavailable'}

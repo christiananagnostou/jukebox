@@ -12,8 +12,6 @@ import {
 } from '@builder.io/qwik'
 
 import type { ListItemStyle } from '~/App'
-import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
-import { SongRow } from '~/components/library/SongRow'
 import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
@@ -24,7 +22,6 @@ import {
   builtInCollectionItemAt,
   builtInCollectionPageAt,
   collectionPlayback,
-  collectionSong,
   jellyfinCollectionTrackIds,
   type BuiltInCollectionCatalogState,
   type BuiltInCollectionKind,
@@ -33,7 +30,8 @@ import {
 import { musicScope, scopeIncludesLocal } from '~/services/music-sources'
 import { getErrorMessage } from '~/utils/Errors'
 
-import { builtInCollectionDefinition, formatLastPlayed } from './built-in-collections'
+import { builtInCollectionDefinition } from './built-in-collections'
+import { CollectionTrackRow } from './CollectionTrackRow'
 
 function collectionState(): BuiltInCollectionCatalogState {
   return { error: '', pages: {}, revision: '', status: 'loading', total: 0 }
@@ -153,7 +151,7 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
         <SongTable
           count={catalog.total}
           label={definition.label}
-          extraHeading={favorites ? 'Rating' : 'Play history'}
+          collectionColumn={favorites ? undefined : 'history'}
           onRangeChange={$((start, end) => {
             range.value = { start, end }
             return pager.value?.ensureRange(start, end)
@@ -161,47 +159,18 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
           renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
             const item = builtInCollectionItemAt(catalog, index)
             if (!item) return null
-            const song = collectionSong(item.track, remote.tracks.value)
-            const jellyfin = 'sourceId' in item.track
-            const remoteTrack = remote.tracks.value[item.track.id]
-            const title = song
-              ? song.title || song.file || 'Untitled track'
-              : remoteTrack?.state === 'unavailable'
-                ? 'Unavailable track'
-                : 'Loading track…'
             return (
-              <SongRow
-                key={item.track.id}
+              <CollectionTrackRow
+                item={item}
+                remote={remote.tracks.value}
                 index={index}
                 style={style}
-                song={song ?? { id: item.track.id, title, artist: '', album: '' }}
-                disabled={!song}
-                playing={store.playback.current?.id === item.track.id}
+                onRetry$={remote.retry}
                 onPlay$={$(() => playItem(index))}
-                onQueue$={
-                  song
-                    ? $(async () => {
-                        try {
-                          await storeActions.enqueueSong(song)
-                        } catch (error) {
-                          state.playbackError = getErrorMessage(error)
-                        }
-                      })
-                    : undefined
-                }
-                extra
-              >
-                {jellyfin && !song && (
-                  <JellyfinTrackAvailability track={remoteTrack} onRetry$={() => remote.retry(item.track.id)} />
-                )}
-                {favorites ? (
-                  item.favoriteRating
-                ) : (
-                  <span title={formatLastPlayed(item.lastPlayedAt)}>
-                    {item.playCount} plays · {formatLastPlayed(item.lastPlayedAt)}
-                  </span>
-                )}
-              </SongRow>
+                onError$={$((message) => {
+                  state.playbackError = message
+                })}
+              />
             )
           })}
         />

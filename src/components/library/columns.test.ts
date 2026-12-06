@@ -1,17 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { columnLayout, columnPreferences, columnWidth, SONG_COLUMNS, songDuration } from './columns'
+import { availableColumns, columnLayout, columnPreferences, columnWidth, songDuration } from './columns'
 
 describe('song column preferences', () => {
   it('defaults to essential listening metadata', () => {
     const preferences = columnPreferences()
-    expect(SONG_COLUMNS.filter((column) => preferences[column.id].visible).map((column) => column.id)).toEqual([
-      'title',
-      'artist',
-      'album',
-      'duration',
-      'fave',
-    ])
+    expect(
+      availableColumns()
+        .filter((column) => preferences[column.id].visible)
+        .map((column) => column.id)
+    ).toEqual(['title', 'artist', 'album', 'duration', 'fave'])
   })
   it('round-trips widths and visibility without sharing mutable defaults', () => {
     const preferences = columnPreferences()
@@ -40,10 +38,13 @@ describe('song column preferences', () => {
   it('shares one CSS grid between the header and virtual rows, omitting hidden columns', () => {
     const preferences = columnPreferences()
     preferences.artist.visible = false
-    const layout = columnLayout(preferences)
+    const layout = columnLayout(
+      preferences,
+      availableColumns().filter(({ id }) => preferences[id].visible)
+    )
     expect(layout['--song-grid']).not.toContain('--song-artist-width')
     expect(layout['--song-grid']).toContain('--song-title-width')
-    expect(layout['--song-min-width']).toContain('--scrollbar-width')
+    expect(layout['--song-min-width']).toContain('--song-tools-width')
   })
   it('formats duration without fractional seconds, preserving long tracks', () => {
     expect(songDuration('0:03:24.000')).toBe('03:24')
@@ -53,10 +54,19 @@ describe('song column preferences', () => {
     expect(songDuration('')).toBe('-')
   })
 
-  it('allocates one grid column for each visible field and a fixed playback gutter', () => {
-    const prefs = columnPreferences()
-    expect(columnLayout(prefs)['--song-grid'].split(' ')).toHaveLength(
-      1 + SONG_COLUMNS.filter((c) => prefs[c.id].visible).length
-    )
-  })
+  it.each([undefined, 'history', 'manage'] as const)(
+    'keeps the header and row geometry in visible order with %s',
+    (extra) => {
+      const prefs = columnPreferences()
+      const columns = availableColumns(extra).filter(({ id }) => prefs[id].visible)
+      const layout = columnLayout(prefs, columns)
+      expect(layout['--song-grid'].match(/--song-[a-z-]+-width/g)).toEqual([
+        ...columns.map(({ id }) => `--song-${id}-width`),
+        '--song-tools-width',
+      ])
+      expect(columns.filter(({ id }) => id === 'manage' || id === 'history').map(({ id }) => id)).toEqual(
+        extra ? [extra] : []
+      )
+    }
+  )
 })
