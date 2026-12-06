@@ -1,13 +1,14 @@
-import { $ } from '@builder.io/qwik'
+import { $, useSignal } from '@builder.io/qwik'
 
 import type { StorageNode, Store, StoreActions } from '~/App'
 import { loadTrackSelection, resolvePlaybackTracks } from '~/services/library-client'
 import { FOLDERS_SEARCH_KEY } from '~/services/library-search'
 
 export function useStoragePlayNode(store: Store, storeActions: StoreActions) {
-  return $(async (node: StorageNode) => {
+  const failed = useSignal<StorageNode>()
+  const playNode = $(async (node: StorageNode) => {
     const q = store.searchTerms[FOLDERS_SEARCH_KEY] ?? ''
-    store.bootstrap.libraryError = ''
+    failed.value = undefined
     try {
       await storeActions.playSelection(
         $(async (signal: AbortSignal) => ({
@@ -28,7 +29,8 @@ export function useStoragePlayNode(store: Store, storeActions: StoreActions) {
         }))
       )
     } catch {
-      store.bootstrap.libraryError = 'Jukebox could not play that folder selection.'
+      failed.value = node
     }
   })
+  return { failed, playNode }
 }

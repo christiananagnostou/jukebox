@@ -26,7 +26,7 @@ Published installers are not yet signed, notarized, or delivered through an auto
 ## Jellyfin music
 
 Connect your Jellyfin server in **Settings → Library → Jellyfin** using its full
-URL and your own account credentials. Open **Sources** below Jukebox in the
+URL and your own account credentials. Open **All sources** above **Listen** in the
 sidebar to browse all sources or select specific libraries. The same Songs,
 Albums, Artists, and search controls work across the selected sources. Changing
 sources leaves the current playback queue in place. Folders shows the directories

@@ -21,7 +21,6 @@ import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, colum
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
-import { RefreshMusic } from './RefreshMusic'
 import { SongRow } from './SongRow'
 import { SongTable, SONG_ROW_HEIGHT } from './SongTable'
 
@@ -44,7 +43,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
       refresh,
     } = useGroupedCatalog({
       view: 'tracks',
-      searchSummary: true,
+
       get collection() {
         return props.collection
       },
@@ -163,8 +162,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             onView$={props.onView$}
           />
         ) : (
-          <PageToolbar title="Songs">
-            {sources.value.some((source) => source.kind === 'jellyfin') && <RefreshMusic onReload$={refresh} />}
+          <PageToolbar title="Songs" items={state.metadata ? { count: count.value, unit: 'song' } : undefined}>
             <details class="songs-column-menu">
               <summary>Columns</summary>
               <div class="songs-column-options">

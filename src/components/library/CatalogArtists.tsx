@@ -12,15 +12,13 @@ import { libraryDestinationHref } from '~/services/library-destination'
 import { BrowseRow, BROWSE_ROW_HEIGHT } from './BrowseRow'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
-import { RefreshMusic } from './RefreshMusic'
 
 const artistHref = (group: string) => libraryDestinationHref({ kind: 'artist', group })
 
 export const CatalogArtists = component$(() => {
   const navigate = useNavigate()
-  const { state, sources, query, scope, total, loadRange, refresh } = useGroupedCatalog({
+  const { state, query, scope, total, loadRange, refresh } = useGroupedCatalog({
     view: 'artists',
-    searchSummary: true,
   })
   const { cursor } = useCatalogCursor(
     total,
@@ -33,9 +31,7 @@ export const CatalogArtists = component$(() => {
   )
   return (
     <section class="source-browse-full">
-      <PageToolbar title="Artists">
-        {sources.value.some((source) => source.kind === 'jellyfin') && <RefreshMusic onReload$={refresh} />}
-      </PageToolbar>
+      <PageToolbar title="Artists" items={state.metadata ? { count: total.value, unit: 'artist' } : undefined} />
       <LibraryScopeNotice />
       <GroupedCatalogFeedback
         error={state.error}

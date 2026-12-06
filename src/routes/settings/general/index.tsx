@@ -58,6 +58,11 @@ export default component$(() => {
           </button>
         </div>
 
+        {store.bootstrap.settingsWarning && (
+          <p class="settings-message" data-tone="error" role="alert">
+            {store.bootstrap.settingsWarning}
+          </p>
+        )}
         {state.error && (
           <p class="settings-message" data-tone="error" role="alert">
             {state.error}

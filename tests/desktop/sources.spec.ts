@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 
-import { finishCatalogRefresh, finishSourceDiscovery, finishSourceQuery, mockDesktop, recordedCalls } from './fixtures'
+import { finishCatalogRefresh, finishSourceDiscovery, finishSourceQuery, mockDesktop, publishCatalog, recordedCalls } from './fixtures'
 
 test('aligns album headings and track cells for both local and Jellyfin albums', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true })
@@ -42,12 +42,21 @@ test('refreshes the Jellyfin catalog without replacing the visible artist list',
   await mockDesktop(page, { exposeSources: true, holdCatalogRefresh: true })
   await page.goto('/artists/')
   const artist = page.getByRole('link', { name: 'Open artist Local Artist 1', exact: true })
-  const refresh = page.getByRole('button', { name: 'Refresh music', exact: true })
   await expect(artist).toBeVisible()
+  await expect(page.getByLabel('Artists tools').locator('.page-toolbar-count')).toContainText('artists')
+  await expect(page.getByRole('button', { name: 'Refresh music' })).toHaveCount(0)
+  const reads = async () => (await recordedCalls(page)).filter(({ command }) => command === 'query_grouped_catalog').length
+  const initialReads = await reads()
+  await publishCatalog(page)
+  await expect(artist).toBeVisible()
+  await expect.poll(reads).toBeGreaterThan(initialReads)
+  await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('navigation', { name: 'Settings sections' })
+  await settings.getByRole('link', { name: 'Library', exact: true }).click()
+  const refresh = page.getByRole('button', { name: 'Refresh Jellyfin index' })
   await refresh.click()
-  await expect(artist).toBeVisible()
+  await expect(refresh).toBeDisabled()
   await finishCatalogRefresh(page)
-  await expect(page.getByText('Jellyfin music refreshed.')).toBeVisible()
   await expect(refresh).toBeEnabled()
   expect((await recordedCalls(page)).filter(({ command }) => command === 'jellyfin_refresh_catalog')).toHaveLength(1)
 })

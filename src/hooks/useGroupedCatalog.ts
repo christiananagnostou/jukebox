@@ -9,7 +9,6 @@ import {
   useVisibleTask$,
   type NoSerialize,
 } from '@builder.io/qwik'
-import { useLocation } from '@builder.io/qwik-city'
 
 import type { AggregateCatalogState } from '~/App'
 import { StoreContext } from '~/routes/layout'
@@ -34,9 +33,8 @@ interface PageMetadata {
   query: GroupQuery
 }
 
-export function useGroupedCatalog(options: { view: GroupView; collection?: GroupCollection; searchSummary?: boolean }) {
+export function useGroupedCatalog(options: { view: GroupView; collection?: GroupCollection }) {
   const store = useContext(StoreContext)
-  const location = useLocation()
   const { term } = useLibrarySearch()
   const detailSearch = useSignal('')
   const state = useStore<AggregateCatalogState<GroupItem, PageMetadata>>({
@@ -73,16 +71,6 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
     if (value === detailSearch.value) return
     const timer = setTimeout(() => (detailSearch.value = value), LIBRARY_SEARCH_DELAY_MS)
     cleanup(() => clearTimeout(timer))
-  })
-
-  useTask$(({ track }) => {
-    const path = track(() => location.url.pathname.replace(/\/$/, ''))
-    const count = track(() => state.total)
-    const status = track(() => state.status)
-    const view = track(() => options.view)
-    const noun = view === 'tracks' ? 'songs' : view
-    if (options.searchSummary && path === `/${noun}`)
-      store.searchSummary = { key: path, text: count || status === 'ready' ? `${count.toLocaleString()} ${noun}` : '' }
   })
 
   useVisibleTask$(

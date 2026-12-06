@@ -103,6 +103,10 @@ export function usePlaylistCatalog() {
     () => access.value === 'ready' && serverGeneration.value === store.musicSources.jellyfin.generation
   )
   const serverTotal = useComputed$(() => (serverVisible.value ? server.total : 0))
+  const total = useComputed$(() => saved.total + serverTotal.value)
+  const serverError = useComputed$(() =>
+    access.value === 'unavailable' ? 'Jellyfin is unavailable.' : serverVisible.value ? server.error : ''
+  )
   const pending = useComputed$(
     () =>
       search.value.trim() !== query.value ||
@@ -142,7 +146,8 @@ export function usePlaylistCatalog() {
     access,
     pending,
     serverVisible,
-    serverTotal,
+    serverError,
+    total,
     reloadSaved,
     reloadServer,
     refresh,

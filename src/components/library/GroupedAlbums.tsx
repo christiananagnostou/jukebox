@@ -16,14 +16,13 @@ import { CopyChoices } from './CopyChoices'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
-import { RefreshMusic } from './RefreshMusic'
 
 export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
   (props) => {
     const actions = useContext(StoreActionsContext)
     const { state, sources, query, total, loadRange, refresh } = useGroupedCatalog({
       view: 'albums',
-      searchSummary: true,
+
       get collection() {
         return props.collection
       },
@@ -59,9 +58,7 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
           />
         ) : (
           <>
-            <PageToolbar title="Albums">
-              {sources.value.some((source) => source.kind === 'jellyfin') && <RefreshMusic onReload$={refresh} />}
-            </PageToolbar>
+            <PageToolbar title="Albums" items={state.metadata ? { count: total.value, unit: 'album' } : undefined} />
             <LibraryScopeNotice />
           </>
         )}

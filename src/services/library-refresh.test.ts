@@ -84,7 +84,7 @@ describe('library refresh presentation', () => {
 
   it('invalidates catalog state once for a completed refresh', () => {
     const store = {
-      libraryCatalog: { refreshKey: 4 },
+      libraryCatalog: { folderErrors: {}, refreshKey: 4 },
       sync: { lastRunAt: '', message: '', processed: 0, status: 'scanning', total: 1 },
     } as unknown as Store
     const apply = createLibraryRefreshProjection(store)
@@ -100,7 +100,7 @@ describe('library refresh presentation', () => {
 
   it('reports active progress without invalidating the catalog', () => {
     const store = {
-      libraryCatalog: { refreshKey: 2 },
+      libraryCatalog: { folderErrors: {}, refreshKey: 2 },
       sync: { lastRunAt: '', message: '', processed: 0, status: 'idle', total: 0 },
     } as unknown as Store
 
@@ -128,7 +128,7 @@ describe('library refresh presentation', () => {
       ])) {
         const latest: Record<string, LibraryRefresh> = {}
         const store = {
-          libraryCatalog: { refreshKey: 0 },
+          libraryCatalog: { folderErrors: {}, refreshKey: 0 },
           sync: { lastRunAt: '', message: '', processed: 0, status: 'idle', total: 0 },
         } as unknown as Store
         const apply = createLibraryRefreshProjection(store)
@@ -138,7 +138,8 @@ describe('library refresh presentation', () => {
         }
         expect(latest['3']).toBe(terminal)
         expect(store.libraryCatalog.refreshKey).toBe(status === 'completed' ? 1 : 0)
-        expect(store.sync.status).toBe(status === 'failed' ? 'error' : 'idle')
+        expect(store.sync.status).toBe('idle')
+        expect(Boolean(store.libraryCatalog.folderErrors[3])).toBe(status === 'failed')
         expect(apply(terminal)).toBe(false)
       }
     }
@@ -146,7 +147,7 @@ describe('library refresh presentation', () => {
 
   it('keeps reporting another active root and invalidates a late, completed hydration event once', () => {
     const store = {
-      libraryCatalog: { refreshKey: 0 },
+      libraryCatalog: { folderErrors: {}, refreshKey: 0 },
       sync: { lastRunAt: '', message: '', processed: 0, status: 'idle', total: 0 },
     } as unknown as Store
     const apply = createLibraryRefreshProjection(store)
@@ -161,6 +162,27 @@ describe('library refresh presentation', () => {
     apply({ ...other, status: 'completed' })
     expect(store.sync.status).toBe('idle')
     expect(store.libraryCatalog.refreshKey).toBe(2)
+  })
+
+  it('restores a stalled folder and keeps its recovery action until that folder retries', () => {
+    const store = {
+      libraryCatalog: { folderErrors: {}, refreshKey: 0 },
+      sync: { status: 'idle', message: '' },
+    } as unknown as Store
+    const apply = createLibraryRefreshProjection(store)
+    const failed = refresh('failed')
+    failed.scan.errorSummary = 'Timed out waiting for the music folder.'
+    const other = { ...refresh('completed'), scan: { ...failed.scan, id: 20, rootId: 8 } }
+    apply(failed, false)
+    apply(other)
+    expect(store.libraryCatalog.folderErrors).toEqual({ 3: failed.scan.errorSummary })
+    expect(store.libraryCatalog.refreshKey).toBe(1)
+    apply({ ...refresh('pending'), scan: { ...failed.scan, id: 10 } })
+    apply(failed)
+    expect(store.libraryCatalog.folderErrors).toEqual({})
+    expect(store.sync.status).toBe('scanning')
+    apply({ ...refresh('completed'), scan: { ...failed.scan, id: 10 } })
+    expect(store.sync.status).toBe('idle')
   })
 
   it('uses preparation progress when it exists', () => {

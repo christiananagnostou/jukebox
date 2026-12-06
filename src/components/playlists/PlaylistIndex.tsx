@@ -1,8 +1,9 @@
-import { $, component$, useComputed$, useSignal, type QRL } from '@builder.io/qwik'
+import { $, component$, Slot, useSignal, type QRL } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
 import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
+import { SidebarChevron } from '~/components/Shared/SidebarChevron'
 import VirtualList from '~/components/Shared/VirtualList'
 import type { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
 import type { JellyfinPlaylistSummary } from '~/services/jellyfin'
@@ -22,33 +23,24 @@ export default component$<{
 }>((props) => {
   const catalog = props.catalog
   const expanded = useSignal(true)
-  const total = useComputed$(() => catalog.saved.total + catalog.serverTotal.value)
-  const serverError = useComputed$(() =>
-    catalog.access.value === 'unavailable'
-      ? 'Jellyfin is unavailable.'
-      : catalog.serverVisible.value
-        ? catalog.server.error
-        : ''
-  )
   return (
     <section class="playlist-saved" aria-label="Your playlists">
-      <button
-        type="button"
-        class="playlist-section-summary"
-        aria-expanded={expanded.value}
-        aria-controls="saved-playlists"
-        onClick$={() => {
-          expanded.value = !expanded.value
-        }}
-      >
-        <span>Your playlists</span>
-        <span class="playlist-section-count">
-          {total.value || !catalog.pending.value ? total.value.toLocaleString() : ''}
-        </span>
-        <span class="playlist-section-chevron" aria-hidden="true">
-          ›
-        </span>
-      </button>
+      <div class="playlist-index-heading">
+        <button
+          type="button"
+          class="sidebar-disclosure-summary"
+          aria-expanded={expanded.value}
+          aria-controls="saved-playlists"
+          onClick$={() => {
+            expanded.value = !expanded.value
+          }}
+        >
+          <span>Your playlists</span>
+          <SidebarChevron />
+        </button>
+        <Slot name="refresh" />
+      </div>
+      <Slot name="feedback" />
       <div id="saved-playlists" class="playlist-saved-content" hidden={!expanded.value}>
         {catalog.saved.error && (
           <div class="playlist-index-message" data-error="true">
@@ -58,9 +50,9 @@ export default component$<{
             </button>
           </div>
         )}
-        {serverError.value && (
+        {catalog.serverError.value && (
           <div class="playlist-index-message" data-error="true">
-            <p role="alert">{serverError.value}</p>
+            <p role="alert">{catalog.serverError.value}</p>
             <button type="button" class="page-utility-button" onClick$={catalog.reloadServer}>
               Retry Jellyfin
             </button>
@@ -73,12 +65,12 @@ export default component$<{
             </Link>
           </p>
         )}
-        {total.value === 0 &&
+        {catalog.total.value === 0 &&
           (catalog.pending.value ? (
             <PlaylistPending text="Loading playlists…" />
           ) : (
             !catalog.saved.error &&
-            !serverError.value &&
+            !catalog.serverError.value &&
             catalog.access.value !== 'signIn' && (
               <p class="playlist-index-message">
                 {catalog.search.value.trim() || props.filtered
@@ -89,7 +81,7 @@ export default component$<{
           ))}
         <div class="relative min-h-0 flex-1">
           <VirtualList
-            numItems={total.value}
+            numItems={catalog.total.value}
             itemHeight={ROW_HEIGHT}
             onRangeChange={$((start, end) => {
               catalog.range.value = { start, end }

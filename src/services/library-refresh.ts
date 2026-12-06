@@ -1,4 +1,4 @@
-import { useVisibleTask$ } from '@builder.io/qwik'
+import { $, noSerialize, useSignal, useVisibleTask$, type NoSerialize } from '@builder.io/qwik'
 import { listen } from '@tauri-apps/api/event'
 
 import type { Store } from '~/App'
@@ -151,6 +151,13 @@ export function createLibraryRefreshProjection(store: Store) {
 
     const previous = latest[String(rootId)]
     if (!recordLibraryRefresh(latest, refresh)) return invalidated
+    const errors = store.libraryCatalog.folderErrors
+    if (refresh.status === 'failed' || refresh.status === 'interrupted') {
+      errors[rootId] =
+        refresh.reconciliation?.errorSummary || refresh.scan.errorSummary || 'The folder scan could not finish.'
+    } else {
+      delete errors[rootId]
+    }
     if (!live && !previous && !isLibraryRefreshActive(refresh)) return invalidated
 
     if (!isLibraryRefreshActive(refresh)) {
@@ -166,48 +173,57 @@ export function createLibraryRefreshProjection(store: Store) {
       const { processed, total } = libraryRefreshProgress(active)
       Object.assign(store.sync, { status: 'scanning', message: refreshMessage(active.status), processed, total })
     } else {
-      const failed = refresh.status === 'failed' || refresh.status === 'interrupted'
-      const message = failed
-        ? refresh.reconciliation?.errorSummary || refresh.scan.errorSummary || 'Library refresh failed'
-        : refresh.status === 'cancelled'
-          ? 'Library refresh cancelled'
-          : ''
-      Object.assign(store.sync, { status: failed ? 'error' : 'idle', message, processed: 0, total: 0 })
+      Object.assign(store.sync, { status: 'idle', message: '', processed: 0, total: 0 })
     }
     return invalidated
   }
 }
 
-export function useLibraryRefreshEvents(store: Store): void {
-  useVisibleTask$(({ cleanup }) => {
-    const applyRefresh = createLibraryRefreshProjection(store)
-    let disposed = false
-    let unlisten: (() => void) | undefined
+export function useLibraryRefreshEvents(store: Store) {
+  const projection = useSignal<NoSerialize<ReturnType<typeof createLibraryRefreshProjection>>>()
+  useVisibleTask$(
+    ({ cleanup }) => {
+      const applyRefresh = createLibraryRefreshProjection(store)
+      projection.value = noSerialize(applyRefresh)
+      let disposed = false
+      let unlisten: (() => void) | undefined
 
-    const hydrate = () =>
-      listLibraryRefreshes()
-        .then((refreshes) => {
-          if (disposed) return
-          for (const refresh of refreshes) applyRefresh(refresh, false)
-        })
-        .catch(() => undefined)
+      const hydrate = () =>
+        listLibraryRefreshes()
+          .then(async (refreshes) => {
+            const hasFailures = refreshes.some(({ status }) => status === 'failed' || status === 'interrupted')
+            const roots = hasFailures ? await listLibraryRoots() : undefined
+            if (disposed) return
+            for (const refresh of refreshes) {
+              if (roots && !roots.some((root) => root.id === refresh.scan.rootId && root.enabled)) continue
+              applyRefresh(refresh, false)
+            }
+          })
+          .catch(() => undefined)
 
-    void listen<LibraryRefresh>(LIBRARY_REFRESH_EVENT, ({ payload }) => {
-      if (!disposed) applyRefresh(payload)
-    })
-      .then((stop) => {
-        if (disposed) {
-          stop()
-          return
-        }
-        unlisten = stop
-        void hydrate()
+      void listen<LibraryRefresh>(LIBRARY_REFRESH_EVENT, ({ payload }) => {
+        if (!disposed) applyRefresh(payload)
       })
-      .catch(() => void hydrate())
+        .then((stop) => {
+          if (disposed) {
+            stop()
+            return
+          }
+          unlisten = stop
+          void hydrate()
+        })
+        .catch(() => void hydrate())
 
-    cleanup(() => {
-      disposed = true
-      unlisten?.()
-    })
+      cleanup(() => {
+        disposed = true
+        unlisten?.()
+      })
+    },
+    { strategy: 'document-ready' }
+  )
+  return $(async (rootId: number) => {
+    const refresh = await startLibraryRefresh(rootId)
+    projection.value?.(refresh)
+    return refresh
   })
 }

@@ -5,13 +5,11 @@ import {
   useContext,
   useSignal,
   useStore,
-  useTask$,
   useVisibleTask$,
   type NoSerialize,
   type QRL,
   type Signal,
 } from '@builder.io/qwik'
-import { useLocation } from '@builder.io/qwik-city'
 
 import type { Store } from '~/App'
 import { StoreContext } from '~/routes/layout'
@@ -48,10 +46,9 @@ interface CatalogReader<Item> {
 export function useCombinedCatalog<Item>(
   read: QRL<(source: MusicSource, query: CombinedQuery) => Promise<AggregatePage<Item> | LiveOffsetPage<Item>>>,
   direction: Signal<AggregateQuery['direction']>,
-  options: { noun: 'songs' | 'artists' | 'albums'; source?: MusicSource; artist?: string; search?: string }
+  options: { source?: MusicSource; artist?: string; search?: string }
 ) {
   const store = useContext(StoreContext)
-  const location = useLocation()
   const state = useStore<CatalogState<Item>>({})
   const sources = useComputed$(() =>
     options.source
@@ -78,21 +75,6 @@ export function useCombinedCatalog<Item>(
       (!options.source && store.musicSources.preference.state === 'restoring') ||
       sources.value.some(({ id }) => !state[id] || state[id].status === 'loading')
   )
-
-  useTask$(({ track }) => {
-    const enabled = track(() => !options.source)
-    const path = track(() => location.url.pathname.replace(/\/$/, ''))
-    const count = track(() => layout.value.total)
-    const loading = track(() => pending.value)
-    const hasErrors = track(() => errors.value.length > 0)
-    const building = track(() => indexing.value)
-    if (enabled && path === `/${options.noun}`) {
-      store.searchSummary = {
-        key: path,
-        text: (!loading && !hasErrors && !building) || count ? `${count.toLocaleString()} ${options.noun}` : '',
-      }
-    }
-  })
 
   useVisibleTask$(
     ({ cleanup }) => {

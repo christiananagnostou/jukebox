@@ -19,7 +19,6 @@ import {
   recordLibraryRefresh,
   listLibraryRoots,
   setLibraryRootEnabled,
-  startLibraryRefresh,
   watcherStatusLabel,
   type LibraryRefresh,
   type LibraryRoot,
@@ -39,6 +38,13 @@ export default component$(() => {
     refreshes: {} as Record<string, LibraryRefresh>,
     roots: [] as LibraryRoot[],
   })
+  const sortedRoots = useComputed$(() =>
+    [...state.roots].sort(
+      (a, b) =>
+        Number(Boolean(store.libraryCatalog.folderErrors[b.id])) -
+        Number(Boolean(store.libraryCatalog.folderErrors[a.id]))
+    )
+  )
   const isBusy = useComputed$(() => store.sync.status === 'scanning' || store.sync.status === 'importing')
 
   useVisibleTask$(({ cleanup }) => {
@@ -120,7 +126,7 @@ export default component$(() => {
 
   const refreshRoot = $(async (rootId: number) => {
     try {
-      const refresh = await startLibraryRefresh(rootId)
+      const refresh = await storeActions.refreshLibraryFolder(rootId)
       recordLibraryRefresh(state.refreshes, refresh)
       state.error = ''
     } catch (error) {
@@ -142,6 +148,7 @@ export default component$(() => {
     try {
       const updated = await setLibraryRootEnabled(root.id, !root.enabled)
       state.roots = state.roots.map((item) => (item.id === updated.id ? updated : item))
+      if (!updated.enabled) delete store.libraryCatalog.folderErrors[updated.id]
       state.error = ''
     } catch (error) {
       state.error = getErrorMessage(error)
@@ -160,6 +167,7 @@ export default component$(() => {
       )
       const disabledById = new Map(disabled.map((root) => [root.id, root]))
       state.roots = state.roots.map((root) => disabledById.get(root.id) || root)
+      for (const { id } of disabled) delete store.libraryCatalog.folderErrors[id]
       await clearLibrarySongs()
       await storeActions.clearPlayback()
       store.libraryCatalog.refreshKey += 1
@@ -221,6 +229,16 @@ export default component$(() => {
           </div>
         </header>
 
+        {store.sync.status === 'error' && store.sync.message && (
+          <p class="settings-message" data-tone="error" role="alert">
+            {store.sync.message}
+          </p>
+        )}
+        {store.bootstrap.libraryError && (
+          <p class="settings-message" data-tone="error" role="alert">
+            {store.bootstrap.libraryError} <Link href="/settings/privacy/">Open diagnostics</Link>
+          </p>
+        )}
         {state.error && (
           <p class="settings-message" data-tone="error" role="alert">
             {state.error}
@@ -229,12 +247,16 @@ export default component$(() => {
 
         {state.roots.length ? (
           <ul class="settings-root-list" aria-label="Music folders">
-            {state.roots.map((root) => {
+            {sortedRoots.value.map((root) => {
               const refresh = state.refreshes[String(root.id)]
               const active = isLibraryRefreshActive(refresh)
               const progress = refresh && libraryRefreshProgress(refresh)
               const summary = libraryRefreshSummary(refresh)
-              const errorSummary = refresh?.reconciliation?.errorSummary || refresh?.scan.errorSummary
+              const errorSummary =
+                root.enabled &&
+                (store.libraryCatalog.folderErrors[root.id] ||
+                  refresh?.reconciliation?.errorSummary ||
+                  refresh?.scan.errorSummary)
 
               return (
                 <li key={root.id}>
@@ -263,11 +285,11 @@ export default component$(() => {
                         <button
                           class="workspace-secondary-action"
                           type="button"
-                          aria-label={`Refresh ${root.path}`}
+                          aria-label={`${errorSummary ? 'Retry scan for' : 'Refresh'} ${root.path}`}
                           disabled={!root.enabled || isBusy.value}
                           onClick$={() => refreshRoot(root.id)}
                         >
-                          Refresh
+                          {errorSummary ? 'Retry scan' : 'Refresh'}
                         </button>
                       )}
                       <button
@@ -291,7 +313,7 @@ export default component$(() => {
                     </progress>
                   )}
                   {errorSummary && (
-                    <p class="settings-message" data-tone="error">
+                    <p class="settings-message" data-tone="error" role="alert">
                       {errorSummary}
                     </p>
                   )}

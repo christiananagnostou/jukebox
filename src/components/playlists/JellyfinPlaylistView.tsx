@@ -219,7 +219,11 @@ export default component$<{
 
   return (
     <section class="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={props.playlist.name}>
-      <PageToolbar title={props.playlist.name} secondary>
+      <PageToolbar
+        title={props.playlist.name}
+        secondary
+        items={detail.value ? { count: positions.value.length, unit: q.value.trim() ? 'match' : 'entry' } : undefined}
+      >
         <button class="page-toolbar-button" type="button" disabled={!playable.value} onClick$={() => play()}>
           Play playlist
         </button>
@@ -266,7 +270,7 @@ export default component$<{
           </div>
         </div>
         {access.value === 'unknown' && detail.value && (
-          <p class="playlist-editor-note">Reload to check editing access.</p>
+          <p class="playlist-editor-note">Refresh playlists to check editing access.</p>
         )}
         {editing.value && detail.value && (
           <div id="jellyfin-playlist-editor" class="playlist-editor">
@@ -459,7 +463,7 @@ export default component$<{
       ) : view.value.state === 'loading' ? (
         <PlaylistPending text="Loading tracks…" />
       ) : null}
-      {detail.value && <PlaylistTrackSearch search={q} count={positions.value.length} />}
+      {detail.value && <PlaylistTrackSearch search={q} />}
     </section>
   )
 })

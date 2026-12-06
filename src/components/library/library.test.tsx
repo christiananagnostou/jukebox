@@ -68,7 +68,7 @@ beforeEach(() => {
 
 const Harness = component$(() => {
   const store = useStore({
-    libraryCatalog: { refreshKey: 0 },
+    libraryCatalog: { folderErrors: {}, refreshKey: 0 },
     musicSources: {
       preference: { state: 'ready', scope: { kind: 'all' } },
       jellyfin: { state: 'disconnected', generation: 0 },

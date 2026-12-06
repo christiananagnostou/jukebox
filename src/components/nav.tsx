@@ -1,13 +1,15 @@
 import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
-import { Link, useLocation } from '@builder.io/qwik-city'
+import { Link, useLocation, useNavigate } from '@builder.io/qwik-city'
 
-import { StoreContext } from '~/routes/layout'
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { isNavigationRouteActive, NAVIGATION_COMMANDS, type NavigationCommand } from '~/services/app-commands'
 import { bindNavigationHistory } from '~/services/navigation-history'
+import { getErrorMessage } from '~/utils/Errors'
 
 import { MusicSourcePicker } from './MusicSourcePicker'
 import { ShortcutsModal } from './Shared/ShortcutsModal'
 import { NavigationIcon } from './svg/NavigationIcon'
+import { RefreshIcon } from './svg/RefreshIcon'
 
 const commandsFor = (group: NavigationCommand['group']) =>
   NAVIGATION_COMMANDS.filter((command) => command.group === group)
@@ -43,6 +45,9 @@ const NavigationLink = component$((props: { command: NavigationCommand; pathname
 export default component$(() => {
   const store = useContext(StoreContext)
   const location = useLocation()
+  const actions = useContext(StoreActionsContext)
+  const navigate = useNavigate()
+  const retrying = useSignal(false)
   const historyControls = useSignal({ back: false, forward: false })
   useVisibleTask$(
     ({ cleanup }) => {
@@ -57,12 +62,19 @@ export default component$(() => {
   const pathname = useComputed$(() => location.url.pathname)
   const libraryStatus = useComputed$(() => {
     const busy = store.sync.status === 'scanning' || store.sync.status === 'importing'
+    const folders = Object.keys(store.libraryCatalog.folderErrors)
+    const needsAttention = folders.length > 0 || store.sync.status === 'error' || Boolean(store.bootstrap.libraryError)
+    const settingsWarning = Boolean(store.bootstrap.settingsWarning)
     return {
-      busy,
-      label: busy
-        ? store.sync.message || (store.sync.status === 'scanning' ? 'Scanning library' : 'Importing music')
-        : 'Library needs attention',
-      needsAttention: store.sync.status === 'error' || Boolean(store.bootstrap.libraryError),
+      busy: busy && !needsAttention,
+      visible: busy || needsAttention || settingsWarning,
+      label: needsAttention
+        ? 'Library needs attention'
+        : busy
+          ? store.sync.message || (store.sync.status === 'scanning' ? 'Scanning library' : 'Importing music')
+          : 'Settings need attention',
+      href: needsAttention || busy ? '/settings/library/#music-folders-heading' : '/settings/general/',
+      retryId: folders.length === 1 ? Number(folders[0]) : undefined,
     }
   })
 
@@ -97,15 +109,8 @@ export default component$(() => {
             </button>
           ))}
         </div>
-        <header class="nav-index-header">
-          <img class="nav-index-brand-mark" src="/jukebox-icon.png" width="32" height="32" alt="" />
-          <div class="min-w-0 flex-1">
-            <strong class="block truncate text-[13px] font-semibold tracking-wide text-slate-100">Jukebox</strong>
-            <MusicSourcePicker />
-          </div>
-        </header>
-
         <div class="nav-index-scroll">
+          <MusicSourcePicker />
           <div class="nav-index-primary">
             {primaryCommands.map((command) => (
               <NavigationLink command={command} pathname={pathname.value} key={command.id} />
@@ -132,19 +137,41 @@ export default component$(() => {
         </div>
 
         <footer class="nav-index-footer">
-          {(libraryStatus.value.busy || libraryStatus.value.needsAttention) && (
-            <Link
-              class="nav-index-status"
-              href="/settings/library/"
-              title={`${libraryStatus.value.label}. Open Library settings.`}
-            >
-              <span
-                class="nav-index-status-dot"
-                data-state={libraryStatus.value.busy ? 'busy' : 'error'}
-                aria-hidden="true"
-              />
-              <span class="min-w-0 flex-1 truncate">{libraryStatus.value.label}</span>
-            </Link>
+          {libraryStatus.value.visible && (
+            <div class="nav-library-status">
+              <Link class="nav-index-status" href={libraryStatus.value.href} title={libraryStatus.value.label}>
+                <span
+                  class="nav-index-status-dot"
+                  data-state={libraryStatus.value.busy ? 'busy' : 'error'}
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 truncate">{libraryStatus.value.label}</span>
+              </Link>
+              {libraryStatus.value.retryId !== undefined && (
+                <button
+                  type="button"
+                  class="sidebar-icon-action"
+                  aria-label="Retry folder scan"
+                  title="Retry folder scan"
+                  disabled={retrying.value}
+                  onClick$={async () => {
+                    const id = libraryStatus.value.retryId
+                    if (id === undefined || retrying.value) return
+                    retrying.value = true
+                    try {
+                      await actions.refreshLibraryFolder(id)
+                    } catch (error) {
+                      store.libraryCatalog.folderErrors[id] = getErrorMessage(error)
+                      await navigate('/settings/library/#music-folders-heading')
+                    } finally {
+                      retrying.value = false
+                    }
+                  }}
+                >
+                  <RefreshIcon />
+                </button>
+              )}
+            </div>
           )}
 
           {utilityCommands.map((command) =>

@@ -51,7 +51,7 @@ const keys = {
 
 const LocalFolders = component$(() => {
   const store = useContext(StoreContext)
-  const playNode = useStoragePlayNode(store, useContext(StoreActionsContext))
+  const { playNode, failed } = useStoragePlayNode(store, useContext(StoreActionsContext))
   const controller = useSignal<NoSerialize<FolderTree>>()
   const treeRef = useSignal<HTMLDivElement>()
   const tree = useStore(createFolderTree(), { deep: true })
@@ -179,6 +179,14 @@ const LocalFolders = component$(() => {
         </button>
         <Link href="/settings/library/">Manage folders</Link>
       </PageToolbar>
+      {failed.value && (
+        <div class="source-browse-message source-browse-error" role="alert">
+          <span>Could not play {failed.value.name}.</span>
+          <button type="button" class="page-utility-button" onClick$={() => failed.value && playNode(failed.value)}>
+            Retry playback
+          </button>
+        </div>
+      )}
       <div
         class="folder-tree"
         role="tree"

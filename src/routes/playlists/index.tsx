@@ -22,6 +22,7 @@ import { BUILT_IN_COLLECTIONS } from '~/components/playlists/built-in-collection
 import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
 import JellyfinPlaylistView from '~/components/playlists/JellyfinPlaylistView'
 import M3uImportView from '~/components/playlists/M3uImportView'
+import NewPlaylistView from '~/components/playlists/NewPlaylistView'
 import PlaylistEntryActions from '~/components/playlists/PlaylistEntryActions'
 import PlaylistIndex from '~/components/playlists/PlaylistIndex'
 import PlaylistTrackSearch from '~/components/playlists/PlaylistTrackSearch'
@@ -31,7 +32,9 @@ import {
   PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS,
 } from '~/components/playlists/styles'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { SidebarChevron } from '~/components/Shared/SidebarChevron'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { RefreshIcon } from '~/components/svg/RefreshIcon'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
 import { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
 import { PlaylistRefreshContext } from '~/hooks/usePlaylistRefresh'
@@ -71,6 +74,7 @@ import {
 import { StoreActionsContext, StoreContext } from '../layout'
 
 type PlaylistLocation =
+  | { kind: 'create'; id: 'manual' | 'smart' }
   | { kind: 'builtIn'; id: BuiltInCollectionKind }
   | { kind: PlaylistSummary['kind'] | 'jellyfin'; id: string; name?: string }
 
@@ -92,7 +96,6 @@ export default component$(() => {
   useContextProvider(PlaylistRefreshContext, detailRefresh)
   const refreshState = useSignal<'idle' | 'busy' | 'done' | 'failed'>('idle')
   const refreshError = useSignal('')
-  const createMenu = useSignal<HTMLDetailsElement>()
   const entries = useStore(catalogState<PlaylistEntry>())
   const entryPager = useSignal<NoSerialize<PlaylistEntryPager>>()
   const entryRange = useSignal({ start: 0, end: 0 })
@@ -117,7 +120,6 @@ export default component$(() => {
   const state = useStore({
     action: '',
     confirmDelete: false,
-    createName: '',
     duplicateName: '',
     duplicating: false,
     editing: false,
@@ -131,7 +133,7 @@ export default component$(() => {
     selectedKind: '' as '' | PlaylistSummary['kind'] | 'jellyfin',
     selectedGeneration: -1,
     selectedName: '',
-    smartCreating: false,
+    creating: '' as '' | 'manual' | 'smart',
   })
 
   useVisibleTask$(({ cleanup }) => {
@@ -149,7 +151,7 @@ export default component$(() => {
     const selectedId = track(() => state.selectedId)
     const selectedBuiltIn = track(() => state.selectedBuiltIn)
     const selectedKind = track(() => state.selectedKind)
-    const smartCreating = track(() => state.smartCreating)
+    const creating = track(() => state.creating)
     const importToken = track(() => state.importPreview?.token || '')
     state.confirmDelete = false
     state.duplicating = false
@@ -157,7 +159,7 @@ export default component$(() => {
     exportPreview.value = undefined
     entrySearch.value = ''
     entryRange.value = { start: 0, end: 0 }
-    if (selectedBuiltIn || smartCreating || importToken || selectedKind === 'smart') {
+    if (selectedBuiltIn || creating || importToken || selectedKind === 'smart') {
       controller?.clear()
     } else if (!selectedId || !isManualPlaylistKind(selectedKind)) {
       controller?.clear()
@@ -189,10 +191,10 @@ export default component$(() => {
     state.notice = ''
     state.duplicating = false
     state.importPreview = null
-    state.smartCreating = false
+    state.creating = target?.kind === 'create' ? target.id : ''
     state.managingEntries = false
     state.selectedBuiltIn = target?.kind === 'builtIn' ? target.id : ''
-    const playlist = target && target.kind !== 'builtIn' ? target : undefined
+    const playlist = target && target.kind !== 'builtIn' && target.kind !== 'create' ? target : undefined
     state.selectedId = playlist?.id ?? ''
     state.selectedKind = playlist?.kind ?? ''
     state.selectedGeneration = store.musicSources.jellyfin.generation
@@ -200,13 +202,13 @@ export default component$(() => {
     state.renameName = state.selectedName
   })
   const selectPlaylist = $(
-    async (playlist: Pick<PlaylistSummary | JellyfinPlaylistSummary, 'id' | 'kind' | 'name'>) => {
+    async (playlist: Pick<PlaylistSummary | JellyfinPlaylistSummary, 'id' | 'kind' | 'name'>, replace = false) => {
       const target = {
         kind: playlist.kind,
         id: playlist.id,
         name: playlist.kind === 'jellyfin' ? undefined : playlist.name,
       }
-      rememberPlaylist(target)
+      rememberPlaylist(target, replace)
       await showPlaylist(target, playlist.name)
     }
   )
@@ -253,24 +255,23 @@ export default component$(() => {
     return showPlaylist(target)
   })
 
-  const beginSmartPlaylist = $(() => {
-    if (state.action) return
-    state.error = ''
-    state.importPreview = null
-    state.notice = ''
-    state.selectedBuiltIn = ''
-    state.selectedId = ''
-    state.selectedKind = ''
-    state.selectedName = ''
-    state.smartCreating = true
+  const beginPlaylist = $((kind: 'manual' | 'smart') => {
+    if (state.action || state.creating === kind) return
+    const target = { kind: 'create' as const, id: kind }
+    rememberPlaylist(target)
+    return showPlaylist(target)
   })
 
-  const smartPlaylistCreated = $(async (playlist: PlaylistSummary) => {
-    state.importPreview = null
-    state.smartCreating = false
-    state.selectedBuiltIn = ''
-    await selectPlaylist(playlist)
-    state.notice = `Created ${playlist.name}.`
+  const playlistCreated = $(async (playlist: PlaylistSummary) => {
+    const draft = history.state?.jukeboxPlaylist as PlaylistLocation | undefined
+    if (
+      draft?.kind === 'create' &&
+      draft.id === playlist.kind &&
+      window.location.pathname.replace(/\/$/, '') === '/playlists'
+    ) {
+      await selectPlaylist(playlist, true)
+      state.notice = `Created ${playlist.name}.`
+    }
     await catalog.reloadSaved()
   })
 
@@ -302,7 +303,7 @@ export default component$(() => {
       state.selectedId = ''
       state.selectedKind = ''
       state.selectedName = ''
-      state.smartCreating = false
+      state.creating = ''
       state.importPreview = preview
     } catch (error) {
       state.error = playlistErrorMessage(error, 'Jukebox could not inspect that playlist file.')
@@ -319,7 +320,7 @@ export default component$(() => {
   const m3uImportApplied = $(async (result: M3uImportResult) => {
     state.importPreview = null
     state.selectedBuiltIn = ''
-    state.smartCreating = false
+    state.creating = ''
     await selectPlaylist(result.playlist)
     state.notice = `Imported ${result.playlist.entryCount} ${result.playlist.entryCount === 1 ? 'track' : 'tracks'}${
       result.skippedEntries ? ` and skipped ${result.skippedEntries}` : ''
@@ -332,24 +333,15 @@ export default component$(() => {
     state.notice = 'Playlist import discarded.'
   })
 
-  const createPlaylistRecord = $(async () => {
-    const name = state.createName.trim()
-    if (!name || state.action) return
+  const createPlaylistRecord = $(async (name: string) => {
+    if (!name || state.action || state.creating !== 'manual') return
     state.action = 'create'
     state.error = ''
-    state.notice = ''
     try {
-      const created = await createPlaylist(name)
-      state.createName = ''
-      state.importPreview = null
-      state.selectedBuiltIn = ''
-      state.smartCreating = false
-      await selectPlaylist(created)
-      if (createMenu.value) createMenu.value.open = false
-      state.notice = `Created ${created.name}.`
-      await catalog.reloadSaved()
+      await playlistCreated(await createPlaylist(name))
     } catch (error) {
-      state.error = playlistErrorMessage(error, 'Jukebox could not create that playlist.')
+      if (state.creating === 'manual')
+        state.error = playlistErrorMessage(error, 'Jukebox could not create that playlist.')
     } finally {
       state.action = ''
     }
@@ -555,10 +547,7 @@ export default component$(() => {
         state.selectedKind === 'manual' ? entryPager.value?.reload() : detailRefresh.value?.(),
       ])
       const error =
-        catalog.saved.error ||
-        (catalog.serverVisible.value && catalog.server.error) ||
-        (state.selectedKind === 'manual' && entries.error) ||
-        (catalog.access.value === 'unavailable' && 'Jellyfin is unavailable.')
+        catalog.saved.error || catalog.serverError.value || (state.selectedKind === 'manual' && entries.error)
       if (error) throw new Error(error)
       refreshState.value = 'done'
     } catch (error) {
@@ -587,44 +576,23 @@ export default component$(() => {
 
   return (
     <section class="desktop-page">
-      <PageToolbar title="Playlists">
-        <span class="playlist-refresh-status" role="status">
-          {refreshState.value === 'busy'
-            ? 'Refreshing playlists…'
-            : refreshState.value === 'done'
-              ? 'Playlists refreshed'
-              : ''}
-        </span>
-        {refreshState.value === 'failed' && <span role="alert">{refreshError.value}</span>}
-        <button
-          type="button"
-          class="playlist-refresh"
-          aria-label="Refresh playlists"
-          title="Refresh playlist list and tracks"
-          aria-busy={refreshState.value === 'busy'}
-          disabled={busy.value || refreshState.value === 'busy'}
-          onClick$={refresh}
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d={refreshState.value === 'done' ? 'm3 8 3 3 7-7' : 'M13.5 6a5.6 5.6 0 1 0 .1 4M13.5 2.5V6h-3.6'} />
-          </svg>
-        </button>
-      </PageToolbar>
+      <PageToolbar
+        title="Playlists"
+        items={
+          catalog.total.value ||
+          (!catalog.pending.value &&
+            !catalog.saved.error &&
+            !catalog.serverError.value &&
+            catalog.access.value !== 'signIn')
+            ? { count: catalog.total.value, unit: 'playlist' }
+            : undefined
+        }
+      />
       <div class="grid min-h-0 flex-1 grid-cols-[minmax(180px,240px)_minmax(0,1fr)]">
         <aside class="playlist-index" aria-label="Playlists">
           {!state.selectedId &&
             !state.selectedBuiltIn &&
-            !state.smartCreating &&
+            !state.creating &&
             !state.importPreview &&
             (state.error || state.notice) && (
               <p
@@ -636,12 +604,10 @@ export default component$(() => {
               </p>
             )}
 
-          <details class="playlist-section playlist-built-ins" open>
-            <summary class="playlist-section-summary">
+          <details class="sidebar-disclosure playlist-built-ins" open>
+            <summary class="sidebar-disclosure-summary">
               <span>Built-in playlists</span>
-              <span class="playlist-section-chevron" aria-hidden="true">
-                ›
-              </span>
+              <SidebarChevron />
             </summary>
             <div aria-label="Built-in collections">
               {BUILT_IN_COLLECTIONS.map((collection) => {
@@ -679,33 +645,52 @@ export default component$(() => {
             filtered={musicScope(store.musicSources).kind === 'selected'}
             disabled={busy.value}
             onSelect$={selectPlaylist}
-          />
+          >
+            <button
+              q:slot="refresh"
+              type="button"
+              class="sidebar-icon-action playlist-refresh"
+              aria-label="Refresh playlists"
+              title="Refresh playlist list and tracks"
+              aria-busy={refreshState.value === 'busy'}
+              disabled={busy.value || refreshState.value === 'busy'}
+              onClick$={refresh}
+            >
+              <RefreshIcon done={refreshState.value === 'done'} />
+            </button>
+            <div q:slot="feedback" class="playlist-refresh-feedback">
+              <span class="playlist-refresh-status" aria-live="polite">
+                {refreshState.value === 'busy'
+                  ? 'Refreshing playlists…'
+                  : refreshState.value === 'done'
+                    ? 'Playlists refreshed'
+                    : ''}
+              </span>
+              {refreshState.value === 'failed' && (
+                <span class="playlist-index-message" data-error="true" role="alert">
+                  {refreshError.value}
+                </span>
+              )}
+            </div>
+          </PlaylistIndex>
           <div class="playlist-create-tools" role="group" aria-label="Playlist tools">
-            <details ref={createMenu} class="page-toolbar-menu">
-              <summary>
-                <NavigationIcon name="playlist" />
-                New playlist
-              </summary>
-              <div class="page-toolbar-menu-options">
-                <form preventdefault:submit onSubmit$={createPlaylistRecord} class="flex gap-2">
-                  <label class="sr-only" for="new-playlist-name">
-                    New playlist name
-                  </label>
-                  <input
-                    id="new-playlist-name"
-                    class={`${INPUT_CLASS} flex-1`}
-                    value={state.createName}
-                    maxLength={200}
-                    placeholder="New playlist"
-                    onInput$={(_, input) => (state.createName = input.value)}
-                  />
-                  <button class={BUTTON_CLASS} type="submit" disabled={!state.createName.trim() || busy.value}>
-                    Create
-                  </button>
-                </form>
-              </div>
-            </details>
-            <button class="page-toolbar-button" type="button" onClick$={beginSmartPlaylist} disabled={busy.value}>
+            <button
+              class="page-toolbar-button"
+              type="button"
+              aria-current={state.creating === 'manual' ? 'page' : undefined}
+              onClick$={() => beginPlaylist('manual')}
+              disabled={busy.value}
+            >
+              <NavigationIcon name="playlist" />
+              New playlist
+            </button>
+            <button
+              class="page-toolbar-button"
+              type="button"
+              aria-current={state.creating === 'smart' ? 'page' : undefined}
+              onClick$={() => beginPlaylist('smart')}
+              disabled={busy.value}
+            >
               <NavigationIcon name="songs" />
               New smart playlist
             </button>
@@ -731,9 +716,16 @@ export default component$(() => {
             />
           ) : state.selectedBuiltIn ? (
             <BuiltInCollectionView key={state.selectedBuiltIn} kind={state.selectedBuiltIn} />
-          ) : state.smartCreating ? (
+          ) : state.creating === 'manual' ? (
+            <NewPlaylistView
+              error={state.error}
+              busy={busy.value}
+              onCreate$={createPlaylistRecord}
+              onCancel$={() => history.back()}
+            />
+          ) : state.creating === 'smart' ? (
             <SmartPlaylistView
-              onCreated$={smartPlaylistCreated}
+              onCreated$={playlistCreated}
               onUpdated$={smartPlaylistUpdated}
               onDeleted$={smartPlaylistDeleted}
             />
@@ -754,13 +746,21 @@ export default component$(() => {
           ) : state.selectedKind === 'smart' ? (
             <SmartPlaylistView
               playlistId={state.selectedId}
-              onCreated$={smartPlaylistCreated}
+              onCreated$={playlistCreated}
               onUpdated$={smartPlaylistUpdated}
               onDeleted$={smartPlaylistDeleted}
             />
           ) : (
             <>
-              <PageToolbar title={state.selectedName} secondary>
+              <PageToolbar
+                title={state.selectedName}
+                secondary
+                items={
+                  entries.status === 'ready' || entries.total
+                    ? { count: entries.total, unit: entrySearch.value.trim() ? 'match' : 'entry' }
+                    : undefined
+                }
+              >
                 <button
                   type="button"
                   class="page-toolbar-button"
@@ -1026,7 +1026,7 @@ export default component$(() => {
                   })}
                 />
               </div>
-              <PlaylistTrackSearch search={entrySearch} count={entries.total} />
+              <PlaylistTrackSearch search={entrySearch} />
               <p class="sr-only">
                 Playlist entries load in pages of {PLAYLIST_ENTRY_PAGE_SIZE}; missing tracks remain visible but cannot
                 be played.

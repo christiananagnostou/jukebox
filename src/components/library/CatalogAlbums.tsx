@@ -17,11 +17,10 @@ export const CatalogAlbums = component$<{ source?: MusicSource; artist?: string;
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
   const direction = useComputed$(() => (store.sorting.endsWith('-desc') ? 'desc' : 'asc'))
-  const { state, layout, sources, query, pending, indexing, errors, loadRange, refresh } = useCombinedCatalog(
+  const { state, layout, query, pending, indexing, errors, loadRange, refresh } = useCombinedCatalog(
     $(querySourceAlbums),
     direction,
     {
-      noun: 'albums',
       get source() {
         return props.source
       },
@@ -71,13 +70,10 @@ export const CatalogAlbums = component$<{ source?: MusicSource; artist?: string;
     <section class="source-browse-full" aria-label={props.source ? 'Artist albums' : 'Music albums'}>
       {!props.source && (
         <>
-          <PageToolbar title="Albums">
-            {sources.value.some((source) => source.kind === 'jellyfin') && (
-              <button type="button" onClick$={() => Promise.all(sources.value.map((source) => refresh(source)))}>
-                Refresh music
-              </button>
-            )}
-          </PageToolbar>
+          <PageToolbar
+            title="Albums"
+            items={!pending.value || layout.value.total ? { count: layout.value.total, unit: 'album' } : undefined}
+          />
           <LibraryScopeNotice />
         </>
       )}
