@@ -149,7 +149,8 @@ test('a slow earlier search cannot replace a newer playlist result and a failed 
     )
     .toBe(2)
   await expect(index.getByRole('button', { name: 'Restricted mix', exact: true })).toHaveCount(0)
-  await expect(index.getByRole('button', { name: 'Your playlists 1', exact: true })).toBeVisible()
+  await expect(index.getByRole('button', { name: 'Your playlists', exact: true })).toBeVisible()
+  await expect(page.getByLabel('Playlists tools').getByText('1 playlist', { exact: true })).toBeVisible()
 })
 
 test('edits an original in place and preserves the selected occurrence and authored order', async ({ page }) => {

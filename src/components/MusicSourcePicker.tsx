@@ -1,9 +1,10 @@
-import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+import { component$, useComputed$, useContext, useSignal } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { availableMusicSources, musicScope, resolveMusicScope, setMusicSourceChecked } from '~/services/music-sources'
 
+import { SidebarChevron } from './Shared/SidebarChevron'
 import { NavigationIcon } from './svg/NavigationIcon'
 
 export const MusicSourcePicker = component$(() => {
@@ -22,18 +23,9 @@ export const MusicSourcePicker = component$(() => {
         : `${scope.value.sourceIds.length} sources`
   )
 
-  useVisibleTask$(({ cleanup }) => {
-    const closeOutside = (event: PointerEvent) => {
-      const element = disclosure.value
-      if (element?.open && event.target instanceof Node && !element.contains(event.target)) element.open = false
-    }
-    document.addEventListener('pointerdown', closeOutside)
-    cleanup(() => document.removeEventListener('pointerdown', closeOutside))
-  })
-
   return (
     <details
-      class="nav-source-picker"
+      class="sidebar-disclosure nav-source-picker"
       ref={disclosure}
       stoppropagation:keydown
       onKeyDown$={(event) => {
@@ -43,13 +35,11 @@ export const MusicSourcePicker = component$(() => {
         }
       }}
     >
-      <summary class="nav-source-trigger" ref={trigger} aria-label={`Sources, ${label.value}`}>
+      <summary class="sidebar-disclosure-summary" ref={trigger} aria-label={`Sources, ${label.value}`}>
         <span class="truncate">{label.value}</span>
-        <svg aria-hidden="true" viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor">
-          <path d="m2.5 4.5 3.5 3.5 3.5-3.5" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
+        <SidebarChevron />
       </summary>
-      <div class="nav-source-popover">
+      <div class="nav-source-options-panel">
         <button
           type="button"
           class="nav-source-row nav-source-all"

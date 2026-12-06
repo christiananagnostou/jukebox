@@ -23,6 +23,18 @@ describe('page toolbar', () => {
     expect(screen.querySelector('h1')).toBeFalsy()
     expect(screen.querySelector('h2')?.textContent).toBe('Favorites')
   })
+  it.each([
+    [0, 'albums', 'album'],
+    [1, 'entry', 'entry'],
+    [2, 'entries', 'entry'],
+    [1, 'match', 'match'],
+    [4, 'matches', 'match'],
+  ] as const)('shows %i %s in the toolbar', async (count, expected, unit) => {
+    const { render, screen } = await createDOM()
+    await render(<PageToolbar title="Library" items={{ count, unit }} />)
+    expect(screen.querySelector('[aria-live="polite"]')?.textContent).toBe(`${count} ${expected}`)
+  })
+
   it('dismisses menus with Escape and outside clicks, without running page shortcuts', async () => {
     const { render, screen, userEvent } = await createDOM()
     await render(

@@ -52,7 +52,7 @@ const secondUpcoming = song('second-upcoming', 'Amarantine', 'Enya', 'Amarantine
 
 const Harness = component$(() => {
   const store = useStore({
-    libraryCatalog: { refreshKey: 0 },
+    libraryCatalog: { folderErrors: {}, refreshKey: 0 },
     musicSources: createMusicSources(),
     playback: {
       ...createPlaybackViewState(),

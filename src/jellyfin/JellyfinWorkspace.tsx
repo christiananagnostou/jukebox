@@ -5,7 +5,6 @@ import {
   useContext,
   useSignal,
   useStore,
-  useTask$,
   useVisibleTask$,
   type NoSerialize,
 } from '@builder.io/qwik'
@@ -70,7 +69,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
   const store = useContext(StoreContext)
   const location = useLocation()
   const navigate = useNavigate()
-  const { scope, term, setTerm } = useLibrarySearch()
+  const { term, setTerm } = useLibrarySearch()
   const { connection } = useContext(JellyfinWorkspaceContext)
   const state = useStore({
     library: '',
@@ -84,7 +83,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     restoreTop: 0,
     viewKey: '',
     loading: true,
-    refreshing: false,
     initialized: false,
     error: '',
     playbackError: '',
@@ -109,7 +107,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     const known = destination ? (state.collection ?? cache.collection(destination)) : undefined
     const cached = !discover && state.library ? cache.snapshot(state) : undefined
     state.loading = !keepVisible && !(cached && (!destination || known))
-    state.refreshing = refresh
     state.error = ''
     const previousPager = pager.value
     previousPager?.dispose()
@@ -188,7 +185,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     } finally {
       if (request === generation.value) {
         state.loading = false
-        state.refreshing = false
       }
     }
   })
@@ -210,7 +206,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           connection.library = ''
           state.collection = undefined
           state.loading = false
-          state.refreshing = false
           state.error = ''
           state.playbackError = ''
           state.pendingAlbum = ''
@@ -430,19 +425,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
   const invalidDestination = props.collectionKind && state.initialized && !state.destination
   const browseTabs = ['albums', 'artists', 'tracks'] as const
 
-  useTask$(({ track }) => {
-    const key = track(() => scope.value?.key)
-    const kind = track(() => state.kind)
-    const total = track(() => catalog.total)
-    const hasResults = track(() => !state.loading && connection.connected && state.viewKey === jellyfinScopeKey(state))
-    const noun = kind === 'tracks' ? 'song' : kind === 'albums' ? 'album' : 'artist'
-    if (key)
-      store.searchSummary = {
-        key,
-        text: hasResults ? `${total.toLocaleString()} ${noun}${total === 1 ? '' : 's'}` : '',
-      }
-  })
-
   return (
     <section class="desktop-page jellyfin-workspace" aria-labelledby="jellyfin-title">
       <PageToolbar
@@ -451,19 +433,15 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           (props.collectionKind === 'album' ? 'Album' : props.collectionKind === 'artist' ? 'Artist' : 'Jellyfin')
         }
         id="jellyfin-title"
+        items={
+          !state.loading && connection.connected && !invalidDestination && state.viewKey === jellyfinScopeKey(state)
+            ? {
+                count: catalog.total,
+                unit: state.kind === 'tracks' ? 'song' : state.kind === 'artists' ? 'artist' : 'album',
+              }
+            : undefined
+        }
       >
-        {connection.connected && !invalidDestination && (
-          <button
-            type="button"
-            class="page-refresh-action"
-            aria-label="Refresh music"
-            onClick$={() => load(true, true)}
-            disabled={state.loading || state.refreshing}
-            aria-busy={state.refreshing}
-          >
-            {state.refreshing ? 'Refreshing…' : 'Refresh music'}
-          </button>
-        )}
         <Link
           class="jellyfin-icon-link"
           href="/settings/library/#jellyfin-heading"

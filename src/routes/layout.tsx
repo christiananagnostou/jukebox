@@ -29,7 +29,7 @@ export const StoreActionsContext = createContextId<StoreActions>('store-actions-
 export default component$(() => {
   const store = useStore<Store>(
     {
-      libraryCatalog: { refreshKey: 0 },
+      libraryCatalog: { folderErrors: {}, refreshKey: 0 },
       musicSources: createMusicSources(),
       jellyfinCatalogRefreshKey: 0,
       playback: createPlaybackViewState(),
@@ -97,11 +97,11 @@ export default component$(() => {
     },
     { strategy: 'document-ready' }
   )
-  const storeActions: StoreActions = { ...audioActions, ...sourceActions }
+  const refreshLibraryFolder = useLibraryRefreshEvents(store)
+  const storeActions: StoreActions = { ...audioActions, ...sourceActions, refreshLibraryFolder }
   useContextProvider(StoreActionsContext, storeActions)
 
   useKeyboardShortcuts(store, storeActions)
-  useLibraryRefreshEvents(store)
 
   useVisibleTask$(async () => {
     try {

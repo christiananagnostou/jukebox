@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test'
-import { desktopAudioState, expireJellyfinOnNextRead, mockDesktop, recordedCalls } from './fixtures'
+import { desktopAudioState, expireJellyfinOnNextRead, mockDesktop, publishCatalog, recordedCalls } from './fixtures'
 
 function albumGridGeometry(grid: Locator) {
   return grid.evaluate((element) => {
@@ -117,7 +117,7 @@ test('the bottom search shares a browse term and restores it after an exact deta
   await search.fill('Live')
   const cover = page.getByRole('link', { name: 'Open album Live Album 1', exact: true })
   await expect(cover).toBeVisible()
-  await expect(page.locator('.library-search-footer')).toContainText('3 albums')
+  await expect(page.getByLabel('Jellyfin tools', { exact: true }).locator('.page-toolbar-count')).toHaveText('3 albums')
   await cover.click()
   await expect(page.getByRole('heading', { name: 'Album 1', exact: true, level: 1 })).toBeVisible()
   await expect(search).toHaveValue('')
@@ -166,7 +166,7 @@ test('an expired Jellyfin session drops the open collection and leaves local bro
   await page.goto('/albums/view/#id=jf_aa10aa10aa10aa10_a1_ab00')
   await expect(page.getByRole('table', { name: 'Album 1 tracks' })).toBeVisible()
   await expireJellyfinOnNextRead(page)
-  await page.getByRole('button', { name: 'Refresh music', exact: true }).click()
+  await publishCatalog(page)
   await expect(page.getByRole('link', { name: 'Connect Jellyfin', exact: true })).toBeVisible()
   await expect(page.getByRole('table', { name: 'Album 1 tracks' })).toHaveCount(0)
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Songs', exact: true }).click()

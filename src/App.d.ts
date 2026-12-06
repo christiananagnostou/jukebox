@@ -1,18 +1,18 @@
 import type { JellyfinAudioTimeline } from '~/jellyfin/model'
 import type { CatalogContinuation } from '~/services/catalog-continuation'
 import type { TrackQueryScope } from '~/services/library-client'
+import type { LibraryRefresh } from '~/services/library-refresh'
 import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
 
 export interface Store {
   musicSources: MusicSourcesState
   jellyfinCatalogRefreshKey: number
-  libraryCatalog: { refreshKey: number }
+  libraryCatalog: { refreshKey: number; folderErrors: Record<string, string> }
   playback: PlaybackViewState
   jellyfinRatingsRevision: number
   listeningHistoryRevision: number
   catalogSearch: string
   searchTerms: Record<string, string>
-  searchSummary?: { key: string; text: string }
   settings: Settings
   bootstrap: BootstrapState
   sync: SyncState
@@ -237,6 +237,7 @@ export type ListItemStyle = {
 }
 
 export interface StoreActions {
+  refreshLibraryFolder: QRL<(rootId: number) => Promise<LibraryRefresh>>
   refreshMusicSources: QRL<() => Promise<void>>
   selectMusicScope: QRL<(scope: MusicScope) => void>
   clearUpcoming: QRL<() => Promise<void>>

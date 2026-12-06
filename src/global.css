@@ -1196,66 +1196,18 @@ select.app-form-control {
   color: var(--nav-text-muted);
   opacity: 0.45;
 }
-.nav-index-header {
-  position: relative;
-  display: flex;
-  min-height: 65px;
-  align-items: center;
-  gap: 0.625rem;
-  padding: 0.625rem 0.875rem;
+.nav-source-picker {
+  padding-bottom: 0.375rem;
+  margin-bottom: 0.25rem;
   border-bottom: 1px solid var(--nav-border);
 }
-.nav-index-brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+.nav-source-options-panel {
+  padding: 0 0.25rem 0.375rem;
 }
-.nav-source-trigger {
-  display: inline-flex;
-  width: fit-content;
-  max-width: 100%;
-  min-height: 26px;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.125rem 0.3125rem;
-  margin-inline-start: -0.3125rem;
-  border-radius: 4px;
-  color: var(--nav-text);
-  font-size: 11px;
-  cursor: pointer;
-  list-style: none;
-}
-
-.nav-source-trigger::-webkit-details-marker {
-  display: none;
-}
-
-.nav-source-trigger > svg {
-  flex: 0 0 auto;
-  color: var(--nav-accent);
-}
-
-.nav-source-trigger:hover,
-.nav-source-picker[open] .nav-source-trigger,
 .nav-source-row:hover,
 .nav-source-all[aria-pressed='true'] {
   background: var(--nav-active-surface);
   color: var(--nav-accent-strong);
-}
-
-.nav-source-popover {
-  position: absolute;
-  z-index: 2;
-  top: calc(100% - 0.25rem);
-  left: 0.625rem;
-  width: min(15rem, calc(100vw - 1.25rem));
-  max-height: min(20rem, calc(100vh - 8rem));
-  overflow: auto;
-  padding: 0.375rem;
-  border: 1px solid var(--nav-border);
-  border-radius: 5px;
-  background: var(--nav-surface);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
 }
 
 .nav-source-options {
@@ -2487,28 +2439,20 @@ select.app-form-control {
   outline-offset: 1px;
 }
 
-.library-search-status {
-  max-width: min(34vw, 28rem);
-  flex: 0 0 auto;
-  overflow: hidden;
-  margin-inline-start: auto;
+.page-toolbar-count {
+  flex: none;
   color: var(--app-text-muted);
-  font-size: 0.6875rem;
-  line-height: 1.25;
-  text-align: right;
-  text-overflow: ellipsis;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.library-search-footer[data-searchable='false'] {
-  min-height: var(--panel-toolbar-height);
-}
-
-.playlist-section > summary::-webkit-details-marker {
+.sidebar-disclosure > summary::-webkit-details-marker {
   display: none;
 }
 
-.playlist-section-summary {
+.sidebar-disclosure-summary {
+  width: 100%;
   display: flex;
   min-height: 38px;
   cursor: pointer;
@@ -2524,33 +2468,27 @@ select.app-form-control {
     color 120ms ease;
 }
 
-.playlist-section-summary:hover {
+.sidebar-disclosure-summary:hover {
   color: var(--app-accent-strong);
-  background: rgb(124 147 191 / 7%);
+  background: var(--app-row-hover);
 }
 
-.playlist-section-summary:focus-visible {
+.sidebar-disclosure-summary:focus-visible {
   outline: 2px solid var(--app-focus-ring);
   outline-offset: -2px;
 }
 
-.playlist-section-count {
-  margin-left: auto;
-  color: var(--app-text-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.625rem;
-  font-weight: 400;
-}
-
-.playlist-section-chevron {
+.sidebar-disclosure-chevron {
+  margin-inline-start: auto;
+  flex: none;
   color: var(--app-accent);
   font-size: 1rem;
   transform: rotate(0deg);
   transition: transform 120ms ease;
 }
 
-.playlist-section[open] > .playlist-section-summary .playlist-section-chevron,
-.playlist-section-summary[aria-expanded='true'] .playlist-section-chevron {
+.sidebar-disclosure[open] > .sidebar-disclosure-summary .sidebar-disclosure-chevron,
+.sidebar-disclosure-summary[aria-expanded='true'] .sidebar-disclosure-chevron {
   transform: rotate(90deg);
 }
 
@@ -2873,9 +2811,6 @@ html,
 .page-toolbar button:disabled {
   opacity: 0.5;
 }
-.page-refresh-action {
-  min-width: 6rem;
-}
 .page-toolbar .settings-section-nav {
   padding: 0;
   border: 0;
@@ -2941,8 +2876,7 @@ html,
   border-top: 1px solid var(--app-border);
   background: var(--body-bg-solid);
 }
-.playlist-create-tools > button,
-.playlist-create-tools summary {
+.playlist-create-tools > button {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -2950,26 +2884,74 @@ html,
   padding: 0.25rem 0.5rem;
   border-radius: 4px;
   text-align: left;
-  list-style: none;
   font-size: 0.75rem;
   color: var(--app-text-muted);
 }
-.playlist-create-tools summary::-webkit-details-marker {
-  display: none;
-}
-.playlist-create-tools :is(summary, button):hover {
+.playlist-create-tools button:hover,
+.playlist-create-tools button[aria-current='page'] {
   background: var(--app-row-hover);
-  color: var(--app-text);
+  color: var(--app-accent-strong);
 }
-.playlist-create-tools .page-toolbar-menu-options {
-  top: auto;
-  bottom: calc(100% + 4px);
-  left: 0;
-  right: auto;
+.playlist-index-heading,
+.nav-library-status {
+  display: flex;
+  align-items: center;
 }
-.playlist-refresh {
+.playlist-index-heading .sidebar-disclosure-summary,
+.nav-library-status .nav-index-status {
+  min-width: 0;
+  flex: 1;
+}
+.sidebar-icon-action {
   display: grid;
   place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin-inline-end: 0.25rem;
+  border-radius: 4px;
+  color: var(--app-text-muted);
+}
+.sidebar-icon-action:hover {
+  color: var(--app-accent-strong);
+  background: var(--app-row-hover);
+}
+.sidebar-icon-action:focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: -2px;
+}
+.sidebar-icon-action:disabled {
+  opacity: 0.5;
+}
+.playlist-refresh-feedback > :not(:empty) {
+  display: block;
+  padding: 0.25rem 0.75rem 0.5rem;
+}
+.playlist-new-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.playlist-new-form {
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+  justify-items: start;
+}
+.playlist-new-form label {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.playlist-new-form input {
+  width: min(100%, 26rem);
+}
+.playlist-new-form p {
+  color: var(--app-text-muted);
+  font-size: 0.75rem;
+}
+.playlist-new-form .settings-action-row {
+  margin-top: 0.5rem;
 }
 .playlist-refresh-status {
   color: var(--app-text-muted);

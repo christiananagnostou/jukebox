@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
 type FixtureWindow = Window & {
+  emitFixtureEvent: (event: string, payload: unknown) => void
   jukeboxCalls: RecordedCall[]
   finishRouteCheck?: () => void
   finishCollectionCheck?: () => void
@@ -37,6 +38,7 @@ type DesktopFixtureOptions = {
   jellyfinDurationMs?: number
   truncatedJellyfinLoads?: number
   searchMetadata?: boolean
+  folderTimeout?: boolean
   groupedCopies?: boolean
 }
 
@@ -116,6 +118,32 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     let holdDiscovery = Boolean(holdFirstSourceQuery)
     let expireJellyfinOnNextRead = false
     const calls: RecordedCall[] = []
+    const callbacks = new Map<number, (event: unknown) => void>()
+    const subscriptions = new Map<number, string>()
+    let callbackId = 0
+    const emitFixtureEvent = (event: string, payload: unknown) => {
+      for (const [id, subscribed] of subscriptions) {
+        if (event === subscribed) callbacks.get(id)?.({ event, id, payload })
+      }
+    }
+    const createdPlaylists: { id: string; name: string; entryCount: number; sourceIds: string[] }[] = []
+    let folderTimeout = options.folderTimeout
+    const folderRefresh = (status: 'failed' | 'completed', id: number) => ({
+      status,
+      scan: {
+        id,
+        rootId: 1,
+        status,
+        discovered: 2,
+        unavailable: 0,
+        updated: 0,
+        failed: Number(status === 'failed'),
+        startedAt: 'now',
+        ...(status === 'failed' && {
+          errorSummary: 'Jukebox timed out waiting for the music folder. Your existing library was kept.',
+        }),
+      },
+    })
     const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
     const emptyPage = { items: [], total: 0, revision: 1 }
     const jellyfinId = (item: string) => `jf_aa10aa10aa10aa10_a1_${item}`
@@ -274,9 +302,15 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             localStorage.setItem(settingsKey, JSON.stringify(settings))
             return { settings }
           case 'list_library_roots':
-            return [{ id: 1 }]
+            return [{ id: 1, path: '/music', enabled: true, watchStatus: 'watching' }]
           case 'list_library_refreshes':
-            return []
+            return folderTimeout ? [folderRefresh('failed', 4)] : []
+          case 'start_library_refresh': {
+            folderTimeout = false
+            const completed = folderRefresh('completed', 5)
+            emitFixtureEvent('library-refresh-progress', completed)
+            return completed
+          }
           case 'resolve_playback_tracks':
             return mixedPlaylists || mixedCollections || options.groupedCopies
               ? (args.trackIds as string[]).map((id) => localTrack(Number(id.split('-').at(-1))))
@@ -624,10 +658,18 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               createdAt: now,
               updatedAt: now,
             }
+          case 'create_playlist': {
+            const name = args.name as string
+            if (name === 'Late shift') throw { message: 'A playlist with this name already exists.' }
+            const playlist = { id: 'playlist_dddddddddddddddddddddddddddddddd', name, entryCount: 0, sourceIds: [] }
+            createdPlaylists.push(playlist)
+            return { ...playlist, kind: 'manual', createdAt: now, updatedAt: now }
+          }
           case 'list_playlists': {
             if (!mixedPlaylists) return emptyPage
             const { sourceIds, q } = args.query as { sourceIds?: string[]; q?: string }
             const lists = [
+              ...createdPlaylists,
               {
                 id: fixturePlaylistId,
                 name: 'Late shift',
@@ -669,7 +711,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'list_playlist_entries': {
-            if (!mixedPlaylists) return emptyPage
+            if (!mixedPlaylists || createdPlaylists.some((list) => list.id === args.playlistId)) return emptyPage
             const { q, jellyfinSources, limit, offset } = args.query as {
               q?: string
               jellyfinSources?: string[]
@@ -951,7 +993,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             } else await wait(80)
             return { installed: true, connected: true, serveConfigured: false, recommendedHttpsPort: 8443 }
           case 'plugin:event|listen':
-            return calls.length
+            subscriptions.set(args.handler as number, args.event as string)
+            return args.handler
+          case 'plugin:event|unlisten':
+            subscriptions.delete(args.eventId as number)
+            callbacks.delete(args.eventId as number)
+            return
           default:
             return undefined
         }
@@ -963,6 +1010,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     }
 
     Object.assign(window, {
+      emitFixtureEvent,
       jukeboxCalls: calls,
       expireJellyfinOnNextRead: () => {
         expireJellyfinOnNextRead = true
@@ -970,12 +1018,20 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       __TAURI_INTERNALS__: {
         metadata: { currentWebview: { label: 'main' } },
         invoke,
-        transformCallback: () => 1,
+        transformCallback: (handler: (event: unknown) => void) => {
+          const id = ++callbackId
+          callbacks.set(id, handler)
+          return id
+        },
         convertFileSrc: (value: string) => value,
       },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
     })
   }, options)
+}
+
+export function publishCatalog(page: Page) {
+  return page.evaluate(() => (window as FixtureWindow).emitFixtureEvent('jellyfin-catalog://changed', 'published'))
 }
 
 export function recordedCalls(page: Page) {

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { finishCollectionCheck, finishPlaybackLookup, finishRouteCheck, mockDesktop, recordedCalls } from './fixtures'
+import { finishCollectionCheck, finishPlaybackLookup, finishRouteCheck, mockDesktop, publishCatalog, recordedCalls } from './fixtures'
 
 function measureTab(page: Page, label: string, firstRow: string) {
   return page.evaluate(
@@ -55,10 +55,10 @@ test('revisits all Jellyfin tabs without showing loading or requesting their pag
   expect(calls.filter((call) => call.command === 'jellyfin_artwork_urls')).toHaveLength(0)
   expect(warm.every((sample) => !sample.showedLoading)).toBe(true)
 
-  await page.getByRole('button', { name: 'Refresh music', exact: true }).click()
+  await publishCatalog(page)
   await expect(page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toBeVisible()
   await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
-  await expect(page.getByRole('button', { name: 'Refresh music', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Refresh music', exact: true })).toHaveCount(0)
   expect((await recordedCalls(page)).filter((call) => call.command === 'jellyfin_query')).toHaveLength(4)
 
   const localRequests = async () => (await recordedCalls(page)).filter((call) => call.command === 'query_tracks').length

@@ -1,7 +1,23 @@
 import { component$, Slot, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
+const plurals = {
+  song: 'songs',
+  album: 'albums',
+  artist: 'artists',
+  playlist: 'playlists',
+  entry: 'entries',
+  match: 'matches',
+} as const
+
+interface ToolbarProps {
+  title: string
+  id?: string
+  secondary?: boolean
+  items?: { count: number; unit: keyof typeof plurals }
+}
+
 /** Fixed panel chrome. The page below owns scrolling; menus may extend outside this bar. */
-export const PageToolbar = component$((props: { title: string; id?: string; secondary?: boolean }) => {
+export const PageToolbar = component$((props: ToolbarProps) => {
   const root = useSignal<HTMLElement>()
   useVisibleTask$(({ cleanup }) => {
     const element = root.value
@@ -40,6 +56,12 @@ export const PageToolbar = component$((props: { title: string; id?: string; seco
       )}
       <div class="page-toolbar-actions">
         <Slot />
+        {props.items && (
+          <span class="page-toolbar-count" aria-live="polite" aria-atomic="true">
+            {props.items.count.toLocaleString()}{' '}
+            {props.items.count === 1 ? props.items.unit : plurals[props.items.unit]}
+          </span>
+        )}
       </div>
     </header>
   )
