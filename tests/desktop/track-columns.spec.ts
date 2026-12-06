@@ -166,7 +166,14 @@ test('applies one layout to albums, artist tracks, Jellyfin, every playlist type
   await check(table)
   await browse('Playlists')
   const index = page.getByRole('complementary', { name: 'Playlists' })
-  for (const name of ['Late shift 3', 'Evening mix', 'Favorites', 'Recently Played', 'Practice rotation']) {
+  for (const name of [
+    'Late shift 3',
+    'Evening mix',
+    'Favorites',
+    'Recently Played',
+    'Never Played',
+    'Practice rotation',
+  ]) {
     await index.getByRole('button', { name, exact: true }).click()
     const playlist = main.getByRole('table', { name: name === 'Late shift 3' ? 'Late shift' : name, exact: true })
     await check(playlist)
@@ -181,6 +188,8 @@ test('applies one layout to albums, artist tracks, Jellyfin, every playlist type
     }
     if (name === 'Practice rotation' || name === 'Recently Played') {
       await expect(table.getByRole('separator', { name: 'Resize Play history column' })).toBeAttached()
+    } else {
+      await expect(table.getByRole('columnheader', { name: 'Play history' })).toHaveCount(0)
     }
     if (name === 'Evening mix') {
       await main.getByRole('button', { name: 'Edit playlist', exact: true }).click()
@@ -196,7 +205,11 @@ test('applies one layout to albums, artist tracks, Jellyfin, every playlist type
   await browse('Listen')
   const recent = main.getByRole('table', { name: 'Recently Played', exact: true })
   const most = main.getByRole('table', { name: 'Most Played', exact: true })
+  const never = main.getByRole('table', { name: 'Never Played', exact: true })
   await check(recent)
+  await expect(recent.getByRole('columnheader', { name: 'Play history' })).toHaveCount(1)
+  await expect(most.getByRole('columnheader', { name: 'Play history' })).toHaveCount(1)
+  await expect(never.getByRole('columnheader', { name: 'Play history' })).toHaveCount(0)
   await edit(recent).click()
   await recent.getByRole('checkbox', { name: 'Album', exact: true }).check()
   await page.keyboard.press('Escape')

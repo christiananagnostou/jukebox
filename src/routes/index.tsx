@@ -147,7 +147,7 @@ export default component$(() => {
                     <SongTable
                       label={definition.label}
                       count={preview.items.length}
-                      collectionColumn={definition.kind === 'most_played' ? 'history' : undefined}
+                      collectionColumn={definition.column}
                       renderItem={component$(({ index, style }) => {
                         const item = preview.items[index]
                         if (!item) return null

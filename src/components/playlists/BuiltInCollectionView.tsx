@@ -44,7 +44,6 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
   const pager = useSignal<NoSerialize<BuiltInCollectionPager>>()
   const state = useStore({ playbackError: '' })
   const definition = builtInCollectionDefinition(props.kind)
-  const favorites = props.kind === 'favorites'
   const range = useSignal({ start: 0, end: 0 })
   const retainedIds = useComputed$(() => jellyfinCollectionTrackIds(Object.values(catalog.pages).flat()))
   const visibleIds = useComputed$(() => {
@@ -151,7 +150,7 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
         <SongTable
           count={catalog.total}
           label={definition.label}
-          collectionColumn={favorites ? undefined : 'history'}
+          collectionColumn={definition.column}
           onRangeChange={$((start, end) => {
             range.value = { start, end }
             return pager.value?.ensureRange(start, end)
