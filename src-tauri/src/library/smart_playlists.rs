@@ -581,6 +581,26 @@ pub(crate) async fn query_smart_playlist(
         .try_get("rule_json")
         .map_err(|_| LibraryError::database())?;
     let definition = stored_definition(version, &rule_json)?;
+    evaluate_rules(transaction, &definition, &rule_json, query).await
+}
+
+pub(crate) async fn preview_smart_playlist(
+    pool: &SqlitePool,
+    definition: SmartPlaylistDefinition,
+    query: SmartPlaylistQuery,
+) -> Result<SmartPlaylistPage, LibraryError> {
+    let rule_json = definition.canonical_json()?;
+    let query = query.normalize()?;
+    let transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
+    evaluate_rules(transaction, &definition, &rule_json, query).await
+}
+
+async fn evaluate_rules(
+    mut transaction: sqlx::Transaction<'_, Sqlite>,
+    definition: &SmartPlaylistDefinition,
+    rule_json: &str,
+    query: NormalizedPage,
+) -> Result<SmartPlaylistPage, LibraryError> {
     let catalog_revision: i64 =
         sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
             .fetch_one(&mut *transaction)
@@ -595,7 +615,7 @@ pub(crate) async fn query_smart_playlist(
 
     let mut count = QueryBuilder::<Sqlite>::new(HISTORY_CTE);
     count.push("SELECT COUNT(*) FROM (SELECT 1 FROM songs LEFT JOIN history_metrics ON history_metrics.track_id = songs.id");
-    push_rules(&mut count, &definition);
+    push_rules(&mut count, definition);
     count
         .push(" LIMIT ")
         .push_bind(i64::from(definition.result_limit))
@@ -613,7 +633,7 @@ pub(crate) async fn query_smart_playlist(
     } else {
         let mut page = QueryBuilder::<Sqlite>::new(HISTORY_CTE);
         page.push(TRACK_SELECT);
-        push_rules(&mut page, &definition);
+        push_rules(&mut page, definition);
         push_order(&mut page, definition.sort, definition.direction);
         page.push(" LIMIT ")
             .push_bind(i64::from(page_limit))
@@ -1070,6 +1090,100 @@ mod tests {
         .into_iter()
         .map(|item| item.collection.track.id)
         .collect()
+    }
+
+    #[test]
+    fn unsaved_rules_match_saved_pages_without_mutating_playlists() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            let mut definition = available_definition(vec![
+                SmartRule::Availability {
+                    operator: SmartEqualityOperator::Is,
+                    value: SmartAvailability::Available,
+                },
+                SmartRule::Favorite {
+                    operator: SmartNumberOperator::GreaterThanOrEqual,
+                    value: 1,
+                },
+            ]);
+            definition.match_mode = SmartMatchMode::Any;
+            definition.result_limit = 2;
+            definition.sort = SmartPlaylistSort::Title;
+            definition.direction = SmartSortDirection::Desc;
+            let query = SmartPlaylistQuery {
+                limit: 1,
+                offset: 0,
+            };
+            let first = preview_smart_playlist(&pool, definition.clone(), query.clone())
+                .await
+                .unwrap();
+            assert_eq!(first.total, 2);
+            assert_eq!(first.items[0].collection.track.id, "gamma");
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM playlists")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+
+            let saved = create_for_rules(&pool, "Rotation", definition.clone()).await;
+            for offset in 0..=2 {
+                let query = SmartPlaylistQuery { limit: 1, offset };
+                assert_eq!(
+                    preview_smart_playlist(&pool, definition.clone(), query.clone())
+                        .await
+                        .unwrap(),
+                    query_smart_playlist(&pool, saved.summary.id.clone(), query)
+                        .await
+                        .unwrap()
+                );
+            }
+            let mut edited = definition.clone();
+            edited.match_mode = SmartMatchMode::All;
+            let preview = preview_smart_playlist(&pool, edited.clone(), query.clone())
+                .await
+                .unwrap();
+            assert_eq!(preview.total, 1);
+            assert_eq!(preview.items[0].collection.track.id, "alpha");
+            assert_ne!(preview.revision, first.revision);
+            edited.rules.push(SmartRule::Text {
+                value: "unmatched".into(),
+            });
+            assert_eq!(
+                preview_smart_playlist(&pool, edited.clone(), query.clone())
+                    .await
+                    .unwrap()
+                    .total,
+                0
+            );
+            edited.rules.clear();
+            assert!(preview_smart_playlist(&pool, edited, query.clone())
+                .await
+                .is_err());
+            assert!(preview_smart_playlist(
+                &pool,
+                definition,
+                SmartPlaylistQuery {
+                    limit: 0,
+                    offset: 0
+                }
+            )
+            .await
+            .is_err());
+            assert_eq!(
+                get_smart_playlist(&pool, saved.summary.id.clone())
+                    .await
+                    .unwrap(),
+                saved
+            );
+            assert_eq!(
+                query_smart_playlist(&pool, saved.summary.id, query)
+                    .await
+                    .unwrap(),
+                first
+            );
+        });
     }
 
     #[test]
