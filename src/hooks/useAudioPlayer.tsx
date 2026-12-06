@@ -237,7 +237,7 @@ export function createPlaybackController(
       url = stream.href
     }
     transport.load(url, media.id, { duration, origin })
-    if (position > (origin ?? 0)) transport.currentTime = position
+    transport.currentTime = position
   }
 
   const clearMedia = () => {
@@ -1004,7 +1004,7 @@ export function createPlaybackController(
         : playByTransport({ type: 'next' })
     },
     observePosition: async () => {
-      if (transition.state === 'running') return
+      if (!isCommittedMedia()) return
       const trackId = transport.loadedSongId
       if (!trackId || !Number.isFinite(transport.duration) || transport.duration <= 0) return
       try {

@@ -332,7 +332,6 @@ class FakeAudioTransport implements AudioTransport {
 
   load(source: string, songId: string, timeline?: Parameters<AudioTransport['load']>[2]): void {
     this.loadedSongId = songId
-    this.currentTime = timeline?.origin ?? 0
     if (timeline?.duration) this.duration = timeline.duration
     this.loadedSources.push({ songId, source })
   }
@@ -1377,6 +1376,25 @@ describe('Jellyfin playback interruptions', () => {
     }
   )
 
+  it.each([true, false])(
+    'starts each new Jellyfin selection at zero even if load retained the old clock (transcoding %s)',
+    async (transcodes) => {
+      const tracks = ['aa', 'bb'].map((suffix) =>
+        song('jf_abcdabcdabcdabcd_a1_' + suffix, { jellyfinAudio: { durationMs: 60_000, transcodes } })
+      )
+      const { controller, store, transport } = setup(playbackStore(tracks))
+      const unbind = bindPlaybackEvents(store, transport, controller)
+      for (const index of [0, 1, 1, 0]) {
+        await controller.playTracks(tracks, index)
+        transport.emit('timeupdate')
+        expect([transport.currentTime, store.playback.currentTime]).toEqual([0, 0])
+        transport.currentTime = 37
+        transport.emit('timeupdate')
+        expect(store.playback.currentTime).toBe(37)
+      }
+      unbind()
+    }
+  )
   it('pauses after the retry is exhausted and resumes manually from the new checkpoint', async () => {
     const { controller, store, bridge, transport } = setup(playbackStore([remote]))
     await controller.initialize()
