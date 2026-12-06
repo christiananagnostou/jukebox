@@ -25,13 +25,16 @@ test('a spaced artist prefix finds songs, albums and artists from both sources',
   const main = page.getByRole('main')
   const search = page.getByRole('searchbox', { name: 'Search your music library' })
   const table = main.getByRole('table', { name: 'Music library' })
+  const headerCount = (title: string) => main.getByLabel(`${title} tools`, { exact: true }).locator('.page-toolbar-count')
   await expect(table).toHaveAttribute('aria-rowcount', '9')
+  await expect(headerCount('Songs')).toHaveText('8 songs')
 
   const rawTerm = '  Alina   V  '
   await page.keyboard.press('/')
   await expect(search).toBeFocused()
   await search.fill(rawTerm)
   await expect(table).toHaveAttribute('aria-rowcount', '7')
+  await expect(headerCount('Songs')).toHaveText('6 songs')
   for (const title of ['Forest Echo', 'Amber Light', 'Drift', 'Harbor Light', 'Slow Tide']) {
     await expect(table.getByRole('button', { name: `Play ${title} by Alina Verdan` })).toBeVisible()
   }
@@ -49,6 +52,7 @@ test('a spaced artist prefix finds songs, albums and artists from both sources',
 
   await nav.getByRole('link', { name: 'Albums', exact: true }).click()
   await expect(search).toHaveValue(rawTerm)
+  await expect(headerCount('Albums')).toHaveText('3 albums')
   for (const title of ['First Light', 'Night Sky', 'Coast']) {
     await expect(main.getByRole('link', { name: `Open album ${title}`, exact: true })).toBeVisible()
   }
@@ -56,6 +60,7 @@ test('a spaced artist prefix finds songs, albums and artists from both sources',
 
   await nav.getByRole('link', { name: 'Artists', exact: true }).click()
   await expect(search).toHaveValue(rawTerm)
+  await expect(headerCount('Artists')).toHaveText('2 artists')
   const artist = main.getByRole('link', { name: 'Open artist Alina Verdan', exact: true })
   await expect(artist).toHaveCount(2)
   // These credits share a name. The fixture has no shared edition to corroborate a match.
@@ -68,7 +73,9 @@ test('a spaced artist prefix finds songs, albums and artists from both sources',
   await expect(table.getByRole('button', { name: 'Play Alina Verse by Guest Ensemble' })).toHaveCount(0)
   await search.fill('no such artist')
   await expect(table).toHaveAttribute('aria-rowcount', '1')
+  await expect(headerCount('Songs')).toHaveText('0 songs')
   await expect(main.getByText('No songs match your search.')).toBeVisible()
   await search.press('Escape')
   await expect(table).toHaveAttribute('aria-rowcount', '9')
+  await expect(headerCount('Songs')).toHaveText('8 songs')
 })
