@@ -17,6 +17,8 @@ export default function (opts: RenderToStreamOptions) {
   return renderToStream(<Root />, {
     manifest,
     ...opts,
+    // Capture the first interaction even while the desktop webview is fetching feature chunks.
+    qwikLoader: 'inline',
     // Use container attributes to set attributes on the html tag.
     containerAttributes: {
       lang: 'en-us',

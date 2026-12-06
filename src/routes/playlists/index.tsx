@@ -276,18 +276,22 @@ export default component$(() => {
   })
 
   const smartPlaylistUpdated = $(async (playlist: PlaylistSummary) => {
-    state.selectedName = playlist.name
-    state.notice = `Updated ${playlist.name}.`
+    if (!state.creating && state.selectedId === playlist.id) {
+      state.selectedName = playlist.name
+      state.notice = `Updated ${playlist.name}.`
+    }
     await catalog.reloadSaved()
   })
 
-  const smartPlaylistDeleted = $(async () => {
-    const deletedName = state.selectedName
-    rememberPlaylist(null, true)
-    state.selectedId = ''
-    state.selectedKind = ''
-    state.selectedName = ''
-    state.notice = `Deleted ${deletedName}.`
+  const smartPlaylistDeleted = $(async (id: string) => {
+    if (state.selectedId === id && !state.creating) {
+      const deletedName = state.selectedName
+      rememberPlaylist(null, true)
+      state.selectedId = ''
+      state.selectedKind = ''
+      state.selectedName = ''
+      state.notice = `Deleted ${deletedName}.`
+    }
     await catalog.reloadSaved()
   })
 
@@ -725,6 +729,7 @@ export default component$(() => {
             />
           ) : state.creating === 'smart' ? (
             <SmartPlaylistView
+              key="new-smart"
               onCreated$={playlistCreated}
               onUpdated$={smartPlaylistUpdated}
               onDeleted$={smartPlaylistDeleted}
@@ -745,6 +750,7 @@ export default component$(() => {
             />
           ) : state.selectedKind === 'smart' ? (
             <SmartPlaylistView
+              key={state.selectedId}
               playlistId={state.selectedId}
               onCreated$={playlistCreated}
               onUpdated$={smartPlaylistUpdated}

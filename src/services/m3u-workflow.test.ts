@@ -7,8 +7,8 @@ import {
   m3uPreviewStats,
   m3uReviewIssueCount,
   skippedM3uEntries,
-  validM3uPlaylistName,
 } from './m3u-workflow'
+import { validPlaylistName } from './playlist-client'
 
 const preview: M3uImportPreview = {
   ambiguousEntries: 1,
@@ -27,9 +27,9 @@ describe('M3U import workflow model', () => {
     expect(canApplyM3uImport(preview, ' Road trip ')).toBe(true)
     expect(canApplyM3uImport({ ...preview, matchedEntries: 0 }, 'Road trip')).toBe(false)
     expect(canApplyM3uImport(preview, '')).toBe(false)
-    expect(validM3uPlaylistName('x'.repeat(200))).toBe(true)
-    expect(validM3uPlaylistName('x'.repeat(201))).toBe(false)
-    expect(validM3uPlaylistName('bad\nname')).toBe(false)
+    expect(validPlaylistName('x'.repeat(200))).toBe(true)
+    expect(validPlaylistName('x'.repeat(201))).toBe(false)
+    expect(validPlaylistName('bad\nname')).toBe(false)
   })
 
   it('summarizes every preview count and skipped entry without underflow', () => {

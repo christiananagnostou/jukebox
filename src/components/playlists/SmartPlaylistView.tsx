@@ -4,8 +4,10 @@ import {
   noSerialize,
   useComputed$,
   useContext,
+  useId,
   useSignal,
   useStore,
+  useTask$,
   useVisibleTask$,
   type NoSerialize,
   type QRL,
@@ -16,213 +18,108 @@ import { SongRow } from '~/components/library/SongRow'
 import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
-import { StoreContext, StoreActionsContext } from '~/routes/layout'
-import { listLibraryRoots, type LibraryRoot } from '~/services/library-refresh'
-import type { PlaylistSummary } from '~/services/playlist-client'
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
+import { validPlaylistName, type PlaylistSummary } from '~/services/playlist-client'
 import {
   createSmartPlaylist,
   deleteSmartPlaylist,
   getSmartPlaylist,
   smartPlaylistItemAt,
-  type SmartPlaylistCatalogState,
   SmartPlaylistPager,
   smartPlaylistPlaybackAt,
   updateSmartPlaylist,
+  type SmartPlaylist,
+  type SmartPlaylistCatalogState,
+  type SmartPlaylistSource,
 } from '~/services/smart-playlist-client'
 import {
   defaultSmartPlaylistDraft,
-  defaultSmartRuleDraft,
-  SMART_RULE_FIELDS,
-  SMART_SORT_OPTIONS,
   smartPlaylistDefinitionFromDraft,
   smartPlaylistDraftFromDefinition,
-  smartRuleNeedsValue,
-  smartRuleOperators,
-  smartRuleWithField,
-  type SmartPlaylistDraft,
-  type SmartRuleDraft,
-  type SmartRuleField,
 } from '~/services/smart-playlist-editor'
 import { getErrorMessage } from '~/utils/Errors'
 
 import { formatLastPlayed } from './built-in-collections'
-import { PLAYLIST_BUTTON_CLASS as BUTTON_CLASS, PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS } from './styles'
+import { SmartPlaylistRules } from './SmartPlaylistRules'
 
 interface SmartPlaylistViewProps {
   onCreated$: QRL<(playlist: PlaylistSummary) => void>
-  onDeleted$: QRL<() => void>
+  onDeleted$: QRL<(id: string) => void>
   onUpdated$: QRL<(playlist: PlaylistSummary) => void>
   playlistId?: string
-}
-
-function catalogState(): SmartPlaylistCatalogState {
-  return { error: '', pages: {}, revision: '', status: 'loading', total: 0 }
-}
-
-function assignDraft(target: SmartPlaylistDraft, source: SmartPlaylistDraft): void {
-  target.direction = source.direction
-  target.matchMode = source.matchMode
-  target.resultLimit = source.resultLimit
-  target.rules = source.rules.map((rule) => ({ ...rule }))
-  target.sort = source.sort
-}
-
-function validName(value: string): boolean {
-  const normalized = value.trim()
-  const hasControlCharacter = [...normalized].some((character) => {
-    const code = character.charCodeAt(0)
-    return code < 32 || code === 127
-  })
-  return Boolean(normalized && [...normalized].length <= 200 && !hasControlCharacter)
-}
-
-function numberInputProps(field: SmartRuleField): { max: number; min: number; step: number } {
-  if (field === 'duration_ms') return { max: 604_800, min: 0, step: 0.001 }
-  if (field === 'favorite') return { max: 2, min: 0, step: 1 }
-  if (field === 'year') return { max: 9_999, min: 1, step: 1 }
-  if (field === 'sample_rate') return { max: 1_000_000, min: 1, step: 1 }
-  return { max: 1_000_000, min: 0, step: 1 }
-}
-
-function valueLabel(field: SmartRuleField): string {
-  if (field === 'duration_ms') return 'Seconds'
-  if (field === 'sample_rate') return 'Hertz'
-  if (field === 'root') return 'Library root'
-  return 'Value'
 }
 
 export default component$((props: SmartPlaylistViewProps) => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
-  const catalog = useStore(catalogState())
-  const baseline = useStore<SmartPlaylistDraft>(defaultSmartPlaylistDraft())
-  const draft = useStore<SmartPlaylistDraft>(defaultSmartPlaylistDraft())
-  const roots = useStore<{ error: string; items: LibraryRoot[]; loaded: boolean }>({
+  const catalog = useStore<SmartPlaylistCatalogState>({
     error: '',
-    items: [],
-    loaded: false,
+    pages: {},
+    revision: '',
+    status: 'loading',
+    total: 0,
   })
   const pager = useSignal<NoSerialize<SmartPlaylistPager>>()
-  const state = useStore({
-    action: '',
-    confirmDelete: false,
-    editorOpen: !props.playlistId,
-    error: '',
-    loaded: false,
-    name: '',
-    notice: '',
-    savedName: '',
+  const saved = useSignal<SmartPlaylist>()
+  const name = useSignal('')
+  const draft = useStore(defaultSmartPlaylistDraft())
+  const formId = useId()
+  const mode = useSignal<'view' | 'edit' | 'delete'>(props.playlistId ? 'view' : 'edit')
+  const action = useSignal<'' | 'save' | 'delete'>('')
+  const actionError = useSignal('')
+  const loadError = useSignal('')
+  const retryLoad = useSignal(0)
+
+  useVisibleTask$(({ cleanup }) => {
+    const reader = new SmartPlaylistPager(catalog)
+    pager.value = noSerialize(reader)
+    cleanup(() => reader.dispose())
   })
-
-  useVisibleTask$(({ cleanup, track }) => {
-    const playlistId = track(() => props.playlistId || '')
-    const controller = new SmartPlaylistPager(catalog)
+  useVisibleTask$(({ track, cleanup }) => {
+    const id = track(() => props.playlistId)
+    track(() => retryLoad.value)
+    if (!id) return
     let active = true
-    pager.value = noSerialize(controller)
-    state.action = ''
-    state.confirmDelete = false
-    state.error = ''
-    state.loaded = !playlistId
-    state.notice = ''
-
-    if (playlistId) {
-      state.editorOpen = false
-      void Promise.all([getSmartPlaylist(playlistId), controller.reset(playlistId)])
-        .then(([playlist]) => {
-          if (!active) return
-          state.name = playlist.summary.name
-          state.savedName = playlist.summary.name
-          const loadedDraft = smartPlaylistDraftFromDefinition(playlist.definition)
-          assignDraft(baseline, loadedDraft)
-          assignDraft(draft, loadedDraft)
-          state.loaded = true
-        })
-        .catch((error) => {
-          if (!active) return
-          state.error = getErrorMessage(error)
-          state.loaded = true
-        })
-    } else {
-      controller.clear()
-      state.editorOpen = true
-      state.name = ''
-      state.savedName = ''
-      const newDraft = defaultSmartPlaylistDraft()
-      assignDraft(baseline, newDraft)
-      assignDraft(draft, newDraft)
-    }
-
-    cleanup(() => {
-      active = false
-      controller.dispose()
-      pager.value = undefined
-    })
-  })
-
-  useVisibleTask$(({ cleanup, track }) => {
-    const editorOpen = track(() => state.editorOpen)
-    if (!editorOpen || roots.loaded) return
-    let active = true
-    roots.loaded = true
-    void listLibraryRoots()
-      .then((items) => {
-        if (!active) return
-        roots.items = items
-        roots.error = ''
+    loadError.value = ''
+    void getSmartPlaylist(id)
+      .then((playlist) => {
+        if (active) saved.value = playlist
       })
-      .catch(() => {
-        if (active) roots.error = 'Library roots are unavailable. Existing root rules remain editable by ID.'
+      .catch((error) => {
+        if (active) loadError.value = getErrorMessage(error)
       })
     cleanup(() => {
       active = false
     })
   })
-
-  const save = $(async () => {
-    if (state.action || !validName(state.name)) return
-    state.action = 'save'
-    state.error = ''
-    state.notice = ''
+  const validation = useComputed$(() => {
+    if (mode.value !== 'edit') return undefined
     try {
-      const definition = smartPlaylistDefinitionFromDraft(draft)
-      if (props.playlistId) {
-        const updated = await updateSmartPlaylist(props.playlistId, state.name.trim(), definition)
-        state.name = updated.summary.name
-        state.savedName = updated.summary.name
-        const savedDraft = smartPlaylistDraftFromDefinition(updated.definition)
-        assignDraft(baseline, savedDraft)
-        assignDraft(draft, savedDraft)
-        state.editorOpen = false
-        state.notice = `Updated ${updated.summary.name}.`
-        await pager.value?.reload()
-        await props.onUpdated$(updated.summary)
-      } else {
-        const created = await createSmartPlaylist(state.name.trim(), definition)
-        state.notice = `Created ${created.summary.name}.`
-        await props.onCreated$(created.summary)
-      }
+      return { definition: smartPlaylistDefinitionFromDraft(draft), error: '' }
     } catch (error) {
-      state.error = getErrorMessage(error)
-    } finally {
-      state.action = ''
+      return { error: getErrorMessage(error) }
     }
   })
-
-  const remove = $(async () => {
-    if (!props.playlistId || state.action) return
-    state.action = 'delete'
-    state.error = ''
-    state.notice = ''
-    try {
-      await deleteSmartPlaylist(props.playlistId)
-      await props.onDeleted$()
-    } catch (error) {
-      state.error = getErrorMessage(error)
-    } finally {
-      state.action = ''
-    }
+  const savedKey = useComputed$(
+    () =>
+      saved.value &&
+      JSON.stringify(smartPlaylistDefinitionFromDraft(smartPlaylistDraftFromDefinition(saved.value.definition)))
+  )
+  const targetKey = useComputed$(() => {
+    if (mode.value !== 'edit') return JSON.stringify(props.playlistId) || ''
+    if (!validation.value?.definition) return ''
+    const rules = JSON.stringify(validation.value.definition)
+    return props.playlistId && rules === savedKey.value ? JSON.stringify(props.playlistId) : rules
   })
-
+  useTask$(({ track }) => {
+    const key = track(() => targetKey.value)
+    const reader = track(() => pager.value)
+    if (!reader) return
+    if (!key) return reader.clear()
+    const source: SmartPlaylistSource = JSON.parse(key)
+    void reader.reset(source, typeof source === 'string' ? 0 : LIBRARY_SEARCH_DELAY_MS)
+  })
   usePlaylistRefresh(
     $(async () => {
       await pager.value?.reload()
@@ -230,374 +127,210 @@ export default component$((props: SmartPlaylistViewProps) => {
     })
   )
 
-  const playItem = $(async (index: number) => {
+  const edit = $(() => {
+    if (!saved.value) return
+    name.value = saved.value.summary.name
+    Object.assign(draft, smartPlaylistDraftFromDefinition(saved.value.definition))
+    actionError.value = ''
+    mode.value = 'edit'
+  })
+  const cancel = $(() => {
+    if (action.value) return
+    actionError.value = ''
+    if (props.playlistId) mode.value = 'view'
+    else history.back()
+  })
+  const save = $(async () => {
+    const definition = validation.value?.definition
+    if (action.value || !definition || !validPlaylistName(name.value) || (props.playlistId && !saved.value)) return
+    action.value = 'save'
+    actionError.value = ''
+    try {
+      if (props.playlistId) {
+        const playlist = await updateSmartPlaylist(props.playlistId, name.value.trim(), definition)
+        saved.value = playlist
+        mode.value = 'view'
+        await props.onUpdated$(playlist.summary)
+      } else {
+        const playlist = await createSmartPlaylist(name.value.trim(), definition)
+        await props.onCreated$(playlist.summary)
+      }
+    } catch (error) {
+      actionError.value = getErrorMessage(error)
+    } finally {
+      action.value = ''
+    }
+  })
+  const remove = $(async () => {
+    const id = props.playlistId
+    if (!id || action.value || mode.value !== 'delete') return
+    action.value = 'delete'
+    actionError.value = ''
+    try {
+      await deleteSmartPlaylist(id)
+      await props.onDeleted$(id)
+    } catch (error) {
+      actionError.value = getErrorMessage(error)
+    } finally {
+      action.value = ''
+    }
+  })
+  const playItem = $(async (index: number, id: string) => {
     const playback = smartPlaylistPlaybackAt(catalog, index)
-    if (!playback) return
-    state.error = ''
+    if (!playback || playback.song.id !== id) return
+    actionError.value = ''
     try {
       await storeActions.playTracks(playback.playlist, playback.playlistIndex, {
         kind: 'playlist',
-        label: state.name,
+        label: (mode.value === 'edit' ? name.value.trim() : saved.value?.summary.name) || 'Smart playlist preview',
       })
     } catch (error) {
-      state.error = getErrorMessage(error)
+      actionError.value = getErrorMessage(error)
     }
   })
 
-  const addRule = $(() => {
-    if (draft.rules.length < 32) draft.rules.push(defaultSmartRuleDraft('artist'))
-  })
-
-  const removeRule = $((index: number) => {
-    if (draft.rules.length > 1) draft.rules.splice(index, 1)
-  })
-
-  const changeRuleField = $((index: number, field: SmartRuleField) => {
-    draft.rules[index] = smartRuleWithField(field)
-  })
-
-  const cancelEditor = $(() => {
-    state.name = state.savedName
-    assignDraft(draft, baseline)
-    state.error = ''
-    state.editorOpen = false
-  })
-
-  const busy = useComputed$(() => Boolean(state.action))
-  const selectedError = useComputed$(() => state.error || catalog.error)
-
+  const title = props.playlistId ? saved.value?.summary.name || 'Smart playlist' : 'New smart playlist'
+  const editing = mode.value === 'edit'
+  const ruleError = validation.value?.error
+  const hasMatches = !ruleError && catalog.total > 0
   return (
-    <section class="flex min-h-0 flex-1 flex-col" aria-label={props.playlistId ? state.name : 'New smart playlist'}>
-      <PageToolbar title={props.playlistId ? state.name || 'Smart playlist' : 'New smart playlist'} secondary>
-        {props.playlistId && (
-          <div class="flex flex-wrap gap-2">
-            <button
-              class={BUTTON_CLASS}
-              onClick$={() => {
-                state.editorOpen = !state.editorOpen
-                state.confirmDelete = false
-              }}
-              disabled={busy.value || !state.loaded}
-              aria-expanded={state.editorOpen}
-            >
-              {state.editorOpen ? 'Close editor' : 'Edit rules'}
-            </button>
-            <button
-              class={`${BUTTON_CLASS} border-red-900 text-red-300`}
-              onClick$={() => {
-                state.confirmDelete = !state.confirmDelete
-                state.editorOpen = false
-              }}
-              disabled={busy.value || !state.loaded}
-              aria-expanded={state.confirmDelete}
-            >
-              Delete
-            </button>
-          </div>
-        )}
-      </PageToolbar>
-      <div class="playlist-detail-status">
-        <p class="text-xs text-slate-400">
-          {props.playlistId ? `${catalog.total} tracks on this device` : 'Use rules to collect music from this device.'}
-        </p>
-        {state.confirmDelete && (
-          <div class="mt-3 flex flex-wrap items-center gap-3 border border-red-900 bg-red-950 px-3 py-2 text-sm">
-            <span>Delete this smart playlist? Library tracks and history will not be changed.</span>
-            <button class={`${BUTTON_CLASS} border-red-600 text-red-200`} onClick$={remove} disabled={busy.value}>
-              Confirm delete
-            </button>
-            <button class={BUTTON_CLASS} onClick$={() => (state.confirmDelete = false)} disabled={busy.value}>
+    <section class="smart-playlist" aria-label={title}>
+      <PageToolbar
+        title={title}
+        secondary
+        items={!editing && catalog.status === 'ready' ? { count: catalog.total, unit: 'song' } : undefined}
+      >
+        {editing ? (
+          <>
+            <button type="button" disabled={!!action.value} onClick$={cancel}>
               Cancel
             </button>
+            <button
+              class="smart-save"
+              type="submit"
+              form={formId}
+              disabled={!!action.value || !validation.value?.definition || !validPlaylistName(name.value)}
+            >
+              {action.value === 'save' ? 'Saving…' : props.playlistId ? 'Save changes' : 'Create smart playlist'}
+            </button>
+          </>
+        ) : (
+          mode.value === 'view' && (
+            <>
+              <button type="button" disabled={!saved.value} onClick$={edit}>
+                Edit rules
+              </button>
+              <button
+                type="button"
+                aria-label="Delete smart playlist"
+                disabled={!saved.value}
+                onClick$={() => {
+                  actionError.value = ''
+                  mode.value = 'delete'
+                }}
+              >
+                Delete
+              </button>
+            </>
+          )
+        )}
+      </PageToolbar>
+      {editing && <SmartPlaylistRules draft={draft} name={name} formId={formId} busy={!!action.value} onSave$={save} />}
+      {mode.value === 'delete' && (
+        <div class="smart-message smart-confirm">
+          <span>Delete this smart playlist?</span>
+          <button class="smart-action" type="button" onClick$={cancel} disabled={!!action.value}>
+            Cancel
+          </button>
+          <button class="smart-action" type="button" onClick$={remove} disabled={!!action.value}>
+            Confirm delete
+          </button>
+        </div>
+      )}
+      {loadError.value && (
+        <p class="smart-message" role="alert">
+          {loadError.value}{' '}
+          <button type="button" class="smart-action" onClick$={() => retryLoad.value++}>
+            Retry loading rules
+          </button>
+        </p>
+      )}
+      {actionError.value && (
+        <p class="smart-message" role="alert">
+          {actionError.value}
+        </p>
+      )}
+      {editing && (
+        <header class="smart-matches-heading">
+          <h3>Matching tracks</h3>
+          <span class="smart-scope">On this device</span>
+          <span class="smart-count" role="status">
+            {ruleError
+              ? ''
+              : catalog.status === 'loading'
+                ? hasMatches
+                  ? 'Updating…'
+                  : ''
+                : catalog.status === 'ready'
+                  ? catalog.total.toLocaleString() + (catalog.total === 1 ? ' track' : ' tracks')
+                  : ''}
+          </span>
+        </header>
+      )}
+      <div class="smart-results" aria-busy={!ruleError && catalog.status === 'loading'}>
+        <SongTable
+          key={catalog.viewVersion ?? 0}
+          count={hasMatches ? catalog.total : 0}
+          label={editing ? 'Matching tracks' : title}
+          collectionColumn="history"
+          onRangeChange={$((start, end) => pager.value?.ensureRange(start, end))}
+          renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+            const item = smartPlaylistItemAt(catalog, index)
+            if (!item) return null
+            const { track, availability } = item
+            return (
+              <SongRow
+                key={track.id}
+                index={index}
+                style={style}
+                song={track}
+                disabled={availability !== 'available'}
+                playing={store.playback.current?.id === track.id}
+                onPlay$={$(() => playItem(index, track.id))}
+                onQueue$={$(async () => {
+                  try {
+                    await storeActions.enqueueSong(track)
+                  } catch (error) {
+                    actionError.value = getErrorMessage(error)
+                  }
+                })}
+              >
+                <span title={formatLastPlayed(item.lastPlayedAt)}>
+                  {availability === 'available'
+                    ? item.playCount + ' plays · ' + formatLastPlayed(item.lastPlayedAt)
+                    : 'Unavailable'}
+                </span>
+              </SongRow>
+            )
+          })}
+        />
+        {(ruleError || catalog.error || (!hasMatches && catalog.status === 'ready')) && (
+          <div class={'smart-result-message' + (hasMatches ? ' smart-page-error' : '')} role="status">
+            {ruleError ? (
+              ruleError
+            ) : catalog.error ? (
+              <>
+                {catalog.error}{' '}
+                <button type="button" class="smart-action" onClick$={() => pager.value?.reload()}>
+                  Retry matches
+                </button>
+              </>
+            ) : (
+              'No tracks match these rules.'
+            )}
           </div>
         )}
-
-        <div class="mt-3 min-h-4 text-xs" aria-live="polite">
-          {selectedError.value ? (
-            <span role="alert" class="text-red-300">
-              {selectedError.value}
-            </span>
-          ) : (
-            <span class="text-slate-400">{state.notice}</span>
-          )}
-        </div>
       </div>
-
-      {state.editorOpen && (
-        <form
-          preventdefault:submit
-          onSubmit$={save}
-          class="max-h-[48vh] overflow-y-auto border-b border-gray-700 bg-gray-900 p-4"
-          aria-label="Smart playlist rules"
-        >
-          <div class="grid gap-3 lg:grid-cols-[minmax(180px,1fr)_150px_150px_140px_120px]">
-            <label class="grid gap-1 text-xs text-slate-400">
-              Name
-              <input
-                class={INPUT_CLASS}
-                value={state.name}
-                maxLength={200}
-                required
-                onInput$={(_, input) => (state.name = input.value)}
-              />
-            </label>
-            <label class="grid gap-1 text-xs text-slate-400">
-              Match
-              <select
-                class={INPUT_CLASS}
-                value={draft.matchMode}
-                onChange$={(_, input) => (draft.matchMode = input.value as SmartPlaylistDraft['matchMode'])}
-              >
-                <option value="all">All rules</option>
-                <option value="any">Any rule</option>
-              </select>
-            </label>
-            <label class="grid gap-1 text-xs text-slate-400">
-              Sort by
-              <select
-                class={INPUT_CLASS}
-                value={draft.sort}
-                onChange$={(_, input) => (draft.sort = input.value as SmartPlaylistDraft['sort'])}
-              >
-                {SMART_SORT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label class="grid gap-1 text-xs text-slate-400">
-              Direction
-              <select
-                class={INPUT_CLASS}
-                value={draft.direction}
-                onChange$={(_, input) => (draft.direction = input.value as SmartPlaylistDraft['direction'])}
-              >
-                <option value="asc">Ascending</option>
-                <option value="desc">Descending</option>
-              </select>
-            </label>
-            <label class="grid gap-1 text-xs text-slate-400">
-              Result limit
-              <input
-                class={INPUT_CLASS}
-                type="number"
-                min={1}
-                max={10_000}
-                step={1}
-                value={draft.resultLimit}
-                onInput$={(_, input) => (draft.resultLimit = input.value)}
-              />
-            </label>
-          </div>
-
-          <fieldset class="mt-4 grid gap-2">
-            <legend class="mb-2 text-sm text-slate-300">Rules</legend>
-            {draft.rules.map((rule: SmartRuleDraft, index) => {
-              const operators = smartRuleOperators(rule.field)
-              const numberProps = numberInputProps(rule.field)
-              return (
-                <div
-                  key={`${index}:${rule.field}`}
-                  class="grid gap-2 border border-gray-700 p-2 md:grid-cols-[32px_minmax(130px,.8fr)_minmax(150px,.9fr)_minmax(160px,1fr)_80px]"
-                >
-                  <span class="flex items-center justify-center text-xs tabular-nums text-slate-500">{index + 1}</span>
-                  <label class="grid gap-1 text-xs text-slate-400">
-                    Field
-                    <select
-                      class={INPUT_CLASS}
-                      value={rule.field}
-                      onChange$={(_, input) => changeRuleField(index, input.value as SmartRuleField)}
-                    >
-                      {SMART_RULE_FIELDS.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  {operators.length ? (
-                    <label class="grid gap-1 text-xs text-slate-400">
-                      Operator
-                      <select
-                        class={INPUT_CLASS}
-                        value={rule.operator}
-                        onChange$={(_, input) => {
-                          rule.operator = input.value
-                          if (!smartRuleNeedsValue(rule)) rule.value = ''
-                        }}
-                      >
-                        {operators.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : (
-                    <span class="hidden md:block" />
-                  )}
-
-                  {smartRuleNeedsValue(rule) ? (
-                    <label class="grid gap-1 text-xs text-slate-400">
-                      {valueLabel(rule.field)}
-                      {rule.field === 'availability' ? (
-                        <select
-                          class={INPUT_CLASS}
-                          value={rule.value}
-                          onChange$={(_, input) => (rule.value = input.value)}
-                        >
-                          <option value="available">Available</option>
-                          <option value="unavailable">Unavailable</option>
-                        </select>
-                      ) : rule.field === 'root' ? (
-                        <select
-                          class={INPUT_CLASS}
-                          value={rule.value}
-                          onChange$={(_, input) => (rule.value = input.value)}
-                        >
-                          <option value="0">Imported tracks</option>
-                          {rule.value !== '0' && !roots.items.some((root) => String(root.id) === rule.value) && (
-                            <option value={rule.value}>{`Library root #${rule.value}`}</option>
-                          )}
-                          {roots.items.map((root) => (
-                            <option key={root.id} value={root.id}>
-                              {`${root.path}${root.enabled ? '' : ' (offline)'}`}
-                            </option>
-                          ))}
-                        </select>
-                      ) : rule.field === 'date_added' || rule.field === 'last_played' ? (
-                        <input
-                          class={INPUT_CLASS}
-                          type="date"
-                          value={rule.value}
-                          onInput$={(_, input) => (rule.value = input.value)}
-                        />
-                      ) : rule.field === 'favorite' ? (
-                        <select
-                          class={INPUT_CLASS}
-                          value={rule.value}
-                          onChange$={(_, input) => (rule.value = input.value)}
-                        >
-                          <option value="0">Not rated</option>
-                          <option value="1">Favorite</option>
-                          <option value="2">Loved</option>
-                        </select>
-                      ) : ['year', 'play_count', 'duration_ms', 'sample_rate'].includes(rule.field) ? (
-                        <input
-                          class={INPUT_CLASS}
-                          type="number"
-                          min={numberProps.min}
-                          max={numberProps.max}
-                          step={numberProps.step}
-                          value={rule.value}
-                          onInput$={(_, input) => (rule.value = input.value)}
-                        />
-                      ) : (
-                        <input
-                          class={INPUT_CLASS}
-                          value={rule.value}
-                          maxLength={1_024}
-                          onInput$={(_, input) => (rule.value = input.value)}
-                        />
-                      )}
-                    </label>
-                  ) : (
-                    <span class="flex items-end pb-2 text-xs text-slate-500">No value needed</span>
-                  )}
-
-                  <button
-                    class="self-end px-2 py-2 text-xs text-slate-400 hover:text-red-300 disabled:opacity-30"
-                    type="button"
-                    onClick$={() => removeRule(index)}
-                    disabled={draft.rules.length === 1 || busy.value}
-                    aria-label={`Remove rule ${index + 1}`}
-                  >
-                    Remove
-                  </button>
-                </div>
-              )
-            })}
-          </fieldset>
-
-          {roots.error && <p class="mt-2 text-xs text-amber-300">{roots.error}</p>}
-          <div class="mt-3 flex flex-wrap items-center gap-2">
-            <button
-              class={BUTTON_CLASS}
-              type="button"
-              onClick$={addRule}
-              disabled={draft.rules.length >= 32 || busy.value}
-            >
-              Add rule
-            </button>
-            <button
-              class={`${BUTTON_CLASS} playlist-primary-action`}
-              type="submit"
-              disabled={!validName(state.name) || busy.value}
-            >
-              {state.action === 'save' ? 'Saving…' : props.playlistId ? 'Save changes' : 'Create smart playlist'}
-            </button>
-            {props.playlistId && (
-              <button class={BUTTON_CLASS} type="button" onClick$={cancelEditor} disabled={busy.value}>
-                Cancel
-              </button>
-            )}
-            <span class="text-xs text-slate-500">{draft.rules.length} of 32 rules</span>
-          </div>
-        </form>
-      )}
-
-      {props.playlistId && (
-        <>
-          <div class="relative flex min-h-0 flex-1 flex-col">
-            {catalog.status === 'loading' && catalog.total === 0 && (
-              <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading smart playlist…</div>
-            )}
-            {catalog.status === 'ready' && catalog.total === 0 && (
-              <div class="grid h-full place-items-center p-8 text-center text-sm text-slate-400">
-                <div>
-                  <p class="text-slate-300">No tracks match these rules.</p>
-                  <p class="mt-2">Open the rule editor to broaden this playlist.</p>
-                </div>
-              </div>
-            )}
-            <SongTable
-              count={catalog.total}
-              label={state.savedName}
-              collectionColumn="history"
-              onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
-              renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-                const item = smartPlaylistItemAt(catalog, index)
-                if (!item) return null
-                const available = item.availability === 'available'
-                return (
-                  <SongRow
-                    key={item.track.id}
-                    index={index}
-                    style={style}
-                    song={item.track}
-                    disabled={!available || busy.value}
-                    playing={store.playback.current?.id === item.track.id}
-                    onPlay$={$(() => playItem(index))}
-                    onQueue$={$(async () => {
-                      try {
-                        await storeActions.enqueueSong(item.track)
-                      } catch (error) {
-                        state.error = getErrorMessage(error)
-                      }
-                    })}
-                  >
-                    <span title={formatLastPlayed(item.lastPlayedAt)}>
-                      {available ? `${item.playCount} plays · ${formatLastPlayed(item.lastPlayedAt)}` : 'Unavailable'}
-                    </span>
-                  </SongRow>
-                )
-              })}
-            />
-          </div>
-        </>
-      )}
     </section>
   )
 })

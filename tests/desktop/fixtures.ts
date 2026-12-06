@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import type { Page } from '@playwright/test'
+import type { SmartPlaylistDefinition, SmartPlaylistQuery } from '../../src/services/smart-playlist-client'
 
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
 type FixtureWindow = Window & {
@@ -202,6 +203,54 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       favorRating: ratings[`local-${index}`] || 0,
       path: '/music/fixture/synthetic.wav',
     })
+    const smartLists = new Map<string, { name: string; definition: SmartPlaylistDefinition }>()
+    if (options.smartPlaylist)
+      smartLists.set('playlist_smart', {
+        name: 'Practice rotation',
+        definition: {
+          version: 1,
+          matchMode: 'all',
+          rules: [{ field: 'text', value: 'Local Song 1' }],
+          resultLimit: 100,
+          sort: 'title',
+          direction: 'asc',
+        },
+      })
+    const smartTracks = [
+      { ...localTrack(0), artist: 'Northline' },
+      { ...localTrack(1), title: 'Blue Hour', artist: 'Paper City' },
+      { ...localTrack(2), title: 'Night Crossing', artist: 'Northline' },
+    ]
+    function smartRecord(id: string) {
+      const playlist = smartLists.get(id)
+      if (!playlist) throw new Error('Smart playlist was deleted.')
+      return {
+        definition: playlist.definition,
+        summary: { id, name: playlist.name, kind: 'smart', entryCount: 0, createdAt: now, updatedAt: now },
+      }
+    }
+    function smartPage(definition: SmartPlaylistDefinition, query: SmartPlaylistQuery) {
+      const matches = smartTracks.filter((song) => {
+        const rules = definition.rules.map((rule) => {
+          if (rule.field === 'availability') return rule.value === 'available'
+          if (rule.field === 'text') return song.title.toLowerCase().includes(rule.value.toLowerCase())
+          if (rule.field === 'artist') return song.artist.toLowerCase().includes(rule.value.toLowerCase())
+          if (rule.field === 'root') return rule.value === 1
+          throw new Error('Unexpected smart playlist fixture rule: ' + rule.field)
+        })
+        return definition.matchMode === 'all' ? rules.every(Boolean) : rules.some(Boolean)
+      })
+      if (definition.sort === 'title') matches.sort((a, b) => a.title.localeCompare(b.title))
+      if (definition.direction === 'desc') matches.reverse()
+      const limited = matches.slice(0, definition.resultLimit)
+      return {
+        items: limited
+          .slice(query.offset, query.offset + query.limit)
+          .map((track) => ({ track, availability: 'available', lastPlayedAt: now, playCount: 2, listenedMs: 60000 })),
+        total: limited.length,
+        revision: JSON.stringify(definition),
+      }
+    }
     const searchArtist = 'Alina Verdan'
     const searchAlbums = [
       { name: 'First Light', artist: searchArtist, trackCount: 2 },
@@ -685,9 +734,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 sourceIds: ['local'],
               },
               { id: 'playlist_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', name: 'Empty playlist', entryCount: 0, sourceIds: [] },
-              ...(options.smartPlaylist
-                ? [{ id: 'playlist_smart', name: 'Practice rotation', entryCount: 1, sourceIds: ['local'] }]
-                : []),
+              ...Array.from(smartLists, ([id, playlist]) => ({
+                id,
+                name: playlist.name,
+                entryCount: 0,
+                sourceIds: ['local'],
+              })),
               ...(copiedPlaylistName
                 ? [
                     {
@@ -708,7 +760,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 id,
                 name,
                 entryCount,
-                kind: id === 'playlist_smart' ? 'smart' : 'manual',
+                kind: smartLists.has(id) ? 'smart' : 'manual',
                 createdAt: now,
                 updatedAt: now,
               })),
@@ -716,18 +768,19 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'get_smart_playlist':
-            return {
-              summary: { id: 'playlist_smart', name: 'Practice rotation', kind: 'smart', entryCount: 1 },
-              definition: { matchMode: 'all', rules: [], resultLimit: 100, sort: 'title', direction: 'asc' },
-            }
+            return smartRecord(String(args.playlistId))
           case 'query_smart_playlist':
-            return {
-              items: [
-                { track: localTrack(0), availability: 'available', lastPlayedAt: now, playCount: 2, listenedMs: 60000 },
-              ],
-              revision: '1',
-              total: 1,
-            }
+            return smartPage(smartRecord(String(args.playlistId)).definition, args.query as SmartPlaylistQuery)
+          case 'preview_smart_playlist':
+            return smartPage(args.definition as SmartPlaylistDefinition, args.query as SmartPlaylistQuery)
+          case 'create_smart_playlist':
+          case 'update_smart_playlist': {
+            const id = args.playlistId ? String(args.playlistId) : 'playlist_smart_' + smartLists.size
+            smartLists.set(id, { name: String(args.name), definition: args.definition as SmartPlaylistDefinition })
+            return smartRecord(id)
+          }
+          case 'delete_smart_playlist':
+            return { affected: Number(smartLists.delete(String(args.playlistId))) }
           case 'list_playlist_entries': {
             if (!mixedPlaylists || createdPlaylists.some((list) => list.id === args.playlistId)) return emptyPage
             const { q, jellyfinSources, limit, offset } = args.query as {

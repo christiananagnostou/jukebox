@@ -81,6 +81,7 @@ export interface SmartPlaylistPage {
 }
 
 export interface SmartPlaylistCatalogState {
+  viewVersion?: number
   error: string
   pages: Record<string, SmartPlaylistItem[]>
   revision: string
@@ -91,7 +92,8 @@ export interface SmartPlaylistCatalogState {
 export const SMART_PLAYLIST_PAGE_SIZE = 100
 export const MAX_RETAINED_SMART_PLAYLIST_PAGES = 5
 
-export type SmartPlaylistPageFetcher = (playlistId: string, query: SmartPlaylistQuery) => Promise<SmartPlaylistPage>
+export type SmartPlaylistSource = string | SmartPlaylistDefinition
+type SmartPlaylistPageFetcher = (source: SmartPlaylistSource, query: SmartPlaylistQuery) => Promise<SmartPlaylistPage>
 
 export function createSmartPlaylist(name: string, definition: SmartPlaylistDefinition): Promise<SmartPlaylist> {
   return invoke('create_smart_playlist', { definition, name })
@@ -117,69 +119,94 @@ export function querySmartPlaylist(playlistId: string, query: SmartPlaylistQuery
   return invoke('query_smart_playlist', { playlistId, query })
 }
 
+function fetchSmartPage(source: SmartPlaylistSource, query: SmartPlaylistQuery): Promise<SmartPlaylistPage> {
+  return typeof source === 'string'
+    ? querySmartPlaylist(source, query)
+    : invoke('preview_smart_playlist', { definition: source, query })
+}
+
 export class SmartPlaylistPager {
   private generation = 0
   private lastEndPage = 0
   private lastStartPage = 0
-  private playlistId = ''
+  private source?: SmartPlaylistSource
+  private sourceKey = ''
+  private sourceVersion = 0
   private queue = Promise.resolve()
 
   constructor(
     private readonly state: SmartPlaylistCatalogState,
-    private readonly fetchPage: SmartPlaylistPageFetcher = querySmartPlaylist
+    private readonly fetchPage: SmartPlaylistPageFetcher = fetchSmartPage
   ) {}
 
-  reset(playlistId: string): Promise<void> {
-    if (playlistId === this.playlistId && this.state.status !== 'error') return this.queue
-    this.playlistId = playlistId
+  reset(source: SmartPlaylistSource, delay = 0): Promise<void> {
+    const key = JSON.stringify(source)
+    if (key === this.sourceKey && this.state.status !== 'error') return this.queue
+    if (this.sourceKey !== key) this.sourceVersion++
+    this.source = source
+    this.sourceKey = key
     this.lastStartPage = 0
     this.lastEndPage = 0
-    return this.enqueueRange(0, 0, this.beginQuery())
+    return this.replaceRange(delay)
   }
 
   reload(): Promise<void> {
-    if (!this.playlistId) return Promise.resolve()
-    return this.enqueueRange(this.lastStartPage, this.lastEndPage, this.beginQuery())
+    return this.source ? this.replaceRange(0) : Promise.resolve()
   }
 
   clear(): void {
-    this.playlistId = ''
-    this.lastStartPage = 0
-    this.lastEndPage = 0
-    this.beginQuery()
+    this.source = undefined
+    this.sourceKey = ''
+    this.generation += 1
+    this.queue = Promise.resolve()
+    Object.assign(this.state, { pages: {}, error: '', revision: '', status: 'ready', total: 0 })
   }
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
-    if (this.state.status === 'error' || endIndex < 0) return Promise.resolve()
+    if (!this.source || this.state.status !== 'ready' || endIndex < 0) return this.queue
     const startPage = Math.max(0, Math.floor(startIndex / SMART_PLAYLIST_PAGE_SIZE))
     const endPage = Math.max(startPage, Math.floor(endIndex / SMART_PLAYLIST_PAGE_SIZE))
     this.lastStartPage = startPage
     this.lastEndPage = endPage
-    return this.enqueueRange(startPage, endPage, this.generation)
+    const generation = this.generation
+    this.queue = this.queue.then(() => this.loadRange(startPage, endPage, generation, false))
+    return this.queue
   }
 
   dispose(): void {
     this.generation += 1
   }
 
-  private enqueueRange(startPage: number, endPage: number, generation: number): Promise<void> {
-    this.queue = this.queue.then(() => this.loadRange(startPage, endPage, generation))
+  private replaceRange(delay: number): Promise<void> {
+    const generation = ++this.generation
+    this.state.error = ''
+    this.state.status = 'loading'
+    const start = this.lastStartPage
+    const end = this.lastEndPage
+    const wait = delay ? new Promise<void>((resolve) => setTimeout(resolve, delay)) : Promise.resolve()
+    this.queue = wait.then(() => this.loadRange(start, end, generation, true))
     return this.queue
   }
 
-  private async loadRange(startPage: number, endPage: number, generation: number): Promise<void> {
+  private async loadRange(startPage: number, endPage: number, generation: number, replace: boolean): Promise<void> {
     try {
       for (let pageIndex = startPage; pageIndex <= endPage; pageIndex += 1) {
-        if (generation !== this.generation || !this.playlistId) return
-        if (this.state.pages[String(pageIndex)]) continue
-        const page = await this.fetchPage(this.playlistId, {
+        if (generation !== this.generation || !this.source) return
+        if (!replace && this.state.pages[String(pageIndex)]) continue
+        const page = await this.fetchPage(this.source, {
           limit: SMART_PLAYLIST_PAGE_SIZE,
           offset: pageIndex * SMART_PLAYLIST_PAGE_SIZE,
         })
         if (generation !== this.generation) return
-        if (this.state.revision && page.revision !== this.state.revision) {
-          await this.loadRange(0, 0, this.beginQuery())
+        if (!replace && this.state.revision && page.revision !== this.state.revision) {
+          this.lastStartPage = this.lastEndPage = 0
+          await this.replaceRange(0)
           return
+        }
+        if (replace) {
+          this.state.pages = {}
+          this.state.viewVersion = this.sourceVersion
+          replace = false
         }
         this.state.pages[String(pageIndex)] = page.items
         this.state.revision = page.revision
@@ -191,19 +218,14 @@ export class SmartPlaylistPager {
       this.state.status = 'ready'
     } catch (error) {
       if (generation !== this.generation) return
+      if (replace) {
+        this.state.pages = {}
+        this.state.total = 0
+        this.state.revision = ''
+      }
       this.state.error = playlistErrorMessage(error, 'Jukebox could not load that smart playlist.')
       this.state.status = 'error'
     }
-  }
-
-  private beginQuery(): number {
-    this.generation += 1
-    this.state.error = ''
-    this.state.pages = {}
-    this.state.revision = ''
-    this.state.status = 'loading'
-    this.state.total = 0
-    return this.generation
   }
 
   private evictDistantPages(startPage: number, endPage: number): void {
