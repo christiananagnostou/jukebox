@@ -258,6 +258,15 @@ impl LibraryState {
         smart_playlists::delete_smart_playlist(&self.repository.pool(), playlist_id).await
     }
 
+    pub async fn preview_smart_playlist(
+        &self,
+        definition: SmartPlaylistDefinition,
+        query: SmartPlaylistQuery,
+    ) -> Result<SmartPlaylistPage, LibraryError> {
+        self.ensure_initialized().await?;
+        smart_playlists::preview_smart_playlist(&self.repository.pool(), definition, query).await
+    }
+
     pub async fn query_smart_playlist(
         &self,
         playlist_id: String,
@@ -541,6 +550,15 @@ pub async fn delete_smart_playlist(
     playlist_id: String,
 ) -> Result<PlaylistMutation, LibraryError> {
     library.delete_smart_playlist(playlist_id).await
+}
+
+#[tauri::command]
+pub async fn preview_smart_playlist(
+    library: tauri::State<'_, LibraryState>,
+    definition: SmartPlaylistDefinition,
+    query: SmartPlaylistQuery,
+) -> Result<SmartPlaylistPage, LibraryError> {
+    library.preview_smart_playlist(definition, query).await
 }
 
 #[tauri::command]

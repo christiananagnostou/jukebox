@@ -54,6 +54,7 @@ export type NativeCommand =
   | 'pick_m3u_export'
   | 'pick_m3u_import'
   | 'preview_m3u_export'
+  | 'preview_smart_playlist'
   | 'query_albums'
   | 'query_artists'
   | 'query_built_in_collection'

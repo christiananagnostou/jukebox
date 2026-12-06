@@ -15,10 +15,10 @@ use crate::library::{
     discard_m3u_import, duplicate_playlist, get_library_refresh, get_playlist_playback,
     get_smart_playlist, list_library_refreshes, list_library_roots, list_m3u_import_issues,
     list_playlist_entries, list_playlists, move_playlist_entry, pick_m3u_export, pick_m3u_import,
-    preview_m3u_export, query_albums, query_artists, query_built_in_collection, query_facets,
-    query_smart_playlist, query_storage, query_tracks, remove_playlist_entries, rename_playlist,
-    resolve_playback_tracks, set_library_root_enabled, start_library_refresh,
-    update_smart_playlist, LibraryState, M3uState,
+    preview_m3u_export, preview_smart_playlist, query_albums, query_artists,
+    query_built_in_collection, query_facets, query_smart_playlist, query_storage, query_tracks,
+    remove_playlist_entries, rename_playlist, resolve_playback_tracks, set_library_root_enabled,
+    start_library_refresh, update_smart_playlist, LibraryState, M3uState,
 };
 use crate::metadata::Metadata;
 use crate::playback::{
@@ -256,6 +256,7 @@ fn main() {
             update_smart_playlist,
             delete_smart_playlist,
             query_smart_playlist,
+            preview_smart_playlist,
             pick_m3u_import,
             list_m3u_import_issues,
             apply_m3u_import,
