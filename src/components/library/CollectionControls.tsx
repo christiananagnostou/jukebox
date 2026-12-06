@@ -15,8 +15,20 @@ export const ArtistViewToggle = component$<{ view: ArtistView; onView$: QRL<(vie
   </div>
 ))
 
-export const CollectionPlay = component$<{ label: string; disabled?: boolean; onPlay$: QRL<() => void> }>((props) => (
-  <button type="button" class="collection-play page-utility-button" disabled={props.disabled} onClick$={props.onPlay$}>
+export const CollectionPlay = component$<{
+  label: string
+  disabled?: boolean
+  onPrepare$?: QRL<() => void>
+  onPlay$: QRL<() => void>
+}>((props) => (
+  <button
+    type="button"
+    class="collection-play page-utility-button"
+    disabled={props.disabled}
+    onPointerEnter$={props.onPrepare$}
+    onFocus$={props.onPrepare$}
+    onClick$={props.onPlay$}
+  >
     <span aria-hidden="true">
       <Play />
     </span>

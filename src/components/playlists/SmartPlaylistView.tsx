@@ -12,10 +12,11 @@ import {
 } from '@builder.io/qwik'
 
 import type { ListItemStyle } from '~/App'
-import TrackMetadataCells from '~/components/library/TrackMetadataCells'
+import { SongRow } from '~/components/library/SongRow'
+import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import VirtualList from '~/components/Shared/VirtualList'
-import { StoreActionsContext } from '~/routes/layout'
+import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
+import { StoreContext, StoreActionsContext } from '~/routes/layout'
 import { listLibraryRoots, type LibraryRoot } from '~/services/library-refresh'
 import type { PlaylistSummary } from '~/services/playlist-client'
 import {
@@ -47,8 +48,6 @@ import { getErrorMessage } from '~/utils/Errors'
 import { formatLastPlayed } from './built-in-collections'
 import { PLAYLIST_BUTTON_CLASS as BUTTON_CLASS, PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS } from './styles'
 
-const ROW_HEIGHT = 52
-const GRID_CLASS = 'grid grid-cols-[48px_minmax(0,1.2fr)_minmax(0,.8fr)_minmax(0,.8fr)_90px_170px]'
 interface SmartPlaylistViewProps {
   onCreated$: QRL<(playlist: PlaylistSummary) => void>
   onDeleted$: QRL<() => void>
@@ -93,6 +92,7 @@ function valueLabel(field: SmartRuleField): string {
 }
 
 export default component$((props: SmartPlaylistViewProps) => {
+  const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const catalog = useStore(catalogState())
   const baseline = useStore<SmartPlaylistDraft>(defaultSmartPlaylistDraft())
@@ -222,6 +222,13 @@ export default component$((props: SmartPlaylistViewProps) => {
       state.action = ''
     }
   })
+
+  usePlaylistRefresh(
+    $(async () => {
+      await pager.value?.reload()
+      if (catalog.error) throw new Error(catalog.error)
+    })
+  )
 
   const playItem = $(async (index: number) => {
     const playback = smartPlaylistPlaybackAt(catalog, index)
@@ -543,19 +550,7 @@ export default component$((props: SmartPlaylistViewProps) => {
 
       {props.playlistId && (
         <>
-          <div
-            class={`${GRID_CLASS} min-h-[30px] border-b border-gray-700 text-xs text-slate-400`}
-            style={{ paddingRight: 'var(--scrollbar-width)' }}
-          >
-            <span class="flex items-center px-2">#</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Title</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Artist</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Album</span>
-            <span class="flex items-center justify-end border-l border-gray-700 px-3">Plays</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Last played</span>
-          </div>
-
-          <div class="relative min-h-0 flex-1">
+          <div class="relative flex min-h-0 flex-1 flex-col">
             {catalog.status === 'loading' && catalog.total === 0 && (
               <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading smart playlist…</div>
             )}
@@ -567,41 +562,37 @@ export default component$((props: SmartPlaylistViewProps) => {
                 </div>
               </div>
             )}
-            <VirtualList
-              numItems={catalog.total}
-              itemHeight={ROW_HEIGHT}
+            <SongTable
+              count={catalog.total}
+              label={state.savedName}
+              extraHeading="Play history"
               onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
               renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                 const item = smartPlaylistItemAt(catalog, index)
-                if (!item) return <div class="bg-gray-900" style={{ ...style, height: `${ROW_HEIGHT}px` }} />
+                if (!item) return null
                 const available = item.availability === 'available'
                 return (
-                  <div
-                    key={`${props.playlistId}:${item.track.id}`}
-                    class={`${GRID_CLASS} border-b border-gray-800 text-sm`}
-                    style={{ ...style, height: `${ROW_HEIGHT}px` }}
-                  >
-                    <span class="flex items-center px-2 tabular-nums text-slate-500">{index + 1}</span>
-                    <button
-                      class="flex min-w-0 items-center border-l border-gray-800 px-3 text-left hover:bg-gray-800 disabled:cursor-not-allowed disabled:text-slate-500"
-                      disabled={!available || busy.value}
-                      onClick$={() => playItem(index)}
-                      aria-label={
-                        available
-                          ? `Play ${item.track.title} by ${item.track.artist || 'Unknown artist'}`
-                          : `${item.track.title} is unavailable`
+                  <SongRow
+                    key={item.track.id}
+                    index={index}
+                    style={style}
+                    song={item.track}
+                    disabled={!available || busy.value}
+                    playing={store.playback.current?.id === item.track.id}
+                    onPlay$={$(() => playItem(index))}
+                    onQueue$={$(async () => {
+                      try {
+                        await storeActions.enqueueSong(item.track)
+                      } catch (error) {
+                        state.error = getErrorMessage(error)
                       }
-                    >
-                      <span class="truncate">{item.track.title || '-'}</span>
-                    </button>
-                    <TrackMetadataCells artist={item.track.artist} album={item.track.album} />
-                    <span class="flex items-center justify-end border-l border-gray-800 px-3 tabular-nums text-slate-400">
-                      {item.playCount}
+                    })}
+                    extra
+                  >
+                    <span title={formatLastPlayed(item.lastPlayedAt)}>
+                      {available ? `${item.playCount} plays · ${formatLastPlayed(item.lastPlayedAt)}` : 'Unavailable'}
                     </span>
-                    <span class="flex items-center border-l border-gray-800 px-3 text-xs tabular-nums text-slate-500">
-                      {available ? formatLastPlayed(item.lastPlayedAt) : 'Unavailable'}
-                    </span>
-                  </div>
+                  </SongRow>
                 )
               })}
             />

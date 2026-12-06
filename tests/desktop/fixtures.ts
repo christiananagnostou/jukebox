@@ -140,7 +140,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       artists: [{ id: firstArtistId, name: 'Artist 1' }],
       duration: '2:00',
       trackNumber: id === firstTrackId ? 1 : 2,
-      artwork: '/favicon.svg',
+      artwork: '/jukebox-icon.png',
     })
     let copiedPlaylistName = ''
     let providerName = 'Evening mix'
@@ -330,6 +330,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 order: trackIds.map((_, index) => index),
               }
               playback.current = { contextIndex: command.startIndex, trackId }
+              playback.positionMs = 0
+              playback.durationMs = 0
               playback.status = 'playing'
               playback.transitionPending = true
               playback.positionMs = 0
@@ -697,6 +699,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           }
           case 'get_playlist_playback':
             return {
+              entryIds: authored.map((entry) => entry.id),
               trackIds: authored.map((entry) => entry.songId),
               index: authored.findIndex((entry) => entry.id === args.entryId),
               limited: false,
@@ -751,7 +754,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                   value: album.name,
                   artistValue: album.artist,
                   date: '2001',
-                  visualsPath: '/favicon.svg',
+                  visualsPath: '/jukebox-icon.png',
                 }))
               return searchPage(albums, offset, limit)
             }
@@ -768,7 +771,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                   date: '2001',
                   isCompilation: false,
                   trackCount: 12,
-                  visualsPath: '/favicon.svg',
+                  visualsPath: '/jukebox-icon.png',
                 }
               }),
             }
@@ -859,7 +862,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               artist: 'Fixture artist',
               ...(kind === 'album' && {
                 artists: [{ id: firstArtistId, name: 'Fixture artist' }],
-                artwork: '/favicon.svg',
+                artwork: '/jukebox-icon.png',
               }),
             }
           }
@@ -888,7 +891,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 kind,
                 artist: searchArtist,
                 album: 'Coast',
-                artwork: '/favicon.svg',
+                artwork: '/jukebox-icon.png',
                 artists: [{ id: firstArtistId, name: searchArtist }],
               }
               const items =
@@ -931,7 +934,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                   trackNumber: index + 1,
                   codec: 'flac',
                   ...(kind === 'albums' ? { year: 2001 } : {}),
-                  artwork: kind === 'artists' ? undefined : `/favicon.svg?art=${id}`,
+                  artwork: kind === 'artists' ? undefined : `/jukebox-icon.png?art=${id}`,
                 }
               }),
             }

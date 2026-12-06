@@ -19,7 +19,7 @@ function albumGridGeometry(grid: Locator) {
 
 test('uses the same edge-to-edge virtual album grid and restores covers on scroll return', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true })
-  await page.route('**/favicon.svg?art=jf_aa10aa10aa10aa10_a1_ab01', (route) => route.fulfill({ status: 404 }))
+  await page.route('**/jukebox-icon.png?art=jf_aa10aa10aa10aa10_a1_ab01', (route) => route.fulfill({ status: 404 }))
   await page.goto('/albums/')
   await page.getByLabel('Sources, All sources', { exact: true }).press('Enter')
   const localOnly = page.getByRole('checkbox', { name: 'On this device' })
@@ -79,7 +79,7 @@ test('shared Jellyfin rows provide metadata links, album playback, queue actions
   const albumDetails = page.getByLabel('Album details', { exact: true })
   await expect(albumDetails.getByRole('button', { name: 'Play album', exact: true })).toBeVisible()
   const table = page.getByRole('table', { name: 'Album 1 tracks' })
-  await expect(table.getByRole('columnheader', { name: 'Track', exact: true })).toBeVisible()
+  await expect(table.getByRole('columnheader', { name: 'Title', exact: true })).toBeVisible()
   const track = page.getByRole('button', { name: 'Play Track 2 by Fixture artist', exact: true })
   const row = table.getByRole('row').filter({ has: track })
   await expect(row.getByRole('link', { name: 'Fixture artist', exact: true })).toHaveAttribute('href', '/artists/view/#id=jf_aa10aa10aa10aa10_a1_ac00')
@@ -95,7 +95,8 @@ test('shared Jellyfin rows provide metadata links, album playback, queue actions
   const nowPlaying = page.getByRole('region', { name: 'Now playing', exact: true })
   await expect(nowPlaying.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
   await expect(nowPlaying.getByRole('link', { name: 'Track 2', exact: true })).toBeVisible()
-  await row.getByRole('button', { name: 'Queue Track 2', exact: true }).click()
+  await row.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Add to queue' }).click()
   await expect.poll(commands).toContainEqual(expect.objectContaining({
     type: 'enqueue', entries: [expect.objectContaining({ trackId: 'jf_aa10aa10aa10aa10_a1_1' })],
   }))

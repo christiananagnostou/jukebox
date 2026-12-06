@@ -1,24 +1,20 @@
 import { component$, type Signal } from '@builder.io/qwik'
 
-import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
-
-import { PLAYLIST_FORM_CONTROL_CLASS } from './styles'
+import { SearchField } from '~/components/Shared/SearchField'
 
 export default component$((props: { search: Signal<string>; count?: number }) => (
-  <>
-    <input
-      type="search"
-      class={`${PLAYLIST_FORM_CONTROL_CLASS} playlist-track-search`}
-      aria-label="Search tracks in this playlist"
-      placeholder="Find tracks"
+  <footer class="library-search-footer">
+    <SearchField
       value={props.search.value}
-      maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-      onInput$={(_, input) => {
-        props.search.value = input.value
+      label="Search tracks in this playlist"
+      placeholder="Find tracks"
+      clearLabel="Clear track search"
+      onChange$={(text) => {
+        props.search.value = text
       }}
     />
     {props.count !== undefined && (
-      <span class="whitespace-nowrap tabular-nums">
+      <span class="library-search-status" aria-live="polite">
         {props.count}{' '}
         {props.search.value.trim()
           ? props.count === 1
@@ -29,5 +25,5 @@ export default component$((props: { search: Signal<string>; count?: number }) =>
             : 'entries'}
       </span>
     )}
-  </>
+  </footer>
 ))

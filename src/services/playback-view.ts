@@ -106,3 +106,18 @@ export function playbackTrackOccurrences(playback: PlaybackViewState, trackId: s
   ]
   return [...new Set(occurrences.filter((song): song is Song => song?.id === trackId))]
 }
+
+export function isPlayingPlaylistEntry(
+  playback: PlaybackViewState,
+  playlistId: string,
+  entryId: string,
+  trackId: string
+) {
+  if (!trackId || playback.current?.id !== trackId) return false
+  const entries = playback.source?.playlistEntries
+  return (
+    !entries ||
+    entries.playlistId !== playlistId ||
+    (playback.currentContextIndex !== null && entries.ids[playback.currentContextIndex] === entryId)
+  )
+}

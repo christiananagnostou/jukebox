@@ -75,6 +75,7 @@ pub struct PlaylistSummary {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistEntry {
+    pub duration: String,
     pub added_at: String,
     pub album: String,
     pub artist: String,
@@ -110,6 +111,7 @@ pub struct PlaylistMutation {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistPlayback {
+    pub entry_ids: Vec<String>,
     pub track_ids: Vec<String>,
     pub index: usize,
     pub limited: bool,
@@ -295,6 +297,9 @@ fn summary_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistSummary, Li
 
 fn entry_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistEntry, LibraryError> {
     Ok(PlaylistEntry {
+        duration: row
+            .try_get("duration")
+            .map_err(|_| LibraryError::database())?,
         added_at: row
             .try_get("added_at")
             .map_err(|_| LibraryError::database())?,
@@ -922,6 +927,7 @@ pub(crate) async fn list_playlist_entries(
     let mut rows = QueryBuilder::<Sqlite>::new(
         "SELECT entries.id, entries.playlist_id, entries.song_id, entries.position,
                 entries.added_at, entries.source_id,
+                CASE WHEN entries.source_id = 'local' THEN COALESCE(songs.duration, '') ELSE '' END AS duration,
                 CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.title, entries.title_snapshot) END AS title,
                 CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.artist, entries.artist_snapshot) END AS artist,
                 CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.album, entries.album_snapshot) END AS album,
@@ -989,8 +995,8 @@ pub(crate) async fn playlist_playback(
         0
     };
     let index = (before - offset) as usize;
-    let mut track_ids: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT entries.song_id{PLAYABLE}
+    let mut rows = sqlx::query_as::<_, (String, String)>(&format!(
+        "SELECT entries.id, entries.song_id{PLAYABLE}
          ORDER BY entries.position, entries.id LIMIT ? OFFSET ?"
     ))
     .bind(&playlist_id)
@@ -999,8 +1005,9 @@ pub(crate) async fn playlist_playback(
     .fetch_all(&mut *transaction)
     .await
     .map_err(|_| LibraryError::database())?;
-    let limited = offset > 0 || track_ids.len() > MAX_CONTEXT_TRACKS;
-    track_ids.truncate(MAX_CONTEXT_TRACKS);
+    let limited = offset > 0 || rows.len() > MAX_CONTEXT_TRACKS;
+    rows.truncate(MAX_CONTEXT_TRACKS);
+    let (entry_ids, track_ids): (Vec<_>, Vec<_>) = rows.into_iter().unzip();
     if track_ids.get(index) != Some(&selected.1) {
         return Err(LibraryError::database());
     }
@@ -1009,6 +1016,7 @@ pub(crate) async fn playlist_playback(
         .await
         .map_err(|_| LibraryError::database())?;
     Ok(PlaylistPlayback {
+        entry_ids,
         track_ids,
         index,
         limited,
@@ -1326,6 +1334,8 @@ mod tests {
             let original = playlist_playback(&pool, playlist.id.clone(), ids[3].clone())
                 .await
                 .unwrap();
+            assert_eq!(original.entry_ids[original.index], ids[3]);
+            assert_ne!(original.entry_ids[1], original.entry_ids[3]);
             assert_eq!(original.track_ids, ["one", REMOTE_ID, "two", REMOTE_ID]);
             assert_eq!(original.index, 3);
             move_playlist_entry(

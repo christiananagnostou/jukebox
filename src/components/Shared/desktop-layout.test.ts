@@ -34,7 +34,7 @@ describe('desktop panel layout contracts', () => {
   it('aligns page and side-panel strips using one height token', () => {
     expect(declaration(':root', '--panel-toolbar-height')).toBe('30px')
     expect(declaration('.page-toolbar', 'height')).toBe('var(--panel-toolbar-height)')
-    expect(declaration('.nav-index-header', 'margin-top')).toBe('calc(var(--panel-toolbar-height) - 1px)')
+    expect(declaration('.nav-history', 'height')).toBe('var(--panel-toolbar-height)')
     expect(declaration('.panel-top-spacer', 'margin-top')).toBe('calc(var(--panel-toolbar-height) - 1px)')
   })
 })

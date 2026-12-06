@@ -13,11 +13,8 @@ import {
 import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
-import type { LibraryCatalogState, ListItemStyle, Song } from '~/App'
-import MetadataLink from '~/components/library/MetadataLink'
+import type { LibraryCatalogState, ListItemStyle } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { SoundBars } from '~/components/Shared/SoundBars'
-import VirtualList from '~/components/Shared/VirtualList'
 import { MusicNote } from '~/components/svg/MusicNote'
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
@@ -33,7 +30,6 @@ import {
   focusedCollectionQuery,
   libraryDestinationHref,
   libraryDestinationLabel,
-  trackMetadataDestinations,
   type LocalLibraryDestination,
 } from '~/services/library-destination'
 import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
@@ -42,8 +38,8 @@ import { LOCAL_SOURCE } from '~/services/music-sources'
 import { CatalogAlbums } from './CatalogAlbums'
 import { ArtistViewToggle, CollectionPlay, type ArtistView } from './CollectionControls'
 import { MusicSourceIcon } from './MusicSourceIcon'
-
-const TRACK_ROW_HEIGHT = 40
+import { SongRow } from './SongRow'
+import { SongTable } from './SongTable'
 
 function collectionState(): LibraryCatalogState {
   return {
@@ -55,11 +51,6 @@ function collectionState(): LibraryCatalogState {
     status: 'loading',
     total: 0,
   }
-}
-
-function trackPosition(song: Song): string {
-  const track = song.trackNumber || '-'
-  return song.side > 1 ? `${song.side}.${track}` : String(track)
 }
 
 interface FocusedCollectionViewProps {
@@ -152,6 +143,14 @@ export default component$<FocusedCollectionViewProps>((props) => {
   })
 
   const playCollection = $(async () => {
+    if (
+      catalog.status === 'ready' &&
+      catalog.query &&
+      !catalog.query.q &&
+      !term.value.trim() &&
+      librarySongAt(catalog, 0)
+    )
+      return playAt(0)
     const destination = props.destination
     const query = focusedCollectionQuery(destination)
     const source = { kind: destination.kind, label: libraryDestinationLabel(destination) }
@@ -262,14 +261,7 @@ export default component$<FocusedCollectionViewProps>((props) => {
         <CatalogAlbums source={LOCAL_SOURCE} artist={props.destination.artist} search={term.value.trim()} />
       ) : (
         <>
-          <div class="focused-collection-columns" aria-hidden="true">
-            <span>#</span>
-            <span>Title</span>
-            <span>Album</span>
-            <span>Duration</span>
-          </div>
-
-          <div class="focused-collection-tracks">
+          <div class="flex min-h-0 flex-1 flex-col">
             {catalog.status === 'ready' && catalog.total === 0 ? (
               <div class="focused-collection-empty">
                 {term.value ? (
@@ -287,49 +279,28 @@ export default component$<FocusedCollectionViewProps>((props) => {
                 )}
               </div>
             ) : (
-              <VirtualList
-                numItems={catalog.total}
-                itemHeight={TRACK_ROW_HEIGHT}
-                onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
+              <SongTable
+                label={label.value}
+                count={catalog.total}
+                onRangeChange={$((start, end) => pager.value?.ensureRange(start, end))}
                 renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                   const song = librarySongAt(catalog, index)
-                  if (!song) {
-                    return (
-                      <div class="focused-track-row focused-track-row-loading" style={{ ...style, height: '40px' }} />
-                    )
-                  }
-                  const albumDestination = trackMetadataDestinations(song).album
+                  if (!song) return null
                   return (
-                    <div
-                      class={`focused-track-row ${store.playback.current?.id === song.id ? 'focused-track-row-playing' : ''}`}
-                      style={{ ...style, height: '40px' }}
-                      aria-current={store.playback.current?.id === song.id ? 'true' : undefined}
-                    >
-                      <span class="focused-track-number">{trackPosition(song)}</span>
-                      <button
-                        type="button"
-                        class="focused-track-play"
-                        onClick$={() => playAt(index)}
-                        aria-label={`Play ${song.title} by ${song.artist || 'Unknown artist'}`}
-                      >
-                        <SoundBars show={store.playback.current?.id === song.id} />
-                        <span class="truncate">{song.title || '-'}</span>
-                      </button>
-                      {albumDestination ? (
-                        <MetadataLink
-                          destination={albumDestination}
-                          class="focused-track-album"
-                          title={`Open ${song.album}`}
-                        >
-                          {song.album}
-                        </MetadataLink>
-                      ) : (
-                        <span class="focused-track-album" title={song.album}>
-                          {song.album || '-'}
-                        </span>
-                      )}
-                      <span class="focused-track-duration">{song.duration || '-'}</span>
-                    </div>
+                    <SongRow
+                      index={index}
+                      style={style}
+                      song={song}
+                      playing={store.playback.current?.id === song.id}
+                      onPlay$={$(() => playAt(index))}
+                      onQueue$={$(async () => {
+                        try {
+                          await storeActions.enqueueSong(song)
+                        } catch {
+                          actionError.value = 'Could not add this track to the queue.'
+                        }
+                      })}
+                    />
                   )
                 })}
               />

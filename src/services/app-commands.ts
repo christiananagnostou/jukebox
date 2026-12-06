@@ -76,6 +76,7 @@ export const KEYBOARD_COMMAND_GROUPS: readonly KeyboardCommandGroup[] = [
       { key: 'n', command: 'Next track' },
       { key: '⇧ N', command: 'Previous track' },
       { key: 'q', command: 'Add selected song to queue' },
+      { key: '⇧ F10', command: 'Open focused track menu' },
     ],
   },
   { type: 'header', title: 'Go to', commands: pageCommands },

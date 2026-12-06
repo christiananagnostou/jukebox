@@ -1,15 +1,22 @@
 import { jellyfinSong, type JellyfinPlaylistDetail } from './model'
 
+export function jellyfinPlaylistEntryKey(detail: JellyfinPlaylistDetail, position: number) {
+  const entry = detail.entries[position]
+  return (entry.state === 'playable' && entry.entryId) || detail.revision + ':' + position
+}
+
 export function jellyfinPlaylistPlayback(detail: JellyfinPlaylistDetail, position?: number) {
   const trackIds: string[] = []
+  const entryIds: string[] = []
   let index = -1
   detail.entries.forEach((entry, offset) => {
     if (entry.state !== 'playable' || !detail.tracks[entry.trackId]) return
     if (position === offset || (position === undefined && index < 0)) index = trackIds.length
     trackIds.push(entry.trackId)
+    entryIds.push(jellyfinPlaylistEntryKey(detail, offset))
   })
   if (index < 0) return undefined
-  return { song: jellyfinSong(detail.tracks[trackIds[index]]), index, trackIds }
+  return { song: jellyfinSong(detail.tracks[trackIds[index]]), index, trackIds, entryIds }
 }
 
 function searchWords(text: string): string[] {

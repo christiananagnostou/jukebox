@@ -17,14 +17,7 @@ import { updateFavoriteRating } from '~/services/library-db'
 
 import type { ArtistView } from './CollectionControls'
 import { bindColumnResize } from './column-resize'
-import {
-  albumColumnLayout,
-  COLUMN_STORAGE_KEY,
-  MAX_COLUMN_WIDTH,
-  SONG_COLUMNS,
-  columnLayout,
-  columnPreferences,
-} from './columns'
+import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, columnPreferences } from './columns'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
@@ -61,15 +54,8 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
       return { ...preferences, source: { ...preferences.source, visible } }
     })
     const columns = useComputed$(() => {
-      const layout = album.value ? albumColumnLayout(display.value.source.visible) : undefined
-      const headings = layout
-        ? layout.ids.map((id) => SONG_COLUMNS.find((column) => column.id === id)!)
-        : SONG_COLUMNS.filter((column) => display.value[column.id].visible)
-      return {
-        headings,
-        ids: [...headings.map(({ id }) => id), 'queue' as const],
-        style: layout?.style ?? columnLayout(display.value),
-      }
+      const headings = SONG_COLUMNS.filter((column) => display.value[column.id].visible)
+      return { headings, ids: headings.map(({ id }) => id), style: columnLayout(display.value) }
     })
     const headingArtwork = useComputed$(() => {
       const first = aggregateItemAt(state, 0)
@@ -162,12 +148,18 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
         {props.collection ? (
           <GroupedCollectionHeader
             collection={props.collection}
+            revision={state.revision}
             heading={state.metadata?.collection}
             query={query.value}
             sources={sources.value}
             count={count.value}
             artwork={headingArtwork.value}
             loading={state.status === 'loading'}
+            onPlayFromStart$={
+              state.status === 'ready' && !state.metadata?.query.q && aggregateItemAt(state, 0)
+                ? $(() => play(0))
+                : undefined
+            }
             onView$={props.onView$}
           />
         ) : (
@@ -290,7 +282,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
                         {ascending && <ArrowUp />}
                       </button>
                     )}
-                    {!album.value && (
+                    {
                       <span
                         role="separator"
                         tabIndex={0}
@@ -303,11 +295,10 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
                         class="songs-column-resize"
                         title="Drag to resize. Arrow keys adjust width. Double-click to reset."
                       />
-                    )}
+                    }
                   </div>
                 )
               })}
-              <span role="columnheader" aria-label="Queue" />
             </>
           ))}
         />
