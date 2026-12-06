@@ -1,7 +1,7 @@
 import { $, component$, useContext, type QRL } from '@builder.io/qwik'
 
 import { SongRow } from '~/components/library/SongRow'
-import { SongTable, SONG_ROW_HEIGHT, BROWSE_SONG_COLUMNS, SongColumnLabels } from '~/components/library/SongTable'
+import { SongTable, SONG_ROW_HEIGHT } from '~/components/library/SongTable'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { jellyfinSong, type JellyfinItem } from '~/services/jellyfin'
 import { aggregateItemAt, type AggregateCatalogState } from '~/services/library-client'
@@ -9,7 +9,6 @@ import { aggregateItemAt, type AggregateCatalogState } from '~/services/library-
 export const JellyfinSongTable = component$<{
   label: string
   catalog: AggregateCatalogState<JellyfinItem>
-  album?: boolean
   selectedIndex?: number
   initialScrollTop?: number
   onScrollPositionChange$?: QRL<(top: number) => void>
@@ -20,41 +19,35 @@ export const JellyfinSongTable = component$<{
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
   return (
-    <div class="jellyfin-songs" data-album={view.album ? 'true' : undefined}>
-      <SongTable
-        label={view.label}
-        count={view.catalog.total}
-        scrollToRow={view.selectedIndex}
-        initialScrollTop={view.initialScrollTop}
-        onScrollPositionChange={view.onScrollPositionChange$}
-        onRangeChange={view.onRangeChange$}
-        renderItem={component$(({ index, style }) => {
-          const item = aggregateItemAt(view.catalog, index)
-          if (!item) return <div style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
-          return (
-            <SongRow
-              key={item.id}
-              index={index}
-              style={style}
-              song={jellyfinSong(item)}
-              columns={BROWSE_SONG_COLUMNS}
-              playing={store.playback.current?.id === item.id}
-              selected={view.selectedIndex === index}
-              onPlay$={$(() => view.onPlay$(item, index))}
-              onQueue$={$(async () => {
-                try {
-                  await actions.enqueueSong(jellyfinSong(item))
-                } catch (error) {
-                  await view.onQueueError$(error)
-                }
-              })}
-            />
-          )
-        })}
-        renderHeader={component$(() => (
-          <SongColumnLabels columns={BROWSE_SONG_COLUMNS} />
-        ))}
-      />
-    </div>
+    <SongTable
+      label={view.label}
+      count={view.catalog.total}
+      scrollToRow={view.selectedIndex}
+      initialScrollTop={view.initialScrollTop}
+      onScrollPositionChange={view.onScrollPositionChange$}
+      onRangeChange={view.onRangeChange$}
+      renderItem={component$(({ index, style }) => {
+        const item = aggregateItemAt(view.catalog, index)
+        if (!item) return <div style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
+        return (
+          <SongRow
+            key={item.id}
+            index={index}
+            style={style}
+            song={jellyfinSong(item)}
+            playing={store.playback.current?.id === item.id}
+            selected={view.selectedIndex === index}
+            onPlay$={$(() => view.onPlay$(item, index))}
+            onQueue$={$(async () => {
+              try {
+                await actions.enqueueSong(jellyfinSong(item))
+              } catch (error) {
+                await view.onQueueError$(error)
+              }
+            })}
+          />
+        )
+      })}
+    />
   )
 })

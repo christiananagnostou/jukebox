@@ -6,6 +6,7 @@ import type { Song, Store, StoreActions } from '~/App'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { invoke } from '~/services/native-command'
 
+import { useSongColumnSettings } from './column-settings'
 import { CatalogSongs } from './index'
 
 vi.mock('@builder.io/qwik-city', () => ({
@@ -80,6 +81,7 @@ const Harness = component$(() => {
     settings: { collapseDuplicateCopies: true },
   } as unknown as Store)
   useContextProvider(StoreContext, store)
+  useSongColumnSettings()
   useContextProvider(StoreActionsContext, { playSelection: $(() => {}) } as unknown as StoreActions)
   return <CatalogSongs />
 })
@@ -93,7 +95,7 @@ describe('Songs list', () => {
     expect(rows.length).toBeGreaterThan(0)
     expect(rows.length).toBeLessThan(60)
     expect(screen.querySelector('[role="table"]')?.getAttribute('aria-rowcount')).toBe('100001')
-    expect(screen.querySelector('[data-column="duration"]')?.textContent).toBe('03:24')
+    expect(screen.querySelector('.songs-row [data-column="duration"]')?.textContent).toBe('03:24')
     expect(screen.querySelector('[data-column="hertz"]')).toBeFalsy()
     expect(screen.querySelector('[role="img"][aria-label="On this device"]')).toBeFalsy()
   })

@@ -25,6 +25,7 @@ type DesktopFixtureOptions = {
   holdFirstSourceQuery?: boolean
   holdCatalogRefresh?: boolean
   mixedPlaylists?: boolean
+  smartPlaylist?: boolean
   holdPlaylistTracks?: boolean
   mixedCollections?: boolean
   holdFavoriteRating?: boolean
@@ -255,6 +256,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
         title: isRemote ? '' : localTrack(0).title,
         artist: isRemote ? '' : localTrack(0).artist,
         album: isRemote ? '' : localTrack(0).album,
+        ...(!isRemote && { trackNumber: position + 1, date: '1991', sampleRate: '44100' }),
         availability: isRemote ? 'unverified' : 'available',
         songId,
       }
@@ -683,6 +685,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 sourceIds: ['local'],
               },
               { id: 'playlist_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', name: 'Empty playlist', entryCount: 0, sourceIds: [] },
+              ...(options.smartPlaylist
+                ? [{ id: 'playlist_smart', name: 'Practice rotation', entryCount: 1, sourceIds: ['local'] }]
+                : []),
               ...(copiedPlaylistName
                 ? [
                     {
@@ -703,13 +708,26 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 id,
                 name,
                 entryCount,
-                kind: 'manual',
+                kind: id === 'playlist_smart' ? 'smart' : 'manual',
                 createdAt: now,
                 updatedAt: now,
               })),
               total: lists.length,
             }
           }
+          case 'get_smart_playlist':
+            return {
+              summary: { id: 'playlist_smart', name: 'Practice rotation', kind: 'smart', entryCount: 1 },
+              definition: { matchMode: 'all', rules: [], resultLimit: 100, sort: 'title', direction: 'asc' },
+            }
+          case 'query_smart_playlist':
+            return {
+              items: [
+                { track: localTrack(0), availability: 'available', lastPlayedAt: now, playCount: 2, listenedMs: 60000 },
+              ],
+              revision: '1',
+              total: 1,
+            }
           case 'list_playlist_entries': {
             if (!mixedPlaylists || createdPlaylists.some((list) => list.id === args.playlistId)) return emptyPage
             const { q, jellyfinSources, limit, offset } = args.query as {

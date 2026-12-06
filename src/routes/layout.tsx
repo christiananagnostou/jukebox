@@ -6,6 +6,7 @@ import { audioDir } from '@tauri-apps/api/path'
 import type { SettingsSnapshot, Store, StoreActions } from '~/App'
 import AudioSidebar from '~/components/audio-sidebar'
 import Footer from '~/components/footer'
+import { useSongColumnSettings } from '~/components/library/column-settings'
 import Nav from '~/components/nav'
 import { useAudioPlayer } from '~/hooks/useAudioPlayer'
 import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
@@ -62,6 +63,7 @@ export default component$(() => {
     { deep: true }
   )
   useContextProvider(StoreContext, store)
+  useSongColumnSettings()
   useVisibleTask$(({ cleanup }) => {
     let active = true
     const subscription = listen('play-history://changed', () => {

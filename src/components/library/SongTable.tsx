@@ -1,117 +1,144 @@
 import {
   $,
   component$,
+  noSerialize,
+  useComputed$,
+  useContext,
   useContextProvider,
   useSignal,
   useVisibleTask$,
   type Component,
+  type NoSerialize,
   type QRL,
 } from '@builder.io/qwik'
 
 import type { ListItemStyle } from '~/App'
 import VirtualList from '~/components/Shared/VirtualList'
 
-import { SONG_COLUMNS } from './columns'
-import type { SongColumnId } from './columns'
+import { bindColumnResize } from './column-resize'
+import { changeColumns, ColumnSettingsContext, VisibleSongColumns } from './column-settings'
+import { availableColumns, columnLayout, type CollectionColumn } from './columns'
+import { SongTableHeader } from './SongTableHeader'
 import { TrackMenu } from './track-menu'
 
 export const SONG_ROW_HEIGHT = 30
-export const BROWSE_SONG_COLUMNS = ['title', 'artist', 'album', 'duration'] as const
-
-export const SongColumnLabels = component$<{ columns: readonly SongColumnId[] }>(({ columns }) =>
-  columns.map((column) => (
-    <span key={column} role="columnheader" class="songs-column-label">
-      {SONG_COLUMNS.find((candidate) => candidate.id === column)?.label}
-    </span>
-  ))
-)
+export const SONG_HEADER_HEIGHT = 36
 
 interface SongTableProps {
   label: string
   count: number
-  renderHeader?: Component
-  extraHeading?: string
+  sortable?: boolean
+  collectionColumn?: CollectionColumn
   renderItem: Component<{ index: number; style: ListItemStyle }>
   onRangeChange?: QRL<(start: number, end: number) => void>
   initialScrollTop?: number
   onScrollPositionChange?: QRL<(top: number) => void>
   scrollToRow?: number
-  sourceGutter?: boolean
+}
+
+interface TrackMenuSession {
+  row: HTMLElement
+  id?: string
+  index: string | null
+  enqueue: QRL<() => void>
+}
+
+function stillQueueable(session?: TrackMenuSession): session is TrackMenuSession {
+  return (
+    !!session &&
+    session.row.isConnected &&
+    session.row.hasAttribute('data-queueable') &&
+    session.row.dataset.catalogItem === session.id &&
+    session.row.getAttribute('aria-rowindex') === session.index
+  )
 }
 
 export const SongTable = component$<SongTableProps>((props) => {
+  const settings = useContext(ColumnSettingsContext)
+  const available = useComputed$(() => availableColumns(props.collectionColumn))
+  const visible = useComputed$(() => available.value.filter(({ id }) => settings.preferences[id].visible))
+  const layout = useComputed$(() => columnLayout(settings.preferences, visible.value))
+  useContextProvider(VisibleSongColumns, visible)
   const viewport = useSignal<HTMLElement>()
   const menu = useSignal<HTMLElement>()
-  const queue = useSignal<QRL<() => void>>()
-  const targetId = useSignal('')
-  const target = useSignal<HTMLElement>()
-  const open = $((row: HTMLElement, x: number, y: number, action: QRL<() => void>) => {
+  const session = useSignal<NoSerialize<TrackMenuSession>>()
+  const open = $((row: HTMLElement, x: number, y: number, enqueue: QRL<() => void>) => {
     const panel = menu.value
     if (!panel || !row.isConnected) return
-    targetId.value = row.dataset.catalogItem ?? ''
-    target.value = row
-    queue.value = action
+    session.value = noSerialize({ row, id: row.dataset.catalogItem, index: row.getAttribute('aria-rowindex'), enqueue })
     panel.showPopover()
     panel.style.left = Math.max(0, Math.min(x, window.innerWidth - panel.offsetWidth)) + 'px'
     panel.style.top = Math.max(0, Math.min(y, window.innerHeight - panel.offsetHeight)) + 'px'
     panel.querySelector('button')?.focus({ preventScroll: true })
   })
   useContextProvider(TrackMenu, open)
-  useVisibleTask$(({ cleanup }) => {
-    const root = viewport.value
-    if (!root) return
-    const close = () => menu.value?.hidePopover()
-    const outside = (event: PointerEvent) => {
-      if (menu.value?.matches(':popover-open') && !menu.value.contains(event.target as Node)) close()
-    }
-    root.ownerDocument.addEventListener('pointerdown', outside, true)
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
-      const row = (event.target as HTMLElement).closest<HTMLElement>('[data-queueable]')
-      if (!row) return
-      event.preventDefault()
-      const rect = (event.target as HTMLElement).getBoundingClientRect()
-      row.dispatchEvent(
-        new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.bottom })
-      )
-    }
-    root.addEventListener('keydown', key)
-    root.addEventListener('scroll', close, true)
-    cleanup(() => {
-      root.ownerDocument.removeEventListener('pointerdown', outside, true)
-      root.removeEventListener('keydown', key)
-      root.removeEventListener('scroll', close, true)
-    })
-  })
+  useVisibleTask$(
+    ({ cleanup }) => {
+      const root = viewport.value
+      const panel = menu.value
+      if (!root || !panel) return
+      cleanup(bindColumnResize(root, (id, width) => changeColumns(settings, { kind: 'width', id, width })))
+      const close = () => {
+        if (session.value) panel.hidePopover()
+      }
+      const outside = (event: PointerEvent) => {
+        if (!panel.contains(event.target as Node)) close()
+      }
+      const toggle = (event: ToggleEvent) => {
+        if (event.newState === 'open') root.ownerDocument.addEventListener('pointerdown', outside, true)
+        else {
+          root.ownerDocument.removeEventListener('pointerdown', outside, true)
+          session.value = undefined
+        }
+      }
+      const key = (event: KeyboardEvent) => {
+        if ((event.target as Element).closest('.songs-header')) {
+          if (event.key !== '/' || (event.target as Element).closest('[popover]')) event.stopPropagation()
+          return
+        }
+        if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
+        const row = (event.target as HTMLElement).closest<HTMLElement>('[data-queueable]')
+        if (!row) return
+        event.preventDefault()
+        const rect = (event.target as HTMLElement).getBoundingClientRect()
+        row.dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.bottom })
+        )
+      }
+      root.addEventListener('keydown', key)
+      root.addEventListener('scroll', close, true)
+      panel.addEventListener('beforetoggle', toggle)
+      cleanup(() => {
+        root.removeEventListener('keydown', key)
+        root.removeEventListener('scroll', close, true)
+        panel.removeEventListener('beforetoggle', toggle)
+        root.ownerDocument.removeEventListener('pointerdown', outside, true)
+      })
+    },
+    { strategy: 'document-ready' }
+  )
   return (
-    <div class="songs-horizontal-scroll" ref={viewport} data-extra-column={props.extraHeading ? 'true' : undefined}>
-      <div class="songs-table" role="table" aria-label={props.label} aria-rowcount={props.count + 1}>
-        <div class="songs-grid songs-header" role="row" aria-rowindex={1} stoppropagation:keydown>
-          <span role="columnheader" aria-label="Playback" />
-          {props.sourceGutter !== false && <span role="columnheader" aria-label="Source" title="Source" />}
-          {props.renderHeader ? (
-            props.renderHeader({}, 'headings', 0)
-          ) : (
-            <SongColumnLabels columns={BROWSE_SONG_COLUMNS} />
-          )}
-          {props.extraHeading && (
-            <span class="songs-column-label" role="columnheader">
-              {props.extraHeading}
-            </span>
-          )}
-        </div>
-        <div class="min-h-0 flex-1" role="rowgroup">
-          <VirtualList
-            numItems={props.count}
-            itemHeight={SONG_ROW_HEIGHT}
-            onRangeChange={props.onRangeChange}
-            initialScrollTop={props.initialScrollTop}
-            onScrollPositionChange={props.onScrollPositionChange}
-            scrollToRow={props.scrollToRow}
-            renderItem={props.renderItem}
-          />
-        </div>
-      </div>
+    <div
+      class="songs-table"
+      ref={viewport}
+      role="table"
+      aria-label={props.label}
+      aria-rowcount={props.count + 1}
+      aria-colcount={visible.value.length}
+      style={layout.value}
+    >
+      <VirtualList
+        stickyHeaderHeight={SONG_HEADER_HEIGHT}
+        numItems={props.count}
+        itemHeight={SONG_ROW_HEIGHT}
+        onRangeChange={props.onRangeChange}
+        initialScrollTop={props.initialScrollTop}
+        onScrollPositionChange={props.onScrollPositionChange}
+        scrollToRow={props.scrollToRow}
+        renderItem={props.renderItem}
+      >
+        <SongTableHeader q:slot="header" available={available.value} sortable={props.sortable} />
+      </VirtualList>
       <div
         ref={menu}
         popover="manual"
@@ -120,8 +147,10 @@ export const SongTable = component$<SongTableProps>((props) => {
         class="track-context-menu"
         onKeyDown$={(event) => {
           if (event.key === 'Escape' || event.key === 'Tab') {
+            const active = session.value
             menu.value?.hidePopover()
-            target.value?.querySelector<HTMLButtonElement>('.songs-title')?.focus({ preventScroll: true })
+            if (stillQueueable(active))
+              active.row.querySelector<HTMLButtonElement>('.songs-title')?.focus({ preventScroll: true })
           }
         }}
       >
@@ -129,8 +158,9 @@ export const SongTable = component$<SongTableProps>((props) => {
           type="button"
           role="menuitem"
           onClick$={async () => {
+            const active = session.value
             menu.value?.hidePopover()
-            if (target.value?.isConnected && target.value.dataset.catalogItem === targetId.value) await queue.value?.()
+            if (stillQueueable(active)) await active.enqueue()
           }}
         >
           Add to queue

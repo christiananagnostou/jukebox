@@ -1,6 +1,7 @@
 import type { BuiltInCollectionKind } from '~/services/library-client'
 
 export interface BuiltInCollectionDefinition {
+  column?: 'history'
   description: string
   emptyMessage: string
   kind: BuiltInCollectionKind
@@ -15,12 +16,14 @@ export const BUILT_IN_COLLECTIONS: readonly BuiltInCollectionDefinition[] = [
     label: 'Favorites',
   },
   {
+    column: 'history',
     description: 'Your latest plays in Jukebox.',
     emptyMessage: 'Play a track to start building your listening history.',
     kind: 'recently_played',
     label: 'Recently Played',
   },
   {
+    column: 'history',
     description: 'Tracks ranked by completed plays in Jukebox.',
     emptyMessage: 'Completed plays will appear here.',
     kind: 'most_played',

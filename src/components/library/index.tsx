@@ -1,11 +1,9 @@
-import { $, component$, useComputed$, useContext, useSignal, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { $, component$, useComputed$, useContext, useSignal } from '@builder.io/qwik'
 import type { QRL } from '@builder.io/qwik'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
-import type { Song, Store } from '~/App'
+import type { Song } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { ArrowDown } from '~/components/svg/ArrowDown'
-import { ArrowUp } from '~/components/svg/ArrowUp'
 import { useCatalogCursor } from '~/hooks/useCatalogCursor'
 import { useGroupedCatalog } from '~/hooks/useGroupedCatalog'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
@@ -16,8 +14,6 @@ import { AGGREGATE_PAGE_SIZE, aggregateItemAt } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
 
 import type { ArtistView } from './CollectionControls'
-import { bindColumnResize } from './column-resize'
-import { COLUMN_STORAGE_KEY, MAX_COLUMN_WIDTH, SONG_COLUMNS, columnLayout, columnPreferences } from './columns'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
@@ -28,9 +24,6 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
   (props) => {
     const store = useContext(StoreContext)
     const actions = useContext(StoreActionsContext)
-    const preferences = useStore(columnPreferences())
-    const root = useSignal<HTMLElement>()
-    const preferenceError = useSignal('')
     const actionError = useSignal('')
     const album = useComputed$(() => props.collection?.kind === 'album')
     const {
@@ -48,46 +41,12 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
         return props.collection
       },
     })
-    const display = useComputed$(() => {
-      const visible = !query.value.collapse || preferences.source.visible
-      return { ...preferences, source: { ...preferences.source, visible } }
-    })
-    const columns = useComputed$(() => {
-      const headings = SONG_COLUMNS.filter((column) => display.value[column.id].visible)
-      return { headings, ids: headings.map(({ id }) => id), style: columnLayout(display.value) }
-    })
     const headingArtwork = useComputed$(() => {
       const first = aggregateItemAt(state, 0)
       if (first?.kind !== 'tracks') return ''
       const song = groupSong(first)
       if (!song.visualsPath) return ''
       return parseJellyfinId(song.id) ? song.visualsPath : convertFileSrc(song.visualsPath)
-    })
-
-    const save = $(() => {
-      try {
-        localStorage.setItem(COLUMN_STORAGE_KEY, JSON.stringify(preferences))
-        preferenceError.value = ''
-      } catch {
-        preferenceError.value = 'Column changes apply now, but could not be saved on this device.'
-      }
-    })
-
-    useVisibleTask$(({ cleanup }) => {
-      try {
-        const saved = JSON.parse(localStorage.getItem(COLUMN_STORAGE_KEY) || 'null')
-        Object.assign(preferences, columnPreferences(saved))
-      } catch {
-        preferenceError.value = 'Saved columns could not be loaded. Default columns are shown.'
-      }
-      if (root.value) {
-        cleanup(
-          bindColumnResize(root.value, (id, width) => {
-            preferences[id].width = width
-            void save()
-          })
-        )
-      }
     })
 
     const play = $(async (index: number, expectedId?: string, copy?: CatalogCopy) => {
@@ -139,11 +98,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
     })
 
     return (
-      <section
-        class={props.collection ? 'songs-library focused-collection' : 'songs-library'}
-        ref={root}
-        style={columns.value.style}
-      >
+      <section class={props.collection ? 'songs-library focused-collection' : 'songs-library'}>
         {props.collection ? (
           <GroupedCollectionHeader
             collection={props.collection}
@@ -162,39 +117,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             onView$={props.onView$}
           />
         ) : (
-          <PageToolbar title="Songs" items={state.metadata ? { count: count.value, unit: 'song' } : undefined}>
-            <details class="songs-column-menu">
-              <summary>Columns</summary>
-              <div class="songs-column-options">
-                {SONG_COLUMNS.map((column) => (
-                  <label key={column.id}>
-                    <input
-                      type="checkbox"
-                      checked={display.value[column.id].visible}
-                      disabled={column.id === 'title' || (column.id === 'source' && !query.value.collapse)}
-                      onChange$={(_, element) => {
-                        preferences[column.id].visible = element.checked
-                        if (!element.checked && store.sorting.startsWith(`${column.id}-`)) store.sorting = 'default'
-                        void save()
-                      }}
-                    />
-                    {column.label}
-                  </label>
-                ))}
-                <button
-                  type="button"
-                  onClick$={() => {
-                    Object.assign(preferences, columnPreferences())
-                    if (!SONG_COLUMNS.some((column) => column.visible && store.sorting.startsWith(`${column.id}-`)))
-                      store.sorting = 'default'
-                    void save()
-                  }}
-                >
-                  Reset columns
-                </button>
-              </div>
-            </details>
-          </PageToolbar>
+          <PageToolbar title="Songs" items={state.metadata ? { count: count.value, unit: 'song' } : undefined} />
         )}
         {!props.collection && <LibraryScopeNotice />}
         <GroupedCatalogFeedback
@@ -207,14 +130,14 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
           noun="songs"
           search={query.value.q}
         />
-        {(preferenceError.value || actionError.value) && (
+        {actionError.value && (
           <p role="status" class="songs-preference-error">
-            {actionError.value || preferenceError.value}
+            {actionError.value}
           </p>
         )}
         <SongTable
           label={props.collection ? state.metadata?.collection?.name || 'Collection tracks' : 'Music library'}
-          sourceGutter={false}
+          sortable={!album.value}
           count={count.value}
           onRangeChange={loadRange}
           scrollToRow={cursor.value}
@@ -226,7 +149,6 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             return (
               <SongRow
                 key={song.id}
-                sourceGutter={false}
                 copies={{ origins: row.copies, sources: sources.value }}
                 artistDestination={row.artistId ? { kind: 'artist', group: row.artistId } : undefined}
                 albumDestination={
@@ -235,7 +157,6 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
                 index={index}
                 song={song}
                 style={style}
-                columns={columns.value.ids}
                 selected={cursor.value === index}
                 playing={playing}
                 playingSourceId={playing ? store.playback.current?.id : undefined}
@@ -252,53 +173,6 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
               />
             )
           })}
-          renderHeader={component$(() => (
-            <>
-              {columns.value.headings.map((column) => {
-                const ascending = store.sorting === `${column.id}-asc`
-                const descending = store.sorting === `${column.id}-desc`
-                const sorted = ascending || descending
-                return (
-                  <div
-                    key={column.id}
-                    class="songs-column-heading"
-                    role="columnheader"
-                    aria-sort={sorted && !album.value ? (ascending ? 'ascending' : 'descending') : undefined}
-                  >
-                    {column.id === 'duration' || column.id === 'source' || album.value ? (
-                      <span class="songs-column-label">{column.label}</span>
-                    ) : (
-                      <button
-                        type="button"
-                        class="songs-column-label"
-                        onClick$={() => {
-                          store.sorting = `${column.id}-${ascending ? 'desc' : 'asc'}` as Store['sorting']
-                        }}
-                      >
-                        <span>{column.label}</span>
-                        {descending && <ArrowDown />}
-                        {ascending && <ArrowUp />}
-                      </button>
-                    )}
-                    {
-                      <span
-                        role="separator"
-                        tabIndex={0}
-                        aria-orientation="vertical"
-                        aria-label={`Resize ${column.label} column`}
-                        aria-valuemin={column.min}
-                        aria-valuemax={MAX_COLUMN_WIDTH}
-                        aria-valuenow={preferences[column.id].width}
-                        data-column-resize={column.id}
-                        class="songs-column-resize"
-                        title="Drag to resize. Arrow keys adjust width. Double-click to reset."
-                      />
-                    }
-                  </div>
-                )
-              })}
-            </>
-          ))}
         />
       </section>
     )

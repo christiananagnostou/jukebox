@@ -62,6 +62,9 @@ other occurrences. **Make a local copy** creates an editable Jukebox playlist
 from the playable tracks. The audio continues to stream from Jellyfin.
 
 Right-click a track or press **Shift+F10** on its title to add it to the queue.
+Use the pencil at the right of a track list header to choose columns. Drag a
+divider to resize it or double-click to reset its width. Jukebox remembers your
+layout across desktop track lists.
 The arrows above the source picker take you back and forward through your library.
 
 Desktop Songs playback starts from the selected source and follows its result

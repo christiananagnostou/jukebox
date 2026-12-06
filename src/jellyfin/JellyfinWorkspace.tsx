@@ -708,7 +708,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                 key={state.viewKey}
                 catalog={catalog}
                 label={state.collection ? `${state.collection.name} tracks` : 'Jellyfin songs'}
-                album={Boolean(state.album)}
                 initialScrollTop={state.restoreTop}
                 onScrollPositionChange$={rememberScroll}
                 onRangeChange$={loadRange}
