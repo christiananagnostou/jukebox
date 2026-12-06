@@ -1,3 +1,4 @@
+import type { Song } from '~/App'
 import { invoke } from '~/services/native-command'
 
 export interface PlaylistSummary {
@@ -9,8 +10,9 @@ export interface PlaylistSummary {
   updatedAt: string
 }
 
-export interface PlaylistEntry {
-  duration?: string
+export interface PlaylistEntry extends Partial<
+  Pick<Song, 'trackNumber' | 'date' | 'dateAdded' | 'sampleRate' | 'favorRating' | 'duration'>
+> {
   addedAt: string
   album: string
   artist: string

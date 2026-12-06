@@ -24,8 +24,10 @@ describe('Jellyfin playback identity', () => {
       artists: [{ name: 'Synthetic artist', id: artistId }],
       duration: '2:00',
       trackNumber: 1,
+      year: 2001,
     })
     expect(song.id).toBe(id)
+    expect(song.date).toBe('2001')
     expect(song.path).toBe('')
     expect(song.title).toBe('Synthetic song')
     expect(streamUrl(song)).toBe(`/api/jellyfin/${id}/stream`)

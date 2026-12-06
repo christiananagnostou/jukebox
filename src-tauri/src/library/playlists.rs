@@ -75,6 +75,16 @@ pub struct PlaylistSummary {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date_added: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_rate: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favor_rating: Option<i64>,
     pub duration: String,
     pub added_at: String,
     pub album: String,
@@ -297,6 +307,19 @@ fn summary_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistSummary, Li
 
 fn entry_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistEntry, LibraryError> {
     Ok(PlaylistEntry {
+        track_number: row
+            .try_get("trackNumber")
+            .map_err(|_| LibraryError::database())?,
+        date: row.try_get("date").map_err(|_| LibraryError::database())?,
+        date_added: row
+            .try_get("dateAdded")
+            .map_err(|_| LibraryError::database())?,
+        sample_rate: row
+            .try_get("sampleRate")
+            .map_err(|_| LibraryError::database())?,
+        favor_rating: row
+            .try_get("favorRating")
+            .map_err(|_| LibraryError::database())?,
         duration: row
             .try_get("duration")
             .map_err(|_| LibraryError::database())?,
@@ -926,7 +949,7 @@ pub(crate) async fn list_playlist_entries(
         .map_err(|_| LibraryError::database())?;
     let mut rows = QueryBuilder::<Sqlite>::new(
         "SELECT entries.id, entries.playlist_id, entries.song_id, entries.position,
-                entries.added_at, entries.source_id,
+                entries.added_at, entries.source_id, songs.trackNumber, songs.date, songs.dateAdded, songs.sampleRate, songs.favorRating,
                 CASE WHEN entries.source_id = 'local' THEN COALESCE(songs.duration, '') ELSE '' END AS duration,
                 CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.title, entries.title_snapshot) END AS title,
                 CASE WHEN entries.source_id <> 'local' THEN '' ELSE COALESCE(songs.artist, entries.artist_snapshot) END AS artist,
@@ -1555,6 +1578,12 @@ mod tests {
             assert_eq!(first_page.total, 3);
             assert_eq!(first_page.items.len(), 2);
             assert_eq!(first_page.items[0].song_id, "one");
+            let first = &first_page.items[0];
+            assert_eq!(first.track_number, Some(1));
+            assert_eq!(first.date.as_deref(), Some("2026"));
+            assert_eq!(first.date_added.as_deref(), Some("2026-08-27"));
+            assert_eq!(first.sample_rate.as_deref(), Some("44100"));
+            assert_eq!(first.favor_rating, Some(0));
             assert_eq!(first_page.items[1].song_id, "one");
             assert_ne!(first_page.items[0].id, first_page.items[1].id);
             assert_eq!(first_page.items[0].position, 0);
@@ -1580,6 +1609,7 @@ mod tests {
                     .await
                     .expect("read orphaned playlist entries");
             assert_eq!(orphaned.items[0].availability, "missing");
+            assert_eq!(orphaned.items[0].date_added, None);
             assert_eq!(orphaned.items[0].title, "Track one");
 
             let removed =
