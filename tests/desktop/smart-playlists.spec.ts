@@ -114,3 +114,29 @@ test('plays the filtered draft and cancels creation without writing a playlist',
   await expect(page.getByRole('table', { name: 'Practice rotation', exact: true })).toBeVisible()
   expect(await commandCount(page, 'create_smart_playlist')).toBe(0)
 })
+
+for (const destination of ['Recently Played', 'New smart playlist']) {
+  test('keeps an early click on ' + destination + ' while feature scripts load', async ({ page }) => {
+    await mockDesktop(page, { mixedPlaylists: true, smartPlaylist: true })
+    let release!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/build/*.js', async (route) => {
+      await waiting
+      await route.continue()
+    })
+    try {
+      await page.goto('/playlists/', { waitUntil: 'commit' })
+      await page.getByRole('button', { name: destination, exact: true }).click()
+    } finally {
+      release()
+    }
+    await expect(page.getByRole('button', { name: destination, exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByRole('heading', { name: destination, exact: true })).toBeVisible()
+    if (destination === 'New smart playlist') {
+      const matches = page.getByRole('table', { name: 'Matching tracks', exact: true })
+      await expect(matches.locator('[data-catalog-item]')).toHaveCount(3)
+    }
+  })
+}
