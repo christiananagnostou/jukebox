@@ -20,11 +20,11 @@ test('aligns album headings and track cells for both local and Jellyfin albums',
         })
       return {
         headings: bounds('.songs-header .songs-column-heading'),
-        cells: bounds('.songs-row:first-child [data-column]:not([data-column="queue"])'),
+        cells: bounds('.songs-row:first-child [data-column]'),
       }
     })
-    expect(geometry.headings).toHaveLength(4)
-    expect(geometry.cells).toHaveLength(4)
+    expect(geometry.headings).toHaveLength(5)
+    expect(geometry.cells).toHaveLength(5)
     for (const columns of [geometry.headings, geometry.cells]) {
       for (let i = 0; i < columns.length; i += 1) {
         expect(columns[i].width).toBeGreaterThan(0)

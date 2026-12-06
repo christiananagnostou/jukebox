@@ -13,10 +13,11 @@ import {
 
 import type { ListItemStyle } from '~/App'
 import { JellyfinTrackAvailability } from '~/components/library/JellyfinTrackAvailability'
-import TrackMetadataCells from '~/components/library/TrackMetadataCells'
+import { SongRow } from '~/components/library/SongRow'
+import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import VirtualList from '~/components/Shared/VirtualList'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
+import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import {
   BUILT_IN_COLLECTION_PAGE_SIZE,
@@ -34,10 +35,6 @@ import { getErrorMessage } from '~/utils/Errors'
 
 import { builtInCollectionDefinition, formatLastPlayed } from './built-in-collections'
 
-const ROW_HEIGHT = 52
-const HISTORY_GRID_CLASS = 'grid grid-cols-[36px_minmax(0,1.2fr)_minmax(0,.8fr)_minmax(0,.8fr)_96px_54px_132px]'
-const FAVORITES_GRID_CLASS = 'grid grid-cols-[36px_minmax(0,1.2fr)_minmax(0,.8fr)_minmax(0,.8fr)_96px_64px]'
-
 function collectionState(): BuiltInCollectionCatalogState {
   return { error: '', pages: {}, revision: '', status: 'loading', total: 0 }
 }
@@ -50,7 +47,6 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
   const state = useStore({ playbackError: '' })
   const definition = builtInCollectionDefinition(props.kind)
   const favorites = props.kind === 'favorites'
-  const grid = favorites ? FAVORITES_GRID_CLASS : HISTORY_GRID_CLASS
   const range = useSignal({ start: 0, end: 0 })
   const retainedIds = useComputed$(() => jellyfinCollectionTrackIds(Object.values(catalog.pages).flat()))
   const visibleIds = useComputed$(() => {
@@ -93,6 +89,13 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
     )
   })
 
+  usePlaylistRefresh(
+    $(async () => {
+      await pager.value?.reload()
+      if (catalog.error) throw new Error(catalog.error)
+    })
+  )
+
   const playItem = $(async (index: number) => {
     const playback = collectionPlayback(
       builtInCollectionPageAt(catalog, index),
@@ -131,26 +134,7 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
         )}
       </div>
 
-      <div
-        class={`${grid} min-h-[30px] border-b border-gray-700 text-xs text-slate-400`}
-        style={{ paddingRight: 'var(--scrollbar-width)' }}
-      >
-        <span class="flex items-center px-2">#</span>
-        <span class="flex items-center border-l border-gray-700 px-3">Title</span>
-        <span class="flex items-center border-l border-gray-700 px-3">Artist</span>
-        <span class="flex items-center border-l border-gray-700 px-3">Album</span>
-        <span class="flex items-center border-l border-gray-700 px-3">Source</span>
-        {favorites ? (
-          <span class="flex items-center border-l border-gray-700 px-3">Rating</span>
-        ) : (
-          <>
-            <span class="flex items-center justify-end border-l border-gray-700 px-3">Plays</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Last played</span>
-          </>
-        )}
-      </div>
-
-      <div class="relative min-h-0 flex-1">
+      <div class="relative flex min-h-0 flex-1 flex-col">
         {catalog.status === 'loading' && catalog.total === 0 && (
           <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading collection…</div>
         )}
@@ -166,16 +150,17 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
             </div>
           </div>
         )}
-        <VirtualList
-          numItems={catalog.total}
-          itemHeight={ROW_HEIGHT}
+        <SongTable
+          count={catalog.total}
+          label={definition.label}
+          extraHeading={favorites ? 'Rating' : 'Play history'}
           onRangeChange={$((start, end) => {
             range.value = { start, end }
             return pager.value?.ensureRange(start, end)
           })}
           renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
             const item = builtInCollectionItemAt(catalog, index)
-            if (!item) return <div class="bg-gray-900" style={{ ...style, height: `${ROW_HEIGHT}px` }} />
+            if (!item) return null
             const song = collectionSong(item.track, remote.tracks.value)
             const jellyfin = 'sourceId' in item.track
             const remoteTrack = remote.tracks.value[item.track.id]
@@ -185,46 +170,38 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
                 ? 'Unavailable track'
                 : 'Loading track…'
             return (
-              <div
-                key={`${props.kind}:${item.track.id}`}
-                class={`${grid} border-b border-gray-800 text-sm`}
-                style={{ ...style, height: `${ROW_HEIGHT}px` }}
+              <SongRow
+                key={item.track.id}
+                index={index}
+                style={style}
+                song={song ?? { id: item.track.id, title, artist: '', album: '' }}
+                disabled={!song}
+                playing={store.playback.current?.id === item.track.id}
+                onPlay$={$(() => playItem(index))}
+                onQueue$={
+                  song
+                    ? $(async () => {
+                        try {
+                          await storeActions.enqueueSong(song)
+                        } catch (error) {
+                          state.playbackError = getErrorMessage(error)
+                        }
+                      })
+                    : undefined
+                }
+                extra
               >
-                <span class="flex items-center px-2 tabular-nums text-slate-500">{index + 1}</span>
-                <button
-                  type="button"
-                  class="flex min-w-0 items-center border-l border-gray-800 px-3 text-left hover:bg-gray-800 disabled:cursor-not-allowed disabled:text-slate-500"
-                  onClick$={() => playItem(index)}
-                  disabled={!song}
-                  aria-label={song ? `Play ${title} by ${song.artist || 'Unknown artist'}` : title}
-                >
-                  <span class="truncate">{title}</span>
-                </button>
-                <TrackMetadataCells artist={song?.artist || ''} album={song?.album || ''} song={song} />
-                <span class="flex min-w-0 items-center border-l border-gray-800 px-3 text-xs text-slate-400">
-                  {jellyfin ? (
-                    <JellyfinTrackAvailability track={remoteTrack} onRetry$={() => remote.retry(item.track.id)} />
-                  ) : (
-                    <span class="truncate" title="On this device">
-                      On this device
-                    </span>
-                  )}
-                </span>
-                {favorites ? (
-                  <span class="flex items-center justify-center border-l border-gray-800 text-xs text-slate-400">
-                    {item.favoriteRating}
-                  </span>
-                ) : (
-                  <>
-                    <span class="flex items-center justify-end border-l border-gray-800 px-3 tabular-nums text-slate-400">
-                      {item.playCount}
-                    </span>
-                    <span class="flex items-center border-l border-gray-800 px-3 text-xs tabular-nums text-slate-500">
-                      {formatLastPlayed(item.lastPlayedAt)}
-                    </span>
-                  </>
+                {jellyfin && !song && (
+                  <JellyfinTrackAvailability track={remoteTrack} onRetry$={() => remote.retry(item.track.id)} />
                 )}
-              </div>
+                {favorites ? (
+                  item.favoriteRating
+                ) : (
+                  <span title={formatLastPlayed(item.lastPlayedAt)}>
+                    {item.playCount} plays · {formatLastPlayed(item.lastPlayedAt)}
+                  </span>
+                )}
+              </SongRow>
             )
           })}
         />

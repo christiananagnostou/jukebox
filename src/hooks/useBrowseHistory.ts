@@ -6,7 +6,6 @@ import { musicScope, type MusicScope } from '~/services/music-sources'
 
 const HISTORY_KEY = 'jukeboxCatalog'
 const VIEWPORTS = '.scroll'
-const COLLECTION_PATH = /^\/(albums|artists)\/view\/?$/
 
 type BrowsePage = '/songs/' | '/albums/' | '/artists/'
 type FocusAnchor = { href: string; item: string; label: string | null; inPage: boolean }
@@ -15,7 +14,7 @@ interface BrowseCheckpoint {
   scope: MusicScope
   search: string
   scroll: number[]
-  focus: FocusAnchor
+  focus?: FocusAnchor
 }
 
 function anchorOf(link: HTMLAnchorElement, root: HTMLElement): FocusAnchor {
@@ -39,15 +38,22 @@ export function useBrowseHistory(page: BrowsePage) {
       const viewports = () => [...element.querySelectorAll<HTMLElement>(VIEWPORTS)]
       const remember = (event: MouseEvent) => {
         if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-        const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a[href]')
-        if (!link || link.origin !== location.origin || !COLLECTION_PATH.test(link.pathname)) return
+        const target = event.target instanceof Element ? event.target : undefined
+        const link = target?.closest<HTMLAnchorElement>('a[href]')
+        const travel = target?.closest('.nav-history button:enabled')
+        if (!travel && (!link || link.origin !== location.origin || link.href === location.href)) return
+        const anchor =
+          link ??
+          (element.contains(document.activeElement)
+            ? document.activeElement?.closest<HTMLAnchorElement>('a[href]')
+            : undefined)
         const scope = musicScope(store.musicSources)
         const checkpoint: BrowseCheckpoint = {
           page,
           scope: scope.kind === 'selected' ? { kind: 'selected', sourceIds: [...scope.sourceIds] } : { kind: 'all' },
           search: store.searchTerms[CATALOG_SEARCH_KEY] ?? '',
           scroll: viewports().map((viewport) => viewport.scrollTop),
-          focus: anchorOf(link, element),
+          focus: anchor ? anchorOf(anchor, element) : undefined,
         }
         history.replaceState({ ...history.state, [HISTORY_KEY]: checkpoint }, '')
       }
@@ -56,9 +62,6 @@ export function useBrowseHistory(page: BrowsePage) {
 
       const checkpoint = history.state?.[HISTORY_KEY] as BrowseCheckpoint | undefined
       if (checkpoint?.page !== page) return
-      const state = { ...history.state }
-      delete state[HISTORY_KEY]
-      history.replaceState(state, '')
 
       store.searchTerms[CATALOG_SEARCH_KEY] = checkpoint.search
       store.catalogSearch = normalizeCatalogSearch(checkpoint.search)
@@ -83,6 +86,10 @@ export function useBrowseHistory(page: BrowsePage) {
         }
 
         const target = checkpoint.focus
+        if (!target) {
+          stop()
+          return
+        }
         const linkRoot = target.inPage ? element : document
         const anchor = [...linkRoot.querySelectorAll<HTMLAnchorElement>('a[href]')].find((link) => {
           const candidate = anchorOf(link, element)

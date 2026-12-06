@@ -13,7 +13,7 @@ import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import { SoundBars } from '~/components/Shared/SoundBars'
+import { PlaybackIndicator } from '~/components/Shared/PlaybackIndicator'
 import { scrollTopForVirtualRow } from '~/components/Shared/virtual-range'
 import VirtualList from '~/components/Shared/VirtualList'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
@@ -253,7 +253,7 @@ const LocalFolders = component$(() => {
                     </span>
                     <span class="folder-tree-icon" aria-hidden="true">
                       {node.songId && node.songId === store.playback.current?.id ? (
-                        <SoundBars show />
+                        <PlaybackIndicator />
                       ) : (
                         <NavigationIcon name={expandable ? 'folder' : 'songs'} />
                       )}

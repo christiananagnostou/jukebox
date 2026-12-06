@@ -1,11 +1,11 @@
-import { $, component$, useContext, useSignal, type QRL } from '@builder.io/qwik'
-import { Link, useNavigate } from '@builder.io/qwik-city'
+import { $, component$, noSerialize, useContext, useSignal, type NoSerialize, type QRL } from '@builder.io/qwik'
+import { Link } from '@builder.io/qwik-city'
 
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { MusicNote } from '~/components/svg/MusicNote'
-import { StoreActionsContext } from '~/routes/layout'
+import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import type { GroupCollection, GroupHeading, GroupQuery } from '~/services/catalog-groups'
-import { prepareGroupedPlayback } from '~/services/grouped-playback'
+import { firstGroupedPlaybackWindow, prepareGroupedPlayback } from '~/services/grouped-playback'
 import { libraryDestinationHref } from '~/services/library-destination'
 import type { MusicSource } from '~/services/music-sources'
 
@@ -18,13 +18,32 @@ export const GroupedCollectionHeader = component$<{
   heading?: GroupHeading | null
   query: GroupQuery
   count: number
+  revision: number
   sources: MusicSource[]
   artwork?: string
   loading: boolean
+  onPlayFromStart$?: QRL<() => void>
   onView$?: QRL<(view: ArtistView) => void>
 }>((props) => {
   const actions = useContext(StoreActionsContext)
-  const navigate = useNavigate()
+  const store = useContext(StoreContext)
+  const firstPage = useSignal<NoSerialize<{ key: string; page: ReturnType<typeof firstGroupedPlaybackWindow> }>>()
+  const prepareFirst = $(() => {
+    const key = JSON.stringify([
+      props.query,
+      props.revision,
+      store.musicSources.jellyfin.generation,
+      store.libraryCatalog.refreshKey,
+    ])
+    const cached = firstPage.value
+    if (cached?.key === key) return cached.page
+    const page = firstGroupedPlaybackWindow(props.query)
+    firstPage.value = noSerialize({ key, page })
+    void page.catch(() => {
+      if (firstPage.value?.page === page) firstPage.value = undefined
+    })
+    return page
+  })
   const playbackError = useSignal('')
   const album = props.collection.kind === 'album'
   const name = props.heading?.name || (album ? 'Album' : 'Artist')
@@ -36,9 +55,12 @@ export const GroupedCollectionHeader = component$<{
   const play = $(async () => {
     playbackError.value = ''
     try {
-      const query = props.query
+      if (props.onPlayFromStart$) return await props.onPlayFromStart$()
+      const query = { ...props.query, view: 'tracks' as const, q: '' }
       await actions.playSelection(
-        $((signal: AbortSignal) => prepareGroupedPlayback(query, { kind: props.collection.kind, label: name }, signal))
+        $(async (signal: AbortSignal) =>
+          prepareGroupedPlayback(query, { kind: props.collection.kind, label: name }, signal, await prepareFirst())
+        )
       )
     } catch {
       playbackError.value = `Jukebox could not play this ${props.collection.kind}.`
@@ -46,11 +68,7 @@ export const GroupedCollectionHeader = component$<{
   })
   return (
     <>
-      <PageToolbar title={name}>
-        <button type="button" onClick$={() => (window.history.length > 1 ? navigate(-1) : navigate(browseHref))}>
-          Back
-        </button>
-      </PageToolbar>
+      <PageToolbar title={name} />
       <header class="focused-collection-header" aria-label={album ? 'Album details' : 'Artist details'}>
         {album && (
           <div class="focused-collection-art" aria-hidden="true">
@@ -95,7 +113,22 @@ export const GroupedCollectionHeader = component$<{
               album={{ kind: 'album', group: props.collection.id }}
             />
           )}
-          <CollectionPlay label={album ? 'Play album' : 'Play all tracks'} disabled={!props.heading} onPlay$={play} />
+          <CollectionPlay
+            label={album ? 'Play album' : 'Play all tracks'}
+            disabled={!props.heading}
+            onPlay$={play}
+            onPrepare$={
+              props.onPlayFromStart$
+                ? undefined
+                : $(async () => {
+                    try {
+                      await prepareFirst()
+                    } catch {
+                      /* Retry on activation. */
+                    }
+                  })
+            }
+          />
         </div>
       </header>
       {playbackError.value && (

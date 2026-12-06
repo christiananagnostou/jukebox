@@ -199,6 +199,7 @@ export interface PlaybackSource {
   kind: 'album' | 'artist' | 'collection' | 'folder' | 'library' | 'playlist'
   label: string
   jellyfinCollectionId?: string
+  playlistEntries?: { playlistId: string; ids: string[] }
   continuationNotice?: { state: 'retry' | 'changed'; message: string } | { state: 'limit' }
 }
 

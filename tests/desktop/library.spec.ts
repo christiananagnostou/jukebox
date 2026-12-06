@@ -102,12 +102,31 @@ test('opens a local artist at albums and keeps the track view and Play all track
     command === 'query_grouped_catalog' && (args.query as { collection?: { kind: string } }).collection?.kind === 'artist'
   )).toBe(true)
 
+  const playAll = details.getByRole('button', { name: 'Play all tracks', exact: true })
+  const trackReads = async () => (await recordedCalls(page)).filter(({command,args}) => {
+    const query = args.query as {view?: string; collection?: {kind: string}} | undefined
+    return command === 'query_grouped_catalog' && query?.view === 'tracks' && query.collection?.kind === 'artist'
+  }).length
+  await playAll.focus()
+  await expect.poll(trackReads).toBe(1)
+  await playAll.press('Enter')
+  const firstPlaying = page.getByRole('region', {name:'Now playing'}).getByRole('link', {name:'Local Song 1', exact:true})
+  await expect(firstPlaying).toBeVisible()
+  expect(await trackReads()).toBe(1)
+
   await tracks.click()
   await expect(tracks).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })).toBeVisible()
+  const loaded = await trackReads()
+  await page.getByRole('button',{name:'Play Local Song 2 by Local Artist 1',exact:true}).click()
   await details.getByRole('button', { name: 'Play all tracks', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Now playing' })
     .getByRole('link', { name: 'Local Song 1', exact: true })).toBeVisible()
+
+  expect(await trackReads()).toBe(loaded)
+  const commands = (await recordedCalls(page)).filter(({command})=>command==='dispatch_playback_command')
+    .map(({args})=>(args.request as {command:{type:string; startIndex?:number}}).command)
+  expect(commands.filter(c=>c.type==='replaceContext').at(-1)?.startIndex).toBe(0)
 
   await albums.click()
   await firstAlbum.click()

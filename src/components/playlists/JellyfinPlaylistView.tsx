@@ -2,11 +2,12 @@ import { $, component$, useComputed$, useContext, useSignal, useVisibleTask$, ty
 import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
-import TrackMetadataCells from '~/components/library/TrackMetadataCells'
+import { SongRow } from '~/components/library/SongRow'
+import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
-import VirtualList from '~/components/Shared/VirtualList'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
-import { jellyfinPlaylistMatches, jellyfinPlaylistPlayback } from '~/jellyfin/playlists'
+import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
+import { jellyfinPlaylistEntryKey, jellyfinPlaylistMatches, jellyfinPlaylistPlayback } from '~/jellyfin/playlists'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import {
   copyJellyfinPlaylist,
@@ -20,6 +21,7 @@ import {
   type JellyfinPlaylistEdit,
   type JellyfinPlaylistSummary,
 } from '~/services/jellyfin'
+import { isPlayingPlaylistEntry } from '~/services/playback-view'
 import type { PlaylistSummary } from '~/services/playlist-client'
 import { getErrorMessage } from '~/utils/Errors'
 
@@ -35,9 +37,6 @@ type PlaylistView =
 
 type Copy = { state: 'closed' } | { state: 'review'; name: string; error?: string } | { state: 'saving'; name: string }
 
-const ROW_HEIGHT = 52
-const GRID = 'grid grid-cols-[40px_minmax(0,1.2fr)_minmax(0,.85fr)_minmax(0,.85fr)_80px]'
-
 export default component$<{
   playlist: JellyfinPlaylistSummary
   onCopied$: QRL<(playlist: PlaylistSummary, copiedFrom: string) => Promise<void>>
@@ -48,7 +47,7 @@ export default component$<{
   const view = useSignal<PlaylistView>({ state: 'loading' })
   const copy = useSignal<Copy>({ state: 'closed' })
   const q = useSignal('')
-  const reload = useSignal(0)
+  const request = useSignal(0)
   const nameInput = useSignal<HTMLInputElement>()
   const copyButton = useSignal<HTMLButtonElement>()
   const playbackError = useSignal('')
@@ -59,10 +58,12 @@ export default component$<{
   const editMessage = useSignal('')
   const editNameInput = useSignal<HTMLInputElement>()
 
-  useVisibleTask$(async ({ track, cleanup }) => {
-    const connection = track(() => store.musicSources.jellyfin)
-    const id = track(() => props.playlist.id)
-    track(() => reload.value)
+  const load = $(async (refresh = false) => {
+    const connection = store.musicSources.jellyfin
+    const id = props.playlist.id
+    if (refresh && (editState.value === 'saving' || copy.value.state === 'saving'))
+      throw new Error('Finish saving the playlist before refreshing.')
+    const version = ++request.value
     copy.value = { state: 'closed' }
     access.value = 'checking'
     editing.value = false
@@ -77,13 +78,13 @@ export default component$<{
       view.value = { state: 'error', message: connection.message }
       return
     }
-    view.value = { state: 'loading' }
+    if (!(refresh && view.value.state === 'ready' && view.value.generation === connection.generation))
+      view.value = { state: 'loading' }
     if (connection.state !== 'ready') return
-    let active = true
-    const current = () => active && store.musicSources.jellyfin.generation === connection.generation
-    cleanup(() => {
-      active = false
-    })
+    const current = () =>
+      request.value === version &&
+      props.playlist.id === id &&
+      store.musicSources.jellyfin.generation === connection.generation
     void getJellyfinPlaylistEditAccess(id).then(
       (rights) => {
         if (!current()) return
@@ -101,8 +102,19 @@ export default component$<{
       if (!current()) return
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
       view.value = code === 'disconnected' ? { state: 'signIn' } : { state: 'error', message: jellyfinError(error) }
+      if (refresh) throw new Error(jellyfinError(error))
     }
   })
+
+  useVisibleTask$(({ track, cleanup }) => {
+    track(() => store.musicSources.jellyfin)
+    track(() => props.playlist.id)
+    void load()
+    cleanup(() => {
+      request.value += 1
+    })
+  })
+  usePlaylistRefresh($(() => load(true)))
 
   useVisibleTask$(({ track }) => {
     track(() => nameInput.value)?.focus()
@@ -174,7 +186,14 @@ export default component$<{
       await actions.playSelection(
         $(() => {
           if (store.musicSources.jellyfin.generation !== generation) return undefined
-          return { ...prepared, source: { kind: 'playlist', label } }
+          return {
+            ...prepared,
+            source: {
+              kind: 'playlist',
+              label,
+              playlistEntries: { playlistId: props.playlist.id, ids: prepared.entryIds },
+            },
+          }
         })
       )
     } catch (error) {
@@ -201,7 +220,6 @@ export default component$<{
   return (
     <section class="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={props.playlist.name}>
       <PageToolbar title={props.playlist.name} secondary>
-        <PlaylistTrackSearch search={q} count={detail.value ? positions.value.length : undefined} />
         <button class="page-toolbar-button" type="button" disabled={!playable.value} onClick$={() => play()}>
           Play playlist
         </button>
@@ -243,23 +261,7 @@ export default component$<{
                 else copy.value = { state: 'review', name: props.playlist.name }
               }}
             >
-              Copy to Jukebox
-            </button>
-            <button
-              class="page-utility-button"
-              type="button"
-              disabled={
-                view.value.state === 'signIn' ||
-                view.value.state === 'loading' ||
-                copy.value.state === 'saving' ||
-                editState.value === 'saving'
-              }
-              onClick$={async () => {
-                if (store.musicSources.jellyfin.state === 'unavailable') await actions.refreshMusicSources()
-                else reload.value += 1
-              }}
-            >
-              Reload playlist
+              Make a local copy
             </button>
           </div>
         </div>
@@ -309,7 +311,7 @@ export default component$<{
             {addHint.value && <span class="playlist-editor-note">{addHint.value}</span>}
             {!detail.value.canReorder && playable.value > 0 && (
               <p class="playlist-editor-note">
-                Jellyfin hasn’t identified every entry individually. Copy to Jukebox to reorder them.
+                Jellyfin hasn’t identified every entry individually. Make a local copy to reorder them.
               </p>
             )}
           </div>
@@ -328,7 +330,8 @@ export default component$<{
             onSubmit$={submitCopy}
           >
             <p class="text-xs text-slate-400">
-              Copy {playable.value} {playable.value === 1 ? 'track' : 'tracks'} in playlist order
+              Create an editable Jukebox playlist. Audio stays on Jellyfin. Copy {playable.value}{' '}
+              {playable.value === 1 ? 'track' : 'tracks'} in playlist order
               {skipped.value > 0 ? ` and skip ${skipped.value} unavailable or non-audio items.` : '.'}
             </p>
             <div class="flex flex-wrap items-center gap-2">
@@ -388,25 +391,16 @@ export default component$<{
 
       {detail.value ? (
         <>
-          <div
-            class={`${GRID} min-h-[30px] border-b border-gray-700 text-xs text-slate-400`}
-            style={{ paddingRight: 'var(--scrollbar-width)' }}
-          >
-            <span class="flex items-center px-2">#</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Title</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Artist</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Album</span>
-            <span class="flex items-center border-l border-gray-700 px-3">{editing.value ? 'Actions' : 'Time'}</span>
-          </div>
-          <div class="relative min-h-0 flex-1">
+          <div class="relative flex min-h-0 flex-1 flex-col">
             {positions.value.length === 0 && (
               <p class="p-4 text-sm text-slate-400">
                 {q.value.trim() ? 'No tracks match.' : 'This playlist is empty.'}
               </p>
             )}
-            <VirtualList
-              numItems={positions.value.length}
-              itemHeight={ROW_HEIGHT}
+            <SongTable
+              count={positions.value.length}
+              label={props.playlist.name}
+              extraHeading={editing.value ? 'Manage' : undefined}
               renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                 const current = detail.value
                 const position = positions.value[index]
@@ -416,49 +410,47 @@ export default component$<{
                 const entryId = entry.state === 'playable' ? entry.entryId : undefined
                 const unavailable = entry.state === 'unsupported_media' ? 'Non-audio item' : 'Unavailable track'
                 return (
-                  <div
-                    key={entryId || `${position}-${track?.id ?? entry.state}`}
-                    class={`${GRID} border-b border-gray-800 text-sm`}
-                    style={{ ...style, height: `${ROW_HEIGHT}px` }}
+                  <SongRow
+                    key={entryId || position}
+                    index={index}
+                    style={style}
+                    song={track ? jellyfinSong(track) : { id: '', title: unavailable, artist: '', album: '' }}
+                    disabled={!track}
+                    playing={
+                      !!track &&
+                      isPlayingPlaylistEntry(
+                        store.playback,
+                        props.playlist.id,
+                        jellyfinPlaylistEntryKey(current, position),
+                        track.id
+                      )
+                    }
+                    onPlay$={$(() => play(position))}
+                    onQueue$={
+                      track
+                        ? $(async () => {
+                            try {
+                              await actions.enqueueSong(jellyfinSong(track))
+                            } catch (error) {
+                              playbackError.value = getErrorMessage(error)
+                            }
+                          })
+                        : undefined
+                    }
+                    extra={editing.value}
                   >
-                    <span class="flex items-center px-2 tabular-nums text-slate-500">{position + 1}</span>
-                    {track ? (
-                      <button
-                        type="button"
-                        aria-label={`Play ${track.name} by ${track.artist || 'Unknown artist'}`}
-                        class="flex min-w-0 items-center border-l border-gray-800 px-3 text-left hover:bg-gray-800"
-                        onClick$={() => play(position)}
-                      >
-                        <span class="truncate">{track.name}</span>
-                      </button>
-                    ) : (
-                      <span class="flex min-w-0 items-center border-l border-gray-800 px-3 text-slate-500">
-                        <span class="truncate">{unavailable}</span>
-                      </span>
+                    {editing.value && entryId && track && (
+                      <PlaylistEntryActions
+                        title={track.name}
+                        playlist={props.playlist.name}
+                        disabled={editState.value !== 'idle'}
+                        canMoveUp={current.canReorder && !q.value.trim() && position > 0}
+                        canMoveDown={current.canReorder && !q.value.trim() && position < current.entries.length - 1}
+                        onMove$={(direction) => edit({ kind: 'move', entryId, direction }, current.revision)}
+                        onRemove$={() => edit({ kind: 'remove', entryId }, current.revision)}
+                      />
                     )}
-                    <TrackMetadataCells
-                      artist={track?.artist || ''}
-                      album={track?.album || ''}
-                      song={track && jellyfinSong(track)}
-                    />
-                    <span class="flex items-center justify-center border-l border-gray-800 text-xs text-slate-400">
-                      {editing.value && entryId && track ? (
-                        <PlaylistEntryActions
-                          title={track.name}
-                          playlist={props.playlist.name}
-                          disabled={editState.value !== 'idle'}
-                          canMoveUp={current.canReorder && !q.value.trim() && position > 0}
-                          canMoveDown={current.canReorder && !q.value.trim() && position < current.entries.length - 1}
-                          onMove$={(direction) => edit({ kind: 'move', entryId, direction }, current.revision)}
-                          onRemove$={() => edit({ kind: 'remove', entryId }, current.revision)}
-                        />
-                      ) : editing.value ? (
-                        '—'
-                      ) : (
-                        track?.duration || '-'
-                      )}
-                    </span>
-                  </div>
+                  </SongRow>
                 )
               })}
             />
@@ -467,6 +459,7 @@ export default component$<{
       ) : view.value.state === 'loading' ? (
         <PlaylistPending text="Loading tracks…" />
       ) : null}
+      {detail.value && <PlaylistTrackSearch search={q} count={positions.value.length} />}
     </section>
   )
 })

@@ -18,24 +18,37 @@ async function resolveGroupCopy(track: GroupTrack, copy: CatalogCopy, fallback: 
   return exact
 }
 
+interface PlaybackWindow {
+  items: GroupTrack[]
+  revision: number
+  total: number
+  start: number
+  index: number
+  copy?: CatalogCopy
+}
+
+export async function firstGroupedPlaybackWindow(query: GroupQuery): Promise<PlaybackWindow> {
+  const page = await queryGroupedCatalog({ ...query, view: 'tracks', q: '', offset: 0, limit: AGGREGATE_PAGE_SIZE })
+  return {
+    items: page.items.filter((item): item is GroupTrack => item.kind === 'tracks'),
+    revision: page.revision,
+    total: page.total,
+    start: 0,
+    index: 0,
+  }
+}
+
 export async function prepareGroupedPlayback(
   query: GroupQuery,
   source: PlaybackSource,
   signal: AbortSignal,
-  window?: { items: GroupTrack[]; revision: number; total: number; start: number; index: number; copy?: CatalogCopy }
+  window?: PlaybackWindow
 ): Promise<PlaybackRequest | undefined> {
   if (!window) {
-    const page = await queryGroupedCatalog({ ...query, view: 'tracks', q: '', offset: 0, limit: AGGREGATE_PAGE_SIZE })
-    if (signal.aborted) return
-    window = {
-      items: page.items.filter((item): item is GroupTrack => item.kind === 'tracks'),
-      revision: page.revision,
-      total: page.total,
-      start: 0,
-      index: 0,
-    }
     query = { ...query, view: 'tracks', q: '' }
+    window = await firstGroupedPlaybackWindow(query)
   }
+  if (signal.aborted) return
   const { items, revision, total, start, index, copy } = window
   const songs = items.map(groupSong)
   if (!songs[index]) throw new Error('This collection has no playable songs.')

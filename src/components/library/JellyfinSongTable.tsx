@@ -6,8 +6,6 @@ import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { jellyfinSong, type JellyfinItem } from '~/services/jellyfin'
 import { aggregateItemAt, type AggregateCatalogState } from '~/services/library-client'
 
-const ALBUM_SONGS = ['track', ...BROWSE_SONG_COLUMNS] as const
-
 export const JellyfinSongTable = component$<{
   label: string
   catalog: AggregateCatalogState<JellyfinItem>
@@ -39,7 +37,7 @@ export const JellyfinSongTable = component$<{
               index={index}
               style={style}
               song={jellyfinSong(item)}
-              columns={view.album ? ALBUM_SONGS : BROWSE_SONG_COLUMNS}
+              columns={BROWSE_SONG_COLUMNS}
               playing={store.playback.current?.id === item.id}
               selected={view.selectedIndex === index}
               onPlay$={$(() => view.onPlay$(item, index))}
@@ -54,7 +52,7 @@ export const JellyfinSongTable = component$<{
           )
         })}
         renderHeader={component$(() => (
-          <SongColumnLabels columns={view.album ? ALBUM_SONGS : BROWSE_SONG_COLUMNS} />
+          <SongColumnLabels columns={BROWSE_SONG_COLUMNS} />
         ))}
       />
     </div>

@@ -452,11 +452,6 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
         }
         id="jellyfin-title"
       >
-        {state.destination && (
-          <button type="button" onClick$={() => (window.history.length > 1 ? navigate(-1) : navigate(backHref))}>
-            Back
-          </button>
-        )}
         {connection.connected && !invalidDestination && (
           <button
             type="button"

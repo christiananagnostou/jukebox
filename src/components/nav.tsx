@@ -1,8 +1,9 @@
-import { component$, useComputed$, useContext } from '@builder.io/qwik'
+import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, useLocation } from '@builder.io/qwik-city'
 
 import { StoreContext } from '~/routes/layout'
 import { isNavigationRouteActive, NAVIGATION_COMMANDS, type NavigationCommand } from '~/services/app-commands'
+import { bindNavigationHistory } from '~/services/navigation-history'
 
 import { MusicSourcePicker } from './MusicSourcePicker'
 import { ShortcutsModal } from './Shared/ShortcutsModal'
@@ -42,6 +43,17 @@ const NavigationLink = component$((props: { command: NavigationCommand; pathname
 export default component$(() => {
   const store = useContext(StoreContext)
   const location = useLocation()
+  const historyControls = useSignal({ back: false, forward: false })
+  useVisibleTask$(
+    ({ cleanup }) => {
+      cleanup(
+        bindNavigationHistory(window, (state) => {
+          historyControls.value = state
+        })
+      )
+    },
+    { strategy: 'document-ready' }
+  )
   const pathname = useComputed$(() => location.url.pathname)
   const libraryStatus = useComputed$(() => {
     const busy = store.sync.status === 'scanning' || store.sync.status === 'importing'
@@ -57,10 +69,36 @@ export default component$(() => {
   return (
     <>
       <nav class="app-navigation" aria-label="Primary navigation">
+        <div class="nav-history" role="group" aria-label="Navigation history">
+          {(['back', 'forward'] as const).map((direction) => (
+            <button
+              key={direction}
+              type="button"
+              disabled={!historyControls.value[direction]}
+              aria-label={direction === 'back' ? 'Back' : 'Forward'}
+              title={direction === 'back' ? 'Back' : 'Forward'}
+              onClick$={() => window.history[direction]()}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                aria-hidden="true"
+              >
+                <path
+                  d={direction === 'back' ? 'M10 3.5 5.5 8l4.5 4.5' : 'M6 3.5 10.5 8 6 12.5'}
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </button>
+          ))}
+        </div>
         <header class="nav-index-header">
-          <span class="nav-index-brand-mark" aria-hidden="true">
-            <span />
-          </span>
+          <img class="nav-index-brand-mark" src="/jukebox-icon.png" width="32" height="32" alt="" />
           <div class="min-w-0 flex-1">
             <strong class="block truncate text-[13px] font-semibold tracking-wide text-slate-100">Jukebox</strong>
             <MusicSourcePicker />

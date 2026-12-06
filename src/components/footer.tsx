@@ -1,37 +1,21 @@
-import { $, component$, useComputed$, useContext, useOnWindow, useSignal } from '@builder.io/qwik'
+import { component$, useComputed$, useContext } from '@builder.io/qwik'
 import { useLocation } from '@builder.io/qwik-city'
 
 import { useLibrarySearch } from '~/hooks/useLibrarySearch'
 import { StoreContext } from '~/routes/layout'
-import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
 import { scopeIncludesLocal } from '~/services/music-sources'
-import { shouldFocusLibrarySearch } from '~/services/search-shortcut'
+
+import { SearchField } from './Shared/SearchField'
 
 export default component$(() => {
   const store = useContext(StoreContext)
   const { scope, setTerm, term } = useLibrarySearch()
-  const searchInput = useSignal<HTMLInputElement>()
   const location = useLocation()
   const canSearch = useComputed$(
     () =>
       Boolean(scope.value) &&
       (location.url.pathname.replace(/\/$/, '') !== '/storage' ||
         (store.musicSources.preference.state === 'ready' && scopeIncludesLocal(store.musicSources)))
-  )
-
-  useOnWindow(
-    'keydown',
-    $((e: Event) => {
-      if (
-        canSearch.value &&
-        !e.defaultPrevented &&
-        !store.showKeyShortcuts &&
-        shouldFocusLibrarySearch(e as KeyboardEvent)
-      ) {
-        e.preventDefault()
-        searchInput.value?.focus()
-      }
-    })
   )
 
   const footerStatus = useComputed$(() => {
@@ -55,52 +39,17 @@ export default component$(() => {
     )
   })
 
+  if (location.url.pathname.replace(/\/$/, '') === '/playlists' && !footerStatus.value) return null
   return (
     <footer class="library-search-footer" data-searchable={canSearch.value ? 'true' : 'false'}>
       {scope.value && canSearch.value && (
-        <div class="library-search-field">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="11" cy="11" r="6.5" />
-            <path d="m16 16 4 4" />
-          </svg>
-          <input
-            ref={searchInput}
-            type="search"
-            name="Search"
-            id="search-input"
-            placeholder={scope.value.placeholder}
-            value={term.value}
-            maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-            autoComplete="off"
-            autoCorrect="off"
-            aria-autocomplete="none"
-            aria-label="Search your music library"
-            onInput$={(_, input) => setTerm(input.value)}
-            onKeyDown$={(event, input) => {
-              if (event.key === 'Escape' || event.key === 'Enter') {
-                event.preventDefault()
-                event.stopPropagation()
-                if (event.key === 'Escape') void setTerm('')
-                input.blur()
-              }
-            }}
-          />
-          {term.value ? (
-            <button
-              type="button"
-              onClick$={() => {
-                void setTerm('')
-                searchInput.value?.focus()
-              }}
-              aria-label="Clear library search"
-              title="Clear search"
-            >
-              ×
-            </button>
-          ) : (
-            <kbd aria-label="Press slash to search">/</kbd>
-          )}
-        </div>
+        <SearchField
+          value={term.value}
+          placeholder={scope.value.placeholder}
+          label="Search your music library"
+          clearLabel="Clear library search"
+          onChange$={setTerm}
+        />
       )}
       <span class="library-search-status" aria-live="polite">
         {footerStatus.value}

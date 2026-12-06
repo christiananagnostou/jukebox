@@ -49,6 +49,7 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
         {props.collection ? (
           <GroupedCollectionHeader
             collection={props.collection}
+            revision={state.revision}
             heading={state.metadata?.collection}
             query={query.value}
             sources={sources.value}

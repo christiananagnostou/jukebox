@@ -58,8 +58,11 @@ or play them in order. Jukebox also recognizes playlists that Jellyfin leaves
 untyped when their tracks belong to your music libraries. **Edit playlist** lets
 you rename a writable Jellyfin original, add the current Jellyfin track, or move
 and remove entries. If the server supplies ambiguous entry IDs, Jukebox limits those actions to protect
-other occurrences. **Copy to Jukebox** creates a separate editable playlist
-from the playable tracks, including from a read-only original.
+other occurrences. **Make a local copy** creates an editable Jukebox playlist
+from the playable tracks. The audio continues to stream from Jellyfin.
+
+Right-click a track or press **Shift+F10** on its title to add it to the queue.
+The arrows above the source picker take you back and forward through your library.
 
 Desktop Songs playback starts from the selected source and follows its result
 order when you navigate elsewhere. The private player queues a window of up to

@@ -10,6 +10,7 @@ export interface PlaylistSummary {
 }
 
 export interface PlaylistEntry {
+  duration?: string
   addedAt: string
   album: string
   artist: string
@@ -53,6 +54,7 @@ export interface PlaylistEntryFilter {
 }
 
 export interface PlaylistPlayback {
+  entryIds: string[]
   trackIds: string[]
   index: number
   limited: boolean
