@@ -73,27 +73,38 @@ impl Catalog {
         .map_err(storage_error)
     }
 
-    pub async fn matching_track_ids(
+    pub async fn playlist_tracks(
         &self,
         sources: &[&str],
         ids: &HashSet<&str>,
-    ) -> Result<HashSet<String>, JellyfinError> {
+        with_metadata: bool,
+    ) -> Result<HashMap<String, super::playlists::ResolvedTrack>, JellyfinError> {
         self.ensure_initialized().await?;
-        // Probe the (snapshot_id, item_id) index without reading track metadata.
-        // Only published snapshots belonging to the current music roots can match.
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT wanted.value FROM jellyfin_catalog_snapshots AS s
+        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+            "SELECT wanted.value, i.item_id, CASE WHEN ? THEN i.metadata END
+             FROM jellyfin_catalog_snapshots AS s
              CROSS JOIN json_each(?) AS wanted CROSS JOIN jellyfin_catalog_items AS i
              WHERE s.active = 1 AND s.source_id IN (SELECT value FROM json_each(?))
                AND i.snapshot_id = s.id AND i.item_id = s.source_id || '_' || wanted.value
-               AND i.kind = 'tracks'",
+               AND i.kind = 'tracks' ORDER BY s.source_id",
         )
+        .bind(with_metadata)
         .bind(serde_json::to_string(ids).map_err(|_| JellyfinError::invalid())?)
         .bind(serde_json::to_string(sources).map_err(|_| JellyfinError::invalid())?)
         .fetch_all(&self.pool)
         .await
         .map_err(storage_error)?;
-        Ok(rows.into_iter().collect())
+        rows.into_iter()
+            .map(|(raw, id, data)| {
+                Ok((
+                    raw,
+                    super::playlists::ResolvedTrack {
+                        id,
+                        song: data.map(|json| decode_item(&json)).transpose()?,
+                    },
+                ))
+            })
+            .collect()
     }
 
     pub async fn begin(&self, source: &str) -> Result<i64, JellyfinError> {

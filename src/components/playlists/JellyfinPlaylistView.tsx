@@ -8,12 +8,13 @@ import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { useJellyfinPlaylistRows } from '~/hooks/useJellyfinPlaylistRows'
 import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
-import { jellyfinPlaylistEntryKey, jellyfinPlaylistPlayback } from '~/jellyfin/playlists'
+import { jellyfinPlaylistPlayback } from '~/jellyfin/playlists'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import {
   copyJellyfinPlaylist,
   editJellyfinPlaylist,
   getJellyfinPlaylist,
+  getJellyfinPlaylistRows,
   getJellyfinPlaylistEditAccess,
   JELLYFIN_PLAYLIST_PAGE_SIZE,
   jellyfinError,
@@ -31,6 +32,7 @@ import PlaylistPending from './PlaylistPending'
 import PlaylistTrackSearch from './PlaylistTrackSearch'
 import { PLAYLIST_BUTTON_CLASS as BUTTON, PLAYLIST_FORM_CONTROL_CLASS as INPUT } from './styles'
 
+type PlaybackFailure = { message: string; retry?: { position?: number; trackId?: string } }
 type Copy = { state: 'closed' } | { state: 'review'; name: string; error?: string } | { state: 'saving'; name: string }
 
 export default component$<{
@@ -44,16 +46,29 @@ export default component$<{
   const q = useSignal('')
   const nameInput = useSignal<HTMLInputElement>()
   const copyButton = useSignal<HTMLButtonElement>()
-  const playbackError = useSignal('')
-  const access = useSignal<'deferred' | 'checking' | 'editable' | 'readOnly' | 'unknown'>('checking')
+  const playbackError = useSignal<PlaybackFailure>()
+  const access = useSignal<'checking' | 'editable' | 'readOnly' | 'unknown'>('checking')
   const editing = useSignal(false)
   const editName = useSignal('')
   const editState = useSignal<'idle' | 'saving' | 'reload'>('idle')
   const editMessage = useSignal('')
   const editNameInput = useSignal<HTMLInputElement>()
 
-  const { view, request, ready, detail, preparing, readFirst, loadRange, ensureDetail, positions, count } =
-    useJellyfinPlaylistRows(props, q, playbackError)
+  const {
+    view,
+    request,
+    ready,
+    detail,
+    preparing,
+    detailRead,
+    rangeError,
+    retryRange,
+    readFirst,
+    loadRange,
+    ensureDetail,
+    positions,
+    count,
+  } = useJellyfinPlaylistRows(props, q)
 
   const checkAccess = $(async () => {
     const version = request.value
@@ -65,9 +80,8 @@ export default component$<{
     try {
       const rights = await getJellyfinPlaylistEditAccess(id)
       if (!current()) return false
-      access.value = rights.canEdit ? 'editable' : 'readOnly'
-      if (rights.name && rights.name !== props.playlist.name) void props.onRenamed$(id, rights.name)
-      return rights.canEdit
+      access.value = rights ? 'editable' : 'readOnly'
+      return rights
     } catch {
       if (current()) access.value = 'unknown'
       return false
@@ -82,11 +96,13 @@ export default component$<{
     editing.value = false
     editState.value = 'idle'
     editMessage.value = ''
-    playbackError.value = ''
-    const size = await readFirst(refresh)
-    if (size === 'small') void checkAccess()
-    // Some file-backed playlists require a full snapshot to verify editing rights.
-    if (size === 'large') access.value = 'deferred'
+    playbackError.value = undefined
+    try {
+      if (await readFirst(refresh)) void checkAccess()
+    } catch (error) {
+      if (ready.value) void checkAccess()
+      throw error
+    }
   })
 
   useVisibleTask$(({ track, cleanup }) => {
@@ -106,9 +122,9 @@ export default component$<{
     track(() => editNameInput.value)?.focus()
   })
 
-  const playable = useComputed$(() => detail.value?.entries.filter((entry) => entry.state === 'playable').length ?? 0)
-  const canPlay = useComputed$(() => (detail.value ? playable.value > 0 : !!ready.value?.total))
-  const skipped = useComputed$(() => (detail.value?.entries.length ?? 0) - playable.value)
+  const playable = useComputed$(() => ready.value?.entries.filter((entry) => entry.state === 'playable').length ?? 0)
+  const canPlay = useComputed$(() => playable.value > 0)
+  const skipped = useComputed$(() => (ready.value?.entries.length ?? 0) - playable.value)
   const currentTrack = useComputed$(() =>
     store.playback.current?.state === 'ready' ? store.playback.current.song.id : ''
   )
@@ -137,7 +153,7 @@ export default component$<{
       else {
         const updated = await getJellyfinPlaylist(id)
         if (!current()) return
-        view.value = { state: 'ready', generation, id, total: updated.entries.length, pages: {}, detail: updated }
+        view.value = { state: 'ready', generation, id, kind: 'complete', ...updated }
       }
       editState.value = 'idle'
       editMessage.value = 'Saved on Jellyfin.'
@@ -150,28 +166,28 @@ export default component$<{
     }
   })
 
-  const play = $(async (position?: number, trackId?: string, entryId?: string) => {
+  const play = $(async (position?: number, trackId?: string) => {
     const current = ready.value
     if (!current) return
     const version = request.value
     const label = props.playlist.name
-    playbackError.value = ''
+    playbackError.value = undefined
     try {
       await actions.playSelection(
         $(async (signal: AbortSignal) => {
-          const snapshot = await ensureDetail()
-          if (!snapshot || signal.aborted || version !== request.value || !ready.value) return
-          if (position !== undefined) {
-            const entry = snapshot.entries[position]
-            if (
-              entry?.state !== 'playable' ||
-              entry.trackId !== trackId ||
-              (entryId && entry.entryId && entryId !== entry.entryId)
-            )
-              throw new Error('The playlist changed. Select the track again.')
-          }
-          const prepared = jellyfinPlaylistPlayback(snapshot, position)
-          if (!prepared) throw new Error('This playlist has no playable tracks.')
+          const selected = position ?? current.entries.findIndex((entry) => entry.state === 'playable')
+          const entry = current.entries[selected]
+          if (entry?.state !== 'playable' || (trackId && entry.trackId !== trackId))
+            throw new Error('The playlist changed. Select the track again.')
+          const offset = selected - (selected % JELLYFIN_PLAYLIST_PAGE_SIZE)
+          const page =
+            current.kind === 'complete'
+              ? current
+              : (current.pages[offset] ?? (await getJellyfinPlaylistRows(current.id, offset, current.entries)))
+          if (signal.aborted || version !== request.value || !ready.value) return
+          const prepared = jellyfinPlaylistPlayback({ entries: current.entries, tracks: page.tracks }, selected)
+          if (!prepared)
+            throw new Error('This track is no longer available. Refresh playlists and select a track again.')
           return {
             ...prepared,
             source: { kind: 'playlist', label, playlistEntries: { playlistId: current.id, ids: prepared.entryIds } },
@@ -179,7 +195,8 @@ export default component$<{
         })
       )
     } catch (error) {
-      if (version === request.value) playbackError.value = getErrorMessage(error)
+      if (version === request.value)
+        playbackError.value = { message: getErrorMessage(error), retry: { position, trackId } }
     }
   })
 
@@ -219,10 +236,10 @@ export default component$<{
           <p class="flex items-center gap-2">
             <NavigationIcon name="jellyfin" />
             <span>{access.value === 'readOnly' ? 'Jellyfin · Read-only' : 'Jellyfin'}</span>
-            {detail.value && skipped.value > 0 && <span>· {skipped.value} skipped</span>}
+            {skipped.value > 0 && <span>· {skipped.value} skipped</span>}
           </p>
           <div class="flex flex-wrap items-center gap-2">
-            {(access.value === 'editable' || access.value === 'deferred') && ready.value && (
+            {access.value === 'editable' && ready.value && (
               <button
                 type="button"
                 class="page-utility-button"
@@ -230,18 +247,13 @@ export default component$<{
                 aria-controls="jellyfin-playlist-editor"
                 disabled={preparing.value || editState.value === 'saving' || copy.value.state === 'saving'}
                 onClick$={async () => {
-                  if (access.value === 'deferred' && !(await checkAccess())) return
                   if (!(await ensureDetail())) return
                   editing.value = !editing.value
                   editName.value = props.playlist.name
                   copy.value = { state: 'closed' }
                 }}
               >
-                {editing.value
-                  ? 'Done editing'
-                  : access.value === 'deferred'
-                    ? 'Check editing access'
-                    : 'Edit playlist'}
+                {editing.value ? 'Done editing' : 'Edit playlist'}
               </button>
             )}
             <button
@@ -265,7 +277,12 @@ export default component$<{
           </div>
         </div>
         {access.value === 'unknown' && ready.value && (
-          <p class="playlist-editor-note">Refresh playlists to check editing access.</p>
+          <p class="playlist-editor-note">
+            Editing permissions couldn’t be loaded.{' '}
+            <button type="button" class="page-utility-button" onClick$={checkAccess}>
+              Retry permissions
+            </button>
+          </p>
         )}
         {editing.value && detail.value && (
           <div id="jellyfin-playlist-editor" class="playlist-editor">
@@ -378,13 +395,47 @@ export default component$<{
         )}
         {view.value.state === 'error' && (
           <p class="mt-2 text-sm text-red-300" role="alert">
-            {view.value.message}
+            {view.value.message}{' '}
+            <button
+              type="button"
+              class="page-utility-button"
+              onClick$={() =>
+                store.musicSources.jellyfin.state === 'unavailable' ? actions.refreshMusicSources() : load()
+              }
+            >
+              Retry tracks
+            </button>
+          </p>
+        )}
+        {rangeError.value && (
+          <p class="playlist-index-message" role="alert">
+            {rangeError.value}{' '}
+            <button type="button" class="page-utility-button" onClick$={retryRange}>
+              Retry tracks
+            </button>
+          </p>
+        )}
+        {detailRead.value.state === 'error' && (
+          <p class="playlist-index-message" role="alert">
+            {detailRead.value.message}{' '}
+            <button type="button" class="page-utility-button" onClick$={ensureDetail}>
+              Retry full playlist
+            </button>
           </p>
         )}
         {preparing.value && <PlaylistPending text={q.value.trim() ? 'Searching all tracks…' : 'Preparing playlist…'} />}
         {playbackError.value && (
           <p class="mt-2 text-sm text-red-300" role="alert">
-            {playbackError.value}
+            {playbackError.value.message}{' '}
+            {playbackError.value.retry && (
+              <button
+                class="page-utility-button"
+                type="button"
+                onClick$={() => play(playbackError.value?.retry?.position, playbackError.value?.retry?.trackId)}
+              >
+                Retry playback
+              </button>
+            )}
           </p>
         )}
       </div>
@@ -406,7 +457,8 @@ export default component$<{
                 const current = detail.value
                 const position = positions.value?.[index] ?? index
                 const slot = position % JELLYFIN_PLAYLIST_PAGE_SIZE
-                const part = current ?? ready.value?.pages[position - slot]
+                const rows = ready.value
+                const part = current ?? (rows?.kind === 'paged' ? rows.pages[position - slot] : undefined)
                 const entry = part?.entries[current ? position : slot]
                 if (!part || !entry) return <div style={style} />
                 const track = entry.state === 'playable' ? part.tracks[entry.trackId] : undefined
@@ -420,22 +472,16 @@ export default component$<{
                     song={track ? jellyfinSong(track) : { id: '', title: unavailable, artist: '', album: '' }}
                     disabled={!track}
                     playing={
-                      !!track &&
-                      isPlayingPlaylistEntry(
-                        store.playback,
-                        props.playlist.id,
-                        current ? jellyfinPlaylistEntryKey(current, position) : (entryId ?? ''),
-                        track.id
-                      )
+                      !!track && isPlayingPlaylistEntry(store.playback, props.playlist.id, String(position), track.id)
                     }
-                    onPlay$={$(() => play(position, track?.id, entryId))}
+                    onPlay$={$(() => play(position, track?.id))}
                     onQueue$={
                       track
                         ? $(async () => {
                             try {
                               await actions.enqueueSong(jellyfinSong(track))
                             } catch (error) {
-                              playbackError.value = getErrorMessage(error)
+                              playbackError.value = { message: getErrorMessage(error) }
                             }
                           })
                         : undefined

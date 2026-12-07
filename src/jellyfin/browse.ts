@@ -148,6 +148,7 @@ export class JellyfinBrowseCache {
   private readonly playlists: RecentReads<PlaylistIndex>
   private readonly playlistDetails: RecentReads<JellyfinPlaylistDetail>
   private readonly playlistRows: RecentReads<JellyfinPlaylistRead>
+  private readonly playlistMetadata: RecentReads<Record<string, JellyfinItem>>
   private readonly prefetching = new Map<string, symbol>()
 
   constructor(
@@ -159,6 +160,7 @@ export class JellyfinBrowseCache {
     this.collections = new RecentReads(MAX_CACHED_COLLECTIONS, now)
     this.playlists = new RecentReads(1, now)
     this.playlistRows = new RecentReads(MAX_CACHED_PAGES, now)
+    this.playlistMetadata = new RecentReads(MAX_CACHED_PAGES, now)
     this.playlistDetails = new RecentReads(1, now)
   }
 
@@ -173,11 +175,19 @@ export class JellyfinBrowseCache {
     return { kind: 'live', metadata: warning, items, itemIds: items.map(({ id }) => id), total: matches.length }
   }
 
+  playlistName(id: string) {
+    return this.playlists.get('account')?.items.find((playlist) => playlist.id === id)?.name
+  }
+
   playlistWindow(id: string, offset: number, limit: number, read: () => Promise<JellyfinPlaylistRead>) {
     const detail = offset === 0 ? this.playlistDetails.get(id) : undefined
     return detail
       ? Promise.resolve({ kind: 'complete' as const, detail })
       : this.playlistRows.load(`${id}:${offset}:${limit}`, read)
+  }
+
+  playlistTracks(id: string, ids: string[], read: () => Promise<Record<string, JellyfinItem>>) {
+    return this.playlistMetadata.load(id + ':' + JSON.stringify(ids), read)
   }
 
   playlistDetail(id: string, read: () => Promise<JellyfinPlaylistDetail>) {
@@ -187,9 +197,11 @@ export class JellyfinBrowseCache {
   clearPlaylistRows(id?: string): void {
     if (id) {
       this.playlistRows.clearMatching((key) => key.startsWith(id + ':'))
+      this.playlistMetadata.clearMatching((key) => key.startsWith(id + ':'))
       this.playlistDetails.clearMatching((key) => key === id)
     } else {
       this.playlistRows.clear()
+      this.playlistMetadata.clear()
       this.playlistDetails.clear()
     }
   }
@@ -197,6 +209,7 @@ export class JellyfinBrowseCache {
   refreshPlaylists(): void {
     this.playlists.forgetValues()
     this.playlistRows.forgetValues()
+    this.playlistMetadata.forgetValues()
     this.playlistDetails.forgetValues()
   }
 

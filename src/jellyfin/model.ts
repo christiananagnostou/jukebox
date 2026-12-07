@@ -75,7 +75,11 @@ export interface JellyfinPlaylistDetail {
   revision: string
   tracks: Record<string, JellyfinItem>
 }
-export type JellyfinPlaylistSlice = Pick<JellyfinPlaylistDetail, 'entries' | 'tracks'> & { kind: 'page'; total: number }
+export type JellyfinPlaylistSlice = Pick<JellyfinPlaylistDetail, 'entries' | 'tracks'> & {
+  kind: 'page'
+  total: number
+  order?: JellyfinPlaylistEntry[]
+}
 export type JellyfinPlaylistRead = JellyfinPlaylistSlice | { kind: 'complete'; detail: JellyfinPlaylistDetail }
 
 export type JellyfinPlaylistEdit =

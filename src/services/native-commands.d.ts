@@ -24,6 +24,7 @@ export type NativeCommand =
   | 'get_jellyfin_playlist'
   | 'get_jellyfin_playlist_edit_access'
   | 'get_jellyfin_playlist_page'
+  | 'get_jellyfin_playlist_tracks'
   | 'get_library_refresh'
   | 'get_metadata'
   | 'get_playback_snapshot'

@@ -11,6 +11,8 @@ import type {
   JellyfinPage,
   JellyfinPlaylistDetail,
   JellyfinPlaylistRead,
+  JellyfinPlaylistSlice,
+  JellyfinPlaylistEntry,
   JellyfinPlaylistEdit,
   JellyfinPlaylistSummary,
 } from '~/jellyfin/model'
@@ -97,18 +99,37 @@ export function listJellyfinPlaylists(
 }
 export const JELLYFIN_PLAYLIST_PAGE_SIZE = 32
 
-export const getJellyfinPlaylistPage = (id: string, offset: number) =>
-  readSession(() =>
-    jellyfinBrowseCache.playlistWindow(id, offset, JELLYFIN_PLAYLIST_PAGE_SIZE, () =>
-      invoke<JellyfinPlaylistRead>('get_jellyfin_playlist_page', { id, offset, limit: JELLYFIN_PLAYLIST_PAGE_SIZE })
+export function getJellyfinPlaylistFirstPage(id: string) {
+  const limit = JELLYFIN_PLAYLIST_PAGE_SIZE
+  return readSession(() =>
+    jellyfinBrowseCache.playlistWindow(id, 0, limit, () =>
+      invoke<JellyfinPlaylistRead>('get_jellyfin_playlist_page', { id, offset: 0, limit })
     )
   )
+}
+
+export async function getJellyfinPlaylistRows(
+  id: string,
+  offset: number,
+  order: JellyfinPlaylistEntry[]
+): Promise<JellyfinPlaylistSlice> {
+  const entries = order.slice(offset, offset + JELLYFIN_PLAYLIST_PAGE_SIZE)
+  const trackIds = [...new Set(entries.flatMap((entry) => (entry.state === 'playable' ? [entry.trackId] : [])))]
+  const tracks = await readSession(() =>
+    trackIds.length
+      ? jellyfinBrowseCache.playlistTracks(id, trackIds, () =>
+          invoke<Record<string, JellyfinItem>>('get_jellyfin_playlist_tracks', { id, trackIds })
+        )
+      : Promise.resolve({})
+  )
+  return { kind: 'page', total: order.length, entries, tracks }
+}
 export const getJellyfinPlaylist = (id: string) =>
   readSession(() =>
     jellyfinBrowseCache.playlistDetail(id, () => invoke<JellyfinPlaylistDetail>('get_jellyfin_playlist', { id }))
   )
 export const getJellyfinPlaylistEditAccess = (id: string) =>
-  readSession(() => invoke<{ name: string; canEdit: boolean }>('get_jellyfin_playlist_edit_access', { id }))
+  readSession(() => invoke<boolean>('get_jellyfin_playlist_edit_access', { id }))
 export async function editJellyfinPlaylist(id: string, revision: string, edit: JellyfinPlaylistEdit): Promise<void> {
   try {
     await readSession(() => invoke<void>('edit_jellyfin_playlist', { id, revision, edit }))

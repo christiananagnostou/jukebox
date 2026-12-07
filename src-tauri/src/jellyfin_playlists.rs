@@ -1,7 +1,9 @@
 use super::{bounded_json, music_item, valid_id, JellyfinError, JellyfinState, MusicItem, Session};
+use crate::jellyfin::{MusicLibrary, MAX_CONCURRENT_LOOKUPS};
 use crate::library::{LibraryError, LibraryState, PlaylistSummary};
 use crate::playback::MAX_CONTEXT_TRACKS;
 use crate::playback_assets::PlaybackAssetServer;
+use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -10,6 +12,10 @@ use std::collections::{HashMap, HashSet};
 pub mod edits;
 #[path = "jellyfin_playlist_index.rs"]
 mod index;
+#[path = "jellyfin_playlist_tracks.rs"]
+mod tracks;
+pub(super) use tracks::ResolvedTrack;
+pub(super) use tracks::TrackRead;
 
 const ID_PREFIX: &str = "jfp_";
 const MAX_LIST_PAGE: u32 = 100;
@@ -48,7 +54,7 @@ struct ServerPlaylistItems {
     total_record_count: usize,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct ServerPlaylistEntry {
     id: String,
@@ -89,6 +95,8 @@ pub enum PlaylistRead {
         detail: JellyfinPlaylistDetail,
     },
     Page {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        order: Option<Vec<PlaylistEntry>>,
         total: usize,
         entries: Vec<PlaylistEntry>,
         tracks: HashMap<String, MusicItem>,
@@ -110,29 +118,63 @@ fn playlist_id<'a>(session: &Session, id: &'a str) -> Result<&'a str, JellyfinEr
     Ok(item)
 }
 
+fn too_large() -> JellyfinError {
+    JellyfinError::new(
+        "playlist_too_large",
+        "This Jellyfin playlist exceeds Jukebox’s 10,000-item playback limit.",
+    )
+}
+
+fn changed_order() -> JellyfinError {
+    JellyfinError::new(
+        "playlist_changed",
+        "The playlist changed while its tracks were loading. Reload the tracks to try again.",
+    )
+}
+
+impl ServerPlaylistEntry {
+    fn audio(id: String) -> Self {
+        Self {
+            id,
+            kind: "Audio".into(),
+            playlist_item_id: None,
+        }
+    }
+
+    fn entry(&self, track: Option<&str>, entry_id: Option<String>) -> PlaylistEntry {
+        if self.kind != "Audio" {
+            return PlaylistEntry::UnsupportedMedia;
+        }
+        match track {
+            Some(id) => PlaylistEntry::Playable {
+                track_id: id.to_owned(),
+                entry_id,
+            },
+            None => PlaylistEntry::UnavailableTrack,
+        }
+    }
+}
+
 impl JellyfinState {
-    async fn authorized_playlist_tracks(
+    pub(super) async fn authorized_playlist_tracks(
         &self,
         session: &Session,
         item_ids: Vec<String>,
+        read: TrackRead,
     ) -> Result<HashMap<String, MusicItem>, JellyfinError> {
         if item_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let roots = self
-            .finish(session, Self::music_roots(session).await)
+        let libraries = self
+            .catalog_libraries(session, read == TrackRead::VerifyForWrite)
             .await?;
-        let roots: Vec<_> = roots.iter().map(String::as_str).collect();
         let ids = item_ids.iter().map(String::as_str).collect();
-        let items = self
-            .finish(
-                session,
-                Self::library_items_by_id(session, &roots, ids, "Audio", false).await,
-            )
+        let resolved = self
+            .resolve_playlist_members(session, &libraries, &ids, read, &mut None)
             .await?;
-        Ok(items
+        Ok(resolved
             .into_iter()
-            .map(|(root, item)| (item.id.clone(), music_item(session, &root, "tracks", item)))
+            .filter_map(|(raw, track)| Some((raw, track.song?)))
             .collect())
     }
 
@@ -143,42 +185,138 @@ impl JellyfinState {
         offset: usize,
         limit: usize,
     ) -> Result<ServerPlaylistItems, JellyfinError> {
-        let request = session
-            .request(&format!("Playlists/{item}/Items"))?
-            .query(&[
-                ("UserId", session.user.as_str()),
-                ("StartIndex", &offset.to_string()),
-                ("Limit", &limit.to_string()),
-                ("EnableImages", "false"),
-                ("EnableUserData", "false"),
-            ]);
-        let response = tokio::select! {
-            _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
-            result = bounded_json(request, MAX_SNAPSHOT_BYTES) => result,
+        const PAGE_SIZE: usize = 128;
+        let fetch = |start: usize, count: usize| async move {
+            let request = session
+                .request(&format!("Playlists/{item}/Items"))?
+                .query(&[
+                    ("UserId", session.user.as_str()),
+                    ("EnableImages", "false"),
+                    ("EnableUserData", "false"),
+                ])
+                .query(&[("StartIndex", start), ("Limit", count)]);
+            let response = tokio::select! {
+                _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
+                result = bounded_json(request, MAX_SNAPSHOT_BYTES) => result,
+            };
+            let mut page: ServerPlaylistItems = self.finish(session, response).await?;
+            for row in &mut page.items {
+                row.id = index::track_key(&row.id);
+            }
+            if page.total_record_count > MAX_CONTEXT_TRACKS {
+                return Err(too_large());
+            }
+            if page.items.len() > count.min(page.total_record_count.saturating_sub(start))
+                || (page.items.is_empty() && start < page.total_record_count)
+            {
+                return Err(changed_order());
+            }
+            Ok(page)
         };
-        let page: ServerPlaylistItems = self.finish(session, response).await?;
-        if page.total_record_count > MAX_CONTEXT_TRACKS {
-            return Err(JellyfinError::new(
-                "playlist_too_large",
-                "This Jellyfin playlist exceeds Jukebox’s 10,000-item playback limit.",
-            ));
+        let mut first = fetch(offset, limit.min(PAGE_SIZE)).await?;
+        let total = first.total_record_count;
+        let end = (offset + limit).min(total);
+        let stride = first.items.len();
+        if offset + stride < end {
+            let mut pages = stream::iter((offset + stride..end).step_by(stride))
+                .map(|start| {
+                    let count = stride.min(end - start);
+                    async move {
+                        let page = fetch(start, count).await?;
+                        if page.total_record_count != total || page.items.len() != count {
+                            return Err(changed_order());
+                        }
+                        Ok(page.items)
+                    }
+                })
+                .buffered(MAX_CONCURRENT_LOOKUPS);
+            while let Some(items) = pages.try_next().await? {
+                first.items.extend(items);
+            }
         }
-        if page.items.len() != limit.min(page.total_record_count.saturating_sub(offset)) {
-            return Err(JellyfinError::new(
-                "playlist_changed",
-                "Jellyfin did not return the requested entries. Reload the playlist and try again.",
-            ));
-        }
-        Ok(page)
+        Ok(first)
+    }
+
+    async fn playback_order(
+        &self,
+        session: &Session,
+        item: &str,
+        first: &ServerPlaylistItems,
+        manifest: Option<Vec<String>>,
+    ) -> Result<Vec<PlaylistEntry>, JellyfinError> {
+        let total = first.total_record_count;
+        let compact = match manifest {
+            Some(ids) => Some(ids),
+            None => match index::manifest(session, item).await {
+                Ok(ids) => ids,
+                Err(error) if matches!(error.code, "unavailable" | "invalid_response") => None,
+                Err(error) => return Err(error),
+            },
+        };
+        // A manifest has media IDs but no editable occurrence IDs. Use it only
+        // when its positions agree with the account-visible entries endpoint.
+        let raw = if let Some(ids) = compact.filter(|ids| {
+            ids.len() == total
+                && first
+                    .items
+                    .iter()
+                    .zip(ids)
+                    .all(|(row, id)| index::track_key(&row.id) == *id)
+        }) {
+            ids.into_iter()
+                .enumerate()
+                .map(|(i, id)| {
+                    first
+                        .items
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| ServerPlaylistEntry::audio(id))
+                })
+                .collect()
+        } else {
+            let offset = first.items.len();
+            let rest = self
+                .playlist_entries(session, item, offset, total - offset)
+                .await?;
+            if rest.total_record_count != total {
+                return Err(changed_order());
+            }
+            first
+                .items
+                .iter()
+                .cloned()
+                .chain(rest.items)
+                .collect::<Vec<_>>()
+        };
+        let wanted = raw
+            .iter()
+            .filter(|row| row.kind == "Audio" && valid_id(&row.id))
+            .map(|row| row.id.as_str())
+            .collect();
+        let libraries = self.catalog_libraries(session, false).await?;
+        let resolved = self
+            .resolve_playlist_members(
+                session,
+                &libraries,
+                &wanted,
+                TrackRead::References,
+                &mut None,
+            )
+            .await?;
+        Ok(raw
+            .iter()
+            .map(|row| row.entry(resolved.get(&row.id).map(|t| t.id.as_str()), None))
+            .collect())
     }
 
     pub(super) async fn playlist_detail(
         &self,
         session: &Session,
         id: &str,
+        read: TrackRead,
     ) -> Result<JellyfinPlaylistDetail, JellyfinError> {
         match self
-            .playlist_window(session, id, 0, MAX_CONTEXT_TRACKS + 1)
+            .playlist_read(session, id, 0, MAX_CONTEXT_TRACKS + 1, read)
             .await?
         {
             PlaylistRead::Complete { detail } => Ok(detail),
@@ -193,8 +331,21 @@ impl JellyfinState {
         offset: usize,
         limit: usize,
     ) -> Result<PlaylistRead, JellyfinError> {
+        self.playlist_read(session, id, offset, limit, TrackRead::Metadata)
+            .await
+    }
+
+    async fn playlist_read(
+        &self,
+        session: &Session,
+        id: &str,
+        offset: usize,
+        limit: usize,
+        read: TrackRead,
+    ) -> Result<PlaylistRead, JellyfinError> {
         let item = playlist_id(session, id)?;
         let mut page = self.playlist_entries(session, item, offset, limit).await?;
+        let mut fallback_manifest = None;
         if page.total_record_count == 0 {
             // Some file playlists expose their order only through the compact manifest.
             // Those IDs identify media, so they must never become editable occurrence IDs.
@@ -204,22 +355,17 @@ impl JellyfinState {
             };
             if let Some(ids) = self.finish(session, result).await? {
                 if ids.len() > MAX_CONTEXT_TRACKS {
-                    return Err(JellyfinError::new(
-                        "playlist_too_large",
-                        "This Jellyfin playlist exceeds Jukebox’s 10,000-item playback limit.",
-                    ));
+                    return Err(too_large());
                 }
                 page.total_record_count = ids.len();
                 page.items = ids
-                    .into_iter()
+                    .iter()
                     .skip(offset)
                     .take(limit)
-                    .map(|id| ServerPlaylistEntry {
-                        id,
-                        kind: "Audio".into(),
-                        playlist_item_id: None,
-                    })
+                    .cloned()
+                    .map(ServerPlaylistEntry::audio)
                     .collect();
+                fallback_manifest = Some(ids);
             }
         }
         let audio = page
@@ -228,7 +374,9 @@ impl JellyfinState {
             .filter(|item| item.kind == "Audio" && valid_id(&item.id))
             .map(|item| item.id.clone())
             .collect();
-        let authorized = self.authorized_playlist_tracks(session, audio).await?;
+        let authorized = self
+            .authorized_playlist_tracks(session, audio, read)
+            .await?;
         // Some servers return the media ID for every repeat or omit it for file playlists.
         // A targeted delete would otherwise remove every occurrence with that ID.
         let mut unique = HashSet::new();
@@ -248,18 +396,12 @@ impl JellyfinState {
             .items
             .iter()
             .map(|item| {
-                if item.kind != "Audio" {
-                    return PlaylistEntry::UnsupportedMedia;
-                }
-                match authorized.get(&item.id) {
-                    Some(track) => PlaylistEntry::Playable {
-                        track_id: track.id.clone(),
-                        entry_id: item.playlist_item_id.clone().filter(|id| {
-                            valid_id(id) && !repeated.contains(&id.to_ascii_lowercase())
-                        }),
-                    },
-                    None => PlaylistEntry::UnavailableTrack,
-                }
+                item.entry(
+                    authorized.get(&item.id).map(|track| track.id.as_str()),
+                    item.playlist_item_id
+                        .clone()
+                        .filter(|id| valid_id(id) && !repeated.contains(&id.to_ascii_lowercase())),
+                )
             })
             .collect::<Vec<_>>();
 
@@ -280,7 +422,16 @@ impl JellyfinState {
                 },
             }
         } else {
+            let order = if offset == 0 {
+                Some(
+                    self.playback_order(session, item, &page, fallback_manifest)
+                        .await?,
+                )
+            } else {
+                None
+            };
             PlaylistRead::Page {
+                order,
                 total: page.total_record_count,
                 entries,
                 tracks,
@@ -297,7 +448,9 @@ impl JellyfinState {
         name: String,
     ) -> Result<PlaylistSummary, LibraryError> {
         let session = self.session(false).await?;
-        let detail = self.playlist_detail(&session, id).await?;
+        let detail = self
+            .playlist_detail(&session, id, TrackRead::VerifyForWrite)
+            .await?;
         if revision != detail.revision {
             return Err(JellyfinError::new(
                 "playlist_changed",
@@ -359,7 +512,9 @@ pub async fn get_jellyfin_playlist(
     id: String,
 ) -> Result<JellyfinPlaylistDetail, JellyfinError> {
     let session = state.session(false).await?;
-    let mut detail = state.playlist_detail(&session, &id).await?;
+    let mut detail = state
+        .playlist_detail(&session, &id, TrackRead::Metadata)
+        .await?;
     set_playlist_artwork(&mut detail.tracks, &assets);
     Ok(detail)
 }
@@ -383,6 +538,39 @@ pub async fn get_jellyfin_playlist_page(
     };
     set_playlist_artwork(tracks, &assets);
     Ok(page)
+}
+
+#[tauri::command]
+pub async fn get_jellyfin_playlist_tracks(
+    state: tauri::State<'_, JellyfinState>,
+    assets: tauri::State<'_, PlaybackAssetServer>,
+    id: String,
+    track_ids: Vec<String>,
+) -> Result<HashMap<String, MusicItem>, JellyfinError> {
+    if track_ids.len() > MAX_LIST_PAGE as usize {
+        return Err(JellyfinError::invalid());
+    }
+    let session = state.session(false).await?;
+    playlist_id(&session, &id)?;
+    let raw = track_ids
+        .iter()
+        .map(|id| {
+            session
+                .parse_identity(id)
+                .map(|(_, track)| track.to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    let resolved = state
+        .authorized_playlist_tracks(&session, raw, TrackRead::Metadata)
+        .await?;
+    let mut result = HashMap::new();
+    for track in resolved.into_values() {
+        if track_ids.contains(&track.id) {
+            result.insert(track.id.clone(), track);
+        }
+    }
+    set_playlist_artwork(&mut result, &assets);
+    state.finish(&session, Ok(result)).await
 }
 
 #[tauri::command]

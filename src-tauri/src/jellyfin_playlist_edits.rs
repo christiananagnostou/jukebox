@@ -1,4 +1,4 @@
-use super::{playlist_id, JellyfinPlaylistDetail, PlaylistEntry};
+use super::{playlist_id, JellyfinPlaylistDetail, PlaylistEntry, TrackRead};
 use crate::jellyfin::{bounded_json, checked, json, JellyfinError, JellyfinState, Session};
 use crate::library::PlaylistMoveDirection;
 use reqwest::Method;
@@ -27,6 +27,8 @@ struct PlaylistInfo {
 pub struct PlaylistAccess {
     pub(super) name: String,
     pub(super) can_edit: bool,
+    #[serde(skip)]
+    verified: Option<JellyfinPlaylistDetail>,
 }
 
 #[derive(Deserialize)]
@@ -72,30 +74,37 @@ fn entry_position(detail: &JellyfinPlaylistDetail, entry_id: &str) -> Result<usi
 }
 
 impl JellyfinState {
+    async fn can_edit_playlist(
+        &self,
+        session: &Session,
+        item: &str,
+    ) -> Result<bool, JellyfinError> {
+        let request = session.request(&format!("Playlists/{item}/Users/{}", session.user))?;
+        let result = tokio::select! {
+            _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
+            result = bounded_json::<Permission>(request, 4096) => result,
+        };
+        match self.finish(session, result).await {
+            Ok(permission) => Ok(permission.can_edit
+                && permission
+                    .user_id
+                    .replace('-', "")
+                    .eq_ignore_ascii_case(&session.user.replace('-', ""))),
+            Err(error) if matches!(error.code, "item_missing" | "access_denied") => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(in crate::jellyfin) async fn playlist_access(
         &self,
         session: &Session,
         id: &str,
     ) -> Result<PlaylistAccess, JellyfinError> {
         let item = playlist_id(session, id)?;
-        let permission = session.request(&format!("Playlists/{item}/Users/{}", session.user))?;
+        let read_access = self.can_edit_playlist(session, item);
         let info = session
             .request(&format!("Items/{item}"))?
             .query(&[("UserId", &session.user)]);
-        let read_access = async {
-            let permission = match bounded_json::<Permission>(permission, 4096).await {
-                Ok(value) => {
-                    value.can_edit
-                        && value
-                            .user_id
-                            .replace('-', "")
-                            .eq_ignore_ascii_case(&session.user.replace('-', ""))
-                }
-                Err(error) if matches!(error.code, "item_missing" | "access_denied") => false,
-                Err(error) => return Err(error),
-            };
-            Ok(permission)
-        };
         let result = tokio::select! {
             biased;
             _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
@@ -105,11 +114,13 @@ impl JellyfinState {
         if !info.id.eq_ignore_ascii_case(item) || info.kind != "Playlist" {
             return Err(JellyfinError::missing());
         }
-        if info.media_type.as_deref() != Some("Audio") {
+        let verified = if info.media_type.as_deref() != Some("Audio") {
             if !super::index::untyped(info.media_type.as_deref()) {
                 return Err(JellyfinError::missing());
             }
-            let detail = self.playlist_detail(session, id).await?;
+            let detail = self
+                .playlist_detail(session, id, TrackRead::VerifyForWrite)
+                .await?;
             if detail.entries.is_empty()
                 || !detail
                     .entries
@@ -118,8 +129,12 @@ impl JellyfinState {
             {
                 return Err(JellyfinError::missing());
             }
-        }
+            Some(detail)
+        } else {
+            None
+        };
         Ok(PlaylistAccess {
+            verified,
             name: info.name,
             can_edit: permission,
         })
@@ -144,7 +159,13 @@ impl JellyfinState {
         }
         let base = format!("Playlists/{item}");
         let current_entries = async {
-            let detail = self.playlist_detail(&session, id).await?;
+            let detail = match access.verified {
+                Some(detail) => detail,
+                None => {
+                    self.playlist_detail(&session, id, TrackRead::VerifyForWrite)
+                        .await?
+                }
+            };
             if detail.revision != revision {
                 return Err(changed());
             }
@@ -190,7 +211,11 @@ impl JellyfinState {
                     ));
                 }
                 if self
-                    .authorized_playlist_tracks(&session, vec![track.to_owned()])
+                    .authorized_playlist_tracks(
+                        &session,
+                        vec![track.to_owned()],
+                        TrackRead::VerifyForWrite,
+                    )
                     .await?
                     .get(track)
                     .is_none_or(|item| item.id != canonical)
@@ -256,9 +281,10 @@ impl JellyfinState {
 pub async fn get_jellyfin_playlist_edit_access(
     state: tauri::State<'_, JellyfinState>,
     id: String,
-) -> Result<PlaylistAccess, JellyfinError> {
+) -> Result<bool, JellyfinError> {
     let session = state.session(false).await?;
-    state.playlist_access(&session, &id).await
+    let item = playlist_id(&session, &id)?;
+    state.can_edit_playlist(&session, item).await
 }
 
 #[tauri::command]
