@@ -157,7 +157,9 @@ export function usePlaylistCatalog() {
     if (access.value !== 'ready') return
     jellyfinBrowseCache.refreshPlaylists()
     const { start, end } = range.value
-    await readers.value?.server.refresh(Math.max(0, start - saved.total), Math.max(0, end - saved.total))
+    await readers.value?.server.refresh(Math.max(0, start - saved.total), Math.max(0, end - saved.total), (query) =>
+      listJellyfinPlaylists(query, true)
+    )
   })
   const refresh = $(() => Promise.all([reloadSaved(), reloadServer()]))
   return {

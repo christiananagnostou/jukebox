@@ -10,6 +10,12 @@ use tokio::sync::Mutex;
 
 pub(super) const METADATA_VERSION: i64 = 2;
 
+#[derive(Default)]
+pub(super) struct PlaylistSearch {
+    pub matches: HashMap<String, String>,
+    pub missing: Vec<String>,
+}
+
 #[derive(Clone)]
 pub(super) struct Catalog {
     pool: SqlitePool,
@@ -78,27 +84,42 @@ impl Catalog {
         sources: &[&str],
         ids: &HashSet<&str>,
         q: &str,
-    ) -> Result<HashMap<String, (String, bool)>, JellyfinError> {
+    ) -> Result<PlaylistSearch, JellyfinError> {
+        if ids.is_empty() {
+            return Ok(PlaylistSearch::default());
+        }
         self.ensure_initialized().await?;
-        let rows: Vec<(String, String, bool)> = sqlx::query_as(
-            "WITH hits AS MATERIALIZED (
-               SELECT d.item_rowid FROM jellyfin_catalog_fts
-               JOIN jellyfin_catalog_documents d ON d.rowid = jellyfin_catalog_fts.rowid
-               WHERE jellyfin_catalog_fts MATCH ?1 AND d.artist_id IS NULL
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "WITH roots AS MATERIALIZED (
+               SELECT id, source_id FROM jellyfin_catalog_snapshots
+               WHERE active = 1 AND source_id IN (SELECT value FROM json_each(?3))
+             ), wanted(raw) AS MATERIALIZED (SELECT value FROM json_each(?2)),
+             hits AS (
+               SELECT substr(i.item_id, length(s.source_id) + 2) AS raw, i.item_id
+               FROM jellyfin_catalog_fts
+               CROSS JOIN jellyfin_catalog_documents d ON d.rowid = jellyfin_catalog_fts.rowid
+               CROSS JOIN jellyfin_catalog_items i ON i.rowid = d.item_rowid
+               JOIN roots s ON s.id = i.snapshot_id
+               WHERE jellyfin_catalog_fts MATCH ?1 AND d.artist_id IS NULL AND i.kind = 'tracks'
              )
-             SELECT w.value, i.item_id, i.rowid IN (SELECT item_rowid FROM hits)
-             FROM jellyfin_catalog_snapshots s CROSS JOIN json_each(?2) w
-             CROSS JOIN jellyfin_catalog_items i
-             WHERE s.active = 1 AND s.source_id IN (SELECT value FROM json_each(?3))
-               AND i.snapshot_id = s.id AND i.item_id = s.source_id || '_' || w.value AND i.kind = 'tracks'
-             ORDER BY s.source_id",
+             SELECT raw, MIN(item_id) FROM hits WHERE raw IN (SELECT raw FROM wanted) GROUP BY raw
+             UNION ALL
+             SELECT w.raw, NULL FROM wanted w WHERE NOT EXISTS (
+               SELECT 1 FROM roots s CROSS JOIN jellyfin_catalog_items i
+               WHERE i.snapshot_id = s.id AND i.item_id = s.source_id || '_' || w.raw AND i.kind = 'tracks'
+             )",
         ).bind(fts_expression(q).unwrap_or_else(|| "\"\"".into()))
          .bind(serde_json::json!(ids).to_string()).bind(serde_json::json!(sources).to_string())
          .fetch_all(&self.pool).await.map_err(storage_error)?;
-        Ok(rows
-            .into_iter()
-            .map(|(raw, id, hit)| (raw, (id, hit)))
-            .collect())
+        let mut result = PlaylistSearch::default();
+        for (raw, id) in rows {
+            if let Some(id) = id {
+                result.matches.insert(raw, id);
+            } else {
+                result.missing.push(raw);
+            }
+        }
+        Ok(result)
     }
 
     pub async fn playlist_tracks(

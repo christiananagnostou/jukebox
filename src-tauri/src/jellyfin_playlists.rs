@@ -29,6 +29,8 @@ const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 pub struct JellyfinPlaylistQuery {
     limit: Option<u32>,
     #[serde(default)]
+    refresh: bool,
+    #[serde(default)]
     offset: u32,
     #[serde(default)]
     q: String,

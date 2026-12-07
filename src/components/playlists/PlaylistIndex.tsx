@@ -2,7 +2,6 @@ import { $, component$, Slot, useSignal, type QRL } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
-import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
 import { SidebarChevron } from '~/components/Shared/SidebarChevron'
 import VirtualList from '~/components/Shared/VirtualList'
 import type { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
@@ -10,6 +9,7 @@ import type { JellyfinPlaylistSummary } from '~/services/jellyfin'
 import { aggregateItemAt } from '~/services/library-client'
 import { playlistAt, type PlaylistSummary } from '~/services/playlist-client'
 
+import { playlistRowLabel } from './playlist-row-label'
 import PlaylistPending from './PlaylistPending'
 
 const ROW_HEIGHT = 44
@@ -104,8 +104,6 @@ export default component$<{
               if (!playlist) return <div style={style} />
               const fromServer = playlist.kind === 'jellyfin'
               const count = playlist.kind === 'manual' ? playlist.entryCount : undefined
-              const matches = playlist.matchingTracks
-              const caption = matches ? `${matches} matching ${matches === 1 ? 'track' : 'tracks'}` : count
               return (
                 <button
                   type="button"
@@ -113,17 +111,17 @@ export default component$<{
                   data-browse-item={playlist.id}
                   class="desktop-list-row playlist-index-row"
                   style={{ ...style, height: `${ROW_HEIGHT}px` }}
-                  aria-label={caption === undefined ? playlist.name : `${playlist.name} ${caption}`}
                   aria-description={fromServer ? 'Jellyfin playlist' : 'Jukebox playlist'}
                   aria-current={playlist.id === props.selectedId ? 'page' : undefined}
                   disabled={props.disabled}
                   onClick$={() => props.onSelect$(playlist)}
                 >
-                  <span class="truncate">{playlist.name}</span>
-                  <span class="playlist-row-meta">
-                    {caption}
-                    <MusicSourceIcon kind={fromServer ? 'jellyfin' : 'local'} />
-                  </span>
+                  {playlistRowLabel({
+                    name: playlist.name,
+                    matches: playlist.matchingTracks,
+                    total: count,
+                    source: fromServer ? 'jellyfin' : 'local',
+                  })}
                 </button>
               )
             })}

@@ -121,6 +121,8 @@ test('an empty account settles once across visits and explicit refresh reads it 
   expect(await reads()).toBe(1)
   await page.getByRole('button', { name: 'Refresh playlists', exact: true }).click()
   await expect.poll(reads).toBe(2)
+  const directories = (await recordedCalls(page)).filter(({ command }) => command === 'list_jellyfin_playlists')
+  expect(directories.map(({ args }) => args.query)).toEqual([{}, { refresh: true }])
   await expect(empty).toBeVisible()
 })
 

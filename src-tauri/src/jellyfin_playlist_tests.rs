@@ -652,6 +652,47 @@ async fn seed_membership(
 }
 
 #[tokio::test]
+async fn sparse_playlist_search_returns_only_matching_or_unindexed_members_of_selected_roots() {
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
+    for root in ["root_a", "root_b"] {
+        seed_membership(
+            &pool,
+            &catalog,
+            root,
+            &["aa".into(), "bb".into(), "cc".into()],
+            "tracks",
+            true,
+        )
+        .await;
+    }
+    sqlx::query("INSERT INTO jellyfin_catalog_documents (item_rowid,title,artist,album)
+                 SELECT rowid, 'Blue', '', '' FROM jellyfin_catalog_items WHERE item_id IN ('root_a_aa','root_b_cc')")
+        .execute(&pool).await.unwrap();
+    let wanted = HashSet::from(["aa", "bb", "dd"]);
+    for (roots, hit) in [
+        (vec!["root_a", "root_b"], true),
+        (vec!["root_b"], false),
+        (vec!["root_b", "root_a"], true),
+    ] {
+        let result = catalog
+            .playlist_search(&roots, &wanted, "blue")
+            .await
+            .unwrap();
+        assert_eq!(result.missing, ["dd"]);
+        assert_eq!(
+            result.matches.get("aa").map(String::as_str),
+            hit.then_some("root_a_aa")
+        );
+        assert_eq!(result.matches.len(), usize::from(hit));
+    }
+}
+
+#[tokio::test]
 async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_request_count() {
     let (mut state, session, fixture, task) = fixture().await;
     fixture.large_manifests.store(true, Ordering::SeqCst);
@@ -686,9 +727,12 @@ async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_requ
         assert_eq!(page["total"], 2);
         assert!(page.get("warning").is_none());
         let requests = fixture.requests.lock().unwrap().clone();
-        // UserViews, the account index, and two manifests. Cold discovery also
-        // needs four pages from the first root and one from the empty second root.
-        assert_eq!(requests.len(), if indexed { 4 } else { 9 }, "{requests:?}");
+        // With a warm library lease only the account index and its two manifests are needed.
+        assert_eq!(requests.len(), if indexed { 3 } else { 9 }, "{requests:?}");
+        assert_eq!(
+            requests.iter().filter(|path| *path == "/UserViews").count(),
+            usize::from(!indexed)
+        );
         assert!(fixture.track_lookups.lock().unwrap().is_empty());
         assert!(!requests.iter().any(|path| path.contains("Ancestors")));
         for opened in [None, Some(id(&session, "a4"))] {
@@ -704,6 +748,21 @@ async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_requ
             assert_eq!(*fixture.requests.lock().unwrap(), requests);
         }
     }
+    fixture.requests.lock().unwrap().clear();
+    state
+        .visible_playlists(serde_json::from_value(json!({"refresh": true})).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| *path == "/UserViews")
+            .count(),
+        1
+    );
     task.abort();
 }
 

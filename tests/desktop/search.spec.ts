@@ -105,6 +105,10 @@ test('library terms survive drill-down, Back, folders and playlist discovery; a 
   const list = page.getByRole('searchbox', { name: 'Search playlists and their tracks' })
   await expect(list).toHaveValue('Artist 1')
   const evening = page.getByRole('button', { name: 'Evening mix 3 matching tracks', exact: true })
+  await expect(evening.locator('.playlist-row-name')).toHaveAttribute('title', 'Evening mix')
+  await expect(evening.getByTitle('3 matching tracks')).toBeVisible()
+  await expect(evening.locator('.playlist-row-count [aria-hidden="true"]').last()).toHaveText('3')
+  await expect(evening.locator('[data-source="jellyfin"]')).toBeVisible()
   await expect(page.getByRole('button', { name: /Late shift .*matching tracks/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Favorites .*matching tracks/ })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Most Played', exact: true })).toHaveCount(0)
@@ -130,6 +134,35 @@ test('library terms survive drill-down, Back, folders and playlist discovery; a 
   await expect(detail.getByText('3 matches', { exact: true })).toBeVisible()
   await nav.getByRole('link', { name: 'Albums', exact: true }).click()
   await expect(library).toHaveValue('Artist 1')
+})
+
+test('revisiting a library search revalidates grouped pages and reuses Jellyfin playlist discovery and matches', async ({
+  page,
+}) => {
+  await mockDesktop(page, { exposeSources: true, searchMetadata: true, providerPlaylists: true, mixedPlaylists: true })
+  await page.goto('/songs/')
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' })
+  const main = page.getByRole('main')
+  const counts = { Songs: '6 songs', Albums: '3 albums', Artists: '2 artists', Playlists: '0 playlists' } as const
+  const library = main.getByRole('searchbox').first()
+  await expect(main.locator('.page-toolbar-count')).toHaveText('8 songs')
+  await library.fill('Alina V')
+  await expect(main.locator('.page-toolbar-count')).toHaveText(counts.Songs)
+  for (const name of ['Albums', 'Artists', 'Playlists', 'Songs', 'Albums', 'Artists', 'Playlists'] as const) {
+    await nav.getByRole('link', { name, exact: true }).click()
+    await expect(main.locator('.page-toolbar-count')).toHaveText(counts[name])
+    await expect(library).toHaveAttribute('aria-busy', 'false')
+    await expect(library).toHaveValue('Alina V')
+  }
+  const calls = await recordedCalls(page)
+  const windows = calls.filter(
+    ({ command, args }) => command === 'query_grouped_catalog' && (args.query as { q: string }).q === 'Alina V'
+  )
+  expect(windows.map(({ args }) => args.knownRevision !== undefined)).toEqual([false, false, false, true, true, true])
+  expect(windows.slice(3).map(({ bytes }) => bytes)).toEqual([4, 4, 4])
+  for (const command of ['list_jellyfin_playlists', 'search_jellyfin_playlist_contents']) {
+    expect(calls.filter((call) => call.command === command)).toHaveLength(1)
+  }
 })
 
 test('slow search uses the fixed magnifier slot, publishes current local matches and ignores an older reply', async ({

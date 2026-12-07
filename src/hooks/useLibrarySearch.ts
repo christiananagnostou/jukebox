@@ -16,21 +16,26 @@ export function useLibrarySearch() {
   const location = useLocation()
   const scope = useComputed$(() => librarySearchScope(location.url))
   const term = useComputed$(() => (scope.value ? (store.searchTerms[scope.value.key] ?? '') : ''))
-  const setTerm = $((input: string) => {
+  const setTerm = $((input: string, commit = false) => {
     const key = scope.value?.key
     if (!key) return
     const value = input.slice(0, LIBRARY_SEARCH_MAX_LENGTH)
     if (value) store.searchTerms[key] = value
     else delete store.searchTerms[key]
+    if (key === CATALOG_SEARCH_KEY && (!value || commit)) {
+      store.catalogSearch = normalizeCatalogSearch(value)
+    }
   })
   return { scope, setTerm, term }
 }
 
 export function useCommittedCatalogSearch(store: Store) {
+  const location = useLocation()
   useTask$(({ track, cleanup }) => {
     const term = track(() => normalizeCatalogSearch(store.searchTerms[CATALOG_SEARCH_KEY] ?? ''))
     if (term === store.catalogSearch) return
-    const timer = setTimeout(() => (store.catalogSearch = term), LIBRARY_SEARCH_DELAY_MS)
+    const delay = /^\/(songs|albums|artists|storage)\/?$/.test(location.url.pathname) ? 60 : LIBRARY_SEARCH_DELAY_MS
+    const timer = setTimeout(() => (store.catalogSearch = term), delay)
     cleanup(() => clearTimeout(timer))
   })
 }

@@ -413,8 +413,12 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
     this.state.metadata = snapshot.metadata
   }
 
-  refresh(start: number, end: number): Promise<void> {
-    if (!this.query || !this.state.total) return this.reload()
+  refresh(
+    start: number,
+    end: number,
+    fetchPage: OffsetPageFetcher<Item, Query, Metadata> = this.fetchPage
+  ): Promise<void> {
+    if (!this.query) return Promise.resolve()
     const query = this.query
     const generation = ++this.generation
     const fresh: AggregateCatalogState<Item, Metadata> = {
@@ -424,8 +428,8 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
       revision: 0,
       total: 0,
     }
-    const reader = new OffsetPager(fresh, this.fetchPage)
-    this.state.status = 'refreshing'
+    const reader = new OffsetPager(fresh, fetchPage)
+    this.state.status = this.state.total ? 'refreshing' : 'loading'
     this.state.error = ''
     this.queue = (async () => {
       await reader.reset(query)

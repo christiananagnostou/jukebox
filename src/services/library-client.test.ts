@@ -363,6 +363,21 @@ describe('AggregatePager', () => {
     }
   })
 
+  it('uses the requested refresh reader even when the previous search had no matches', async () => {
+    const catalog = aggregateState()
+    const pager = new AggregatePager(catalog, async () => ({ items: [], revision: 1, total: 0 }))
+    await pager.reset({ q: 'track', direction: 'asc' })
+    const fresh = vi.fn(async () => ({ items: [1], revision: 2, total: 1 }))
+    await pager.refresh(0, 0, fresh)
+    expect(fresh).toHaveBeenCalledExactlyOnceWith({
+      q: 'track',
+      direction: 'asc',
+      limit: AGGREGATE_PAGE_SIZE,
+      offset: 0,
+    })
+    expect(aggregateItemAt(catalog, 0)).toBe(1)
+  })
+
   it('keeps confirmed rows during refresh and discards superseded refresh results', async () => {
     for (const outcome of ['ready', 'empty', 'error'] as const) {
       for (const changeQuery of [false, true]) {

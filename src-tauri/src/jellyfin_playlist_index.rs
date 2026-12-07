@@ -240,7 +240,7 @@ impl JellyfinState {
         let session = timeout_at(deadline, self.session(false))
             .await
             .map_err(timed_out)??;
-        let libraries = timeout_at(deadline, self.catalog_libraries(&session, true))
+        let libraries = timeout_at(deadline, self.catalog_libraries(&session, query.refresh))
             .await
             .map_err(timed_out)??;
         let mut verified = Vec::new();
