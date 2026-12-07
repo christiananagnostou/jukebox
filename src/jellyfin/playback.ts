@@ -2,20 +2,25 @@ import type { Song } from '~/App'
 import { captureCatalogContinuation, MAX_PLAYBACK_CONTEXT_TRACKS } from '~/services/catalog-continuation'
 import { AGGREGATE_PAGE_SIZE } from '~/services/library-client'
 
-import { jellyfinSong, type JellyfinPage, type JellyfinQuery } from './model'
+import { jellyfinSong, parseJellyfinId, type JellyfinItem, type JellyfinPage, type JellyfinQuery } from './model'
 
 /** Keep the preceding tracks for Previous. The queue reads the rest as playback approaches its end. */
 export async function loadJellyfinAlbum(
-  library: string,
-  album: string,
-  artwork: string,
+  album: Pick<JellyfinItem, 'id' | 'artwork'>,
   queryItems: (query: JellyfinQuery) => Promise<JellyfinPage>,
   cancelled: () => boolean = () => false,
-  selected?: string,
-  sourceId?: string
+  selected?: string
 ) {
-  if (!library || !album) throw new Error('This album is no longer available. Refresh the library.')
-  const query = { library, album, kind: 'tracks' as const, artist: '', search: '', ...(sourceId && { sourceId }) }
+  const identity = parseJellyfinId(album.id)
+  if (!identity) throw new Error('This album is no longer available. Refresh the library.')
+  const query = {
+    library: identity.library,
+    album: identity.item,
+    sourceId: identity.sourceId,
+    kind: 'tracks' as const,
+    artist: '',
+    search: '',
+  }
   const songs: Song[] = []
   const seen = new Set<string>()
   let total: number | undefined
@@ -39,7 +44,7 @@ export async function loadJellyfinAlbum(
       if (item.kind !== 'tracks' || seen.has(item.id)) throw new Error('The album changed while loading. Try again.')
       if (item.id === selected) index = songs.length
       seen.add(item.id)
-      songs.push(jellyfinSong(item, artwork || item.artwork))
+      songs.push(jellyfinSong(item, album.artwork || item.artwork))
     }
     if (!songs.length) throw new Error('This album has no playable songs.')
     if (index >= 0)

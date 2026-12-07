@@ -687,15 +687,31 @@ async fn load_tracks(
     Ok(tracks)
 }
 
-fn distinct_count(members: &[usize], groups: &[usize], collapse: bool) -> usize {
-    if collapse {
-        members
-            .iter()
-            .map(|&copy| groups[copy])
-            .collect::<HashSet<_>>()
-            .len()
-    } else {
-        members.len()
+struct GroupCounter {
+    collapse: bool,
+    seen: HashSet<usize>,
+}
+
+impl GroupCounter {
+    fn count<'a>(
+        &mut self,
+        mut members: impl ExactSizeIterator<Item = &'a [usize]>,
+        groups: &[usize],
+    ) -> usize {
+        if !self.collapse {
+            return members.map(<[usize]>::len).sum();
+        }
+        let Some(first) = members.next() else {
+            return 0;
+        };
+        if members.len() == 0 && first.len() <= 1 {
+            return first.len();
+        }
+        self.seen.clear();
+        for copies in std::iter::once(first).chain(members) {
+            self.seen.extend(copies.iter().map(|&copy| groups[copy]));
+        }
+        self.seen.len()
     }
 }
 
@@ -769,6 +785,10 @@ impl LibraryState {
             HashMap::new()
         };
         let mut items = Vec::with_capacity(selected.len());
+        let mut counter = GroupCounter {
+            collapse: query.collapse,
+            seen: HashSet::new(),
+        };
         for selection in selected {
             let copy = selection.primary;
             let id = index.id(query.view, selection.group).to_owned();
@@ -783,15 +803,13 @@ impl LibraryState {
                 BrowseKind::Artists => GroupedItem::Artists {
                     id,
                     name: index.copies.artists[copy].name.clone(),
-                    album_count: distinct_count(
-                        &index.artist_albums[selection.group],
+                    album_count: counter.count(
+                        std::iter::once(index.artist_albums[selection.group].as_slice()),
                         &index.album_groups,
-                        query.collapse,
                     ),
-                    track_count: distinct_count(
-                        &index.artist_tracks[selection.group],
+                    track_count: counter.count(
+                        std::iter::once(index.artist_tracks[selection.group].as_slice()),
                         &index.track_groups,
-                        query.collapse,
                     ),
                 },
                 BrowseKind::Albums => {
@@ -801,11 +819,6 @@ impl LibraryState {
                         .iter()
                         .map(|&track| &index.copies.tracks[track])
                         .find(|track| !track.artwork.is_empty());
-                    let track_members = selection
-                        .members()
-                        .iter()
-                        .flat_map(|&copy| index.copies.albums[copy].tracks.iter().copied())
-                        .collect::<Vec<_>>();
                     GroupedItem::Albums {
                         id,
                         name: album.name.clone(),
@@ -817,10 +830,12 @@ impl LibraryState {
                                 .iter()
                                 .find_map(|&copy| index.copies.albums[copy].year)
                         }),
-                        track_count: distinct_count(
-                            &track_members,
+                        track_count: counter.count(
+                            selection
+                                .members()
+                                .iter()
+                                .map(|&copy| index.copies.albums[copy].tracks.as_slice()),
                             &index.track_groups,
-                            query.collapse,
                         ),
                         copies: members(),
                         cover: (!mobile)
@@ -900,4 +915,47 @@ pub(crate) async fn query_grouped_catalog(
         }
     }
     Ok(page)
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::GroupCounter;
+
+    #[test]
+    fn count_is_independent_of_album_copy_boundaries() {
+        let groups = [2, 1, 2, 0];
+        let mut collapsed = GroupCounter {
+            collapse: true,
+            seen: Default::default(),
+        };
+        let mut expanded = GroupCounter {
+            collapse: false,
+            seen: Default::default(),
+        };
+        assert_eq!(collapsed.count(std::iter::empty(), &groups), 0);
+        assert_eq!(expanded.count(std::iter::empty(), &groups), 0);
+        for len in 0..=5 {
+            for mut digits in 0..4usize.pow(len) {
+                let copies: Vec<_> = (0..len)
+                    .map(|_| {
+                        let copy = digits % 4;
+                        digits /= 4;
+                        copy
+                    })
+                    .collect();
+                let mut unique: Vec<_> = copies.iter().map(|&copy| groups[copy]).collect();
+                unique.sort_unstable();
+                unique.dedup();
+                let single = std::iter::once(copies.as_slice());
+                assert_eq!(collapsed.count(single.clone(), &groups), unique.len());
+                assert_eq!(expanded.count(single, &groups), copies.len());
+                for split in 0..=copies.len() {
+                    let (left, right) = copies.split_at(split);
+                    let members = [left, &[], right];
+                    assert_eq!(collapsed.count(members.into_iter(), &groups), unique.len());
+                    assert_eq!(expanded.count(members.into_iter(), &groups), copies.len());
+                }
+            }
+        }
+    }
 }

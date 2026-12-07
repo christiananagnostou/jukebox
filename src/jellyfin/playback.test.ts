@@ -5,8 +5,10 @@ import { readCatalogContinuation } from '~/services/catalog-continuation'
 import type { JellyfinItem, JellyfinQuery } from './model'
 import { loadJellyfinAlbum } from './playback'
 
+const album = { id: 'jf_1234567890abcdef1234567890abcdef_a1_ab' }
+const cover = { ...album, artwork: 'cover' }
 const track = (index: number): JellyfinItem => ({
-  id: `jf_1234567890abcdef_a1_${index.toString(16)}`,
+  id: `jf_1234567890abcdef1234567890abcdef_a1_${index.toString(16)}`,
   name: `Track ${index}`,
   kind: 'tracks',
   album: 'Synthetic album',
@@ -26,7 +28,7 @@ describe('Jellyfin album playback', () => {
     for (const total of [1, 31, 99, 100, 101, 199, 200, 205, 305])
       for (const index of new Set([0, Math.floor(total / 2), total - 1])) {
         const fetch = reader(total)
-        const seed = (await loadJellyfinAlbum('a1', 'ab', 'cover', fetch, () => false, track(index).id, 'source'))!
+        const seed = (await loadJellyfinAlbum(cover, fetch, () => false, track(index).id))!
         expect(seed.index).toBe(index)
         expect(fetch).toHaveBeenCalledTimes(1 + Math.floor(index / 100))
         expect(seed.songs.every((song) => song.visualsPath === 'cover')).toBe(true)
@@ -42,7 +44,7 @@ describe('Jellyfin album playback', () => {
         for (const [query] of fetch.mock.calls)
           expect(query).toMatchObject({
             library: 'a1',
-            sourceId: 'source',
+            sourceId: 'jf_1234567890abcdef1234567890abcdef_a1',
             album: 'ab',
             artist: '',
             search: '',
@@ -50,35 +52,37 @@ describe('Jellyfin album playback', () => {
           })
       }
   })
+  it('keeps legacy session IDs readable without assigning them an account identity', async () => {
+    const fetch = reader(1)
+    await loadJellyfinAlbum({ id: 'jf_1234567890abcdef_a1_ab' }, fetch)
+    expect(fetch.mock.calls[0][0]).toMatchObject({ library: 'a1', album: 'ab' })
+    expect(fetch.mock.calls[0][0].sourceId).toBeUndefined()
+  })
   it('starts Play album with one page, uses a track cover when needed, and rejects a missing selection', async () => {
     const fetch = reader(305)
-    const seed = await loadJellyfinAlbum('a1', 'ab', 'cover', fetch)
+    const seed = await loadJellyfinAlbum(cover, fetch)
     expect(seed).toMatchObject({ index: 0, continuation: { offset: 100, total: 305 } })
     expect(fetch).toHaveBeenCalledTimes(1)
     const item = { ...track(0), artwork: 'track-cover' }
-    expect(
-      (await loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [item], total: 1 })))?.songs[0].visualsPath
-    ).toBe(item.artwork)
-    await expect(loadJellyfinAlbum('a1', 'ab', '', reader(3), () => false, 'missing')).rejects.toThrow(
-      'no longer in the album'
+    expect((await loadJellyfinAlbum(album, async () => ({ items: [item], total: 1 })))?.songs[0].visualsPath).toBe(
+      item.artwork
     )
+    await expect(loadJellyfinAlbum(album, reader(3), () => false, 'missing')).rejects.toThrow('no longer in the album')
   })
   it('rejects empty, incomplete, duplicate, oversized and changing album orders', async () => {
-    await expect(loadJellyfinAlbum('a1', 'ab', '', reader(0))).rejects.toThrow('no playable')
-    await expect(loadJellyfinAlbum('a1', 'ab', '', reader(10001))).rejects.toThrow('10,000')
+    await expect(loadJellyfinAlbum(album, reader(0))).rejects.toThrow('no playable')
+    await expect(loadJellyfinAlbum(album, reader(10001))).rejects.toThrow('10,000')
     for (const page of [
       { items: [track(0)], total: 2 },
       { items: [track(0), track(0)], total: 2 },
       { items: [track(0)], total: 0 },
     ])
-      await expect(loadJellyfinAlbum('a1', 'ab', '', async () => page)).rejects.toThrow('changed')
+      await expect(loadJellyfinAlbum(album, async () => page)).rejects.toThrow('changed')
     for (const patch of [{ total: 103 }, { revision: 4 }]) {
       const fetch = reader(102)
       await expect(
         loadJellyfinAlbum(
-          'a1',
-          'ab',
-          '',
+          album,
           async (q) => ({ ...(await fetch(q)), ...(q.offset && patch) }),
           () => false,
           track(101).id
@@ -92,12 +96,12 @@ describe('Jellyfin album playback', () => {
       cancelled = true
       return { items: [track(0)], total: 1 }
     })
-    expect(await loadJellyfinAlbum('a1', 'ab', '', fetch, () => cancelled)).toBeUndefined()
+    expect(await loadJellyfinAlbum(album, fetch, () => cancelled)).toBeUndefined()
     const failed = vi.fn(async () => {
       throw new Error('Sign in again.')
     })
-    await expect(loadJellyfinAlbum('', 'ab', '', failed)).rejects.toThrow('no longer available')
+    await expect(loadJellyfinAlbum({ id: 'ab' }, failed)).rejects.toThrow('no longer available')
     expect(failed).not.toHaveBeenCalled()
-    await expect(loadJellyfinAlbum('a1', 'ab', '', failed)).rejects.toThrow('Sign in again')
+    await expect(loadJellyfinAlbum(album, failed)).rejects.toThrow('Sign in again')
   })
 })

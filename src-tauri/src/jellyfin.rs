@@ -272,6 +272,11 @@ pub struct MusicLibrary {
     pub name: String,
     pub source_id: String,
 }
+enum ArtistFilter<'a> {
+    Include(&'a str),
+    Exclude(&'a str),
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MusicQuery {
@@ -1237,7 +1242,14 @@ impl JellyfinState {
         {
             Self::search_music_items(s, &query, desktop, item_type).await?
         } else {
-            Self::browse_items(s, &query, desktop, item_type, None, None).await?
+            Self::browse_items(
+                s,
+                &query,
+                desktop,
+                item_type,
+                ArtistFilter::Include(&query.artist),
+            )
+            .await?
         };
         Ok(MusicPage {
             items: result
@@ -1262,8 +1274,14 @@ impl JellyfinState {
             limit: MAX_SEARCH_ARTISTS,
             ..query.clone()
         };
-        let matches =
-            Self::browse_items(s, &artist_query, false, "MusicArtist", None, None).await?;
+        let matches = Self::browse_items(
+            s,
+            &artist_query,
+            false,
+            "MusicArtist",
+            ArtistFilter::Include(&query.artist),
+        )
+        .await?;
         let artist_ids = matches
             .items
             .into_iter()
@@ -1271,7 +1289,14 @@ impl JellyfinState {
             .collect::<Vec<_>>()
             .join(",");
         if artist_ids.is_empty() {
-            return Self::browse_items(s, query, desktop, item_type, None, None).await;
+            return Self::browse_items(
+                s,
+                query,
+                desktop,
+                item_type,
+                ArtistFilter::Include(&query.artist),
+            )
+            .await;
         }
 
         // The credit filter and its inverse partition the results, including titles that
@@ -1280,12 +1305,23 @@ impl JellyfinState {
             search: String::new(),
             ..query.clone()
         };
-        let credit_page =
-            Self::browse_items(s, &by_credit, desktop, item_type, Some(&artist_ids), None);
+        let credit_page = Self::browse_items(
+            s,
+            &by_credit,
+            desktop,
+            item_type,
+            ArtistFilter::Include(&artist_ids),
+        );
         let (mut credits, titles) = if query.offset == 0 {
             tokio::try_join!(
                 credit_page,
-                Self::browse_items(s, query, desktop, item_type, None, Some(&artist_ids))
+                Self::browse_items(
+                    s,
+                    query,
+                    desktop,
+                    item_type,
+                    ArtistFilter::Exclude(&artist_ids)
+                )
             )?
         } else {
             let credits = credit_page.await?;
@@ -1294,9 +1330,14 @@ impl JellyfinState {
                 limit: (query.limit - credits.items.len() as u32).max(1),
                 ..query.clone()
             };
-            let titles =
-                Self::browse_items(s, &title_query, desktop, item_type, None, Some(&artist_ids))
-                    .await?;
+            let titles = Self::browse_items(
+                s,
+                &title_query,
+                desktop,
+                item_type,
+                ArtistFilter::Exclude(&artist_ids),
+            )
+            .await?;
             (credits, titles)
         };
         let remaining = query.limit as usize - credits.items.len();
@@ -1314,8 +1355,7 @@ impl JellyfinState {
         query: &MusicQuery,
         desktop: bool,
         item_type: &str,
-        artist_ids: Option<&str>,
-        excluded_artist_ids: Option<&str>,
+        artists: ArtistFilter<'_>,
     ) -> Result<Items, JellyfinError> {
         let (path, item_types) = if item_type == "MusicArtist" {
             ("Artists", "Audio")
@@ -1349,13 +1389,11 @@ impl JellyfinState {
         if !query.album.is_empty() {
             request = request.query(&[("AlbumIds", &query.album)]);
         }
-        let artist_ids = artist_ids.unwrap_or(&query.artist);
-        if !artist_ids.is_empty() {
-            request = request.query(&[("ArtistIds", artist_ids)]);
-        }
-        if let Some(excluded) = excluded_artist_ids {
-            request = request.query(&[("ExcludeArtistIds", excluded)]);
-        }
+        request = match artists {
+            ArtistFilter::Include("") => request,
+            ArtistFilter::Include(ids) => request.query(&[("ArtistIds", ids)]),
+            ArtistFilter::Exclude(ids) => request.query(&[("ExcludeArtistIds", ids)]),
+        };
         let result: Items = json(request).await?;
         // Fail closed on a server ignoring the requested type instead of hiding mixed data in UI.
         if result.items.len() > query.limit as usize

@@ -19,7 +19,7 @@ import {
   type JellyfinPlaylistDetail,
 } from './model'
 
-type BrowseScope = Omit<JellyfinQuery, 'offset' | 'limit'>
+type BrowseScope = Omit<JellyfinQuery, 'offset' | 'limit'> & { destination?: JellyfinDestination }
 type FetchPage = (query: JellyfinQuery) => Promise<JellyfinPage>
 type FetchCollection = (destination: JellyfinDestination) => Promise<JellyfinItem>
 
@@ -28,8 +28,25 @@ const MAX_CACHED_COLLECTIONS = 36
 const MAX_PREFETCHES = 2
 const CACHE_LIFETIME_MS = 5 * 60_000
 
-function queryScope({ library, sourceId, descending, kind, search, album, artist }: BrowseScope): BrowseScope {
-  return { library, sourceId, descending, kind, search: search.trim(), album, artist }
+function queryScope({
+  library,
+  sourceId,
+  destination,
+  descending,
+  kind,
+  search,
+  album,
+  artist,
+}: BrowseScope): BrowseScope {
+  return {
+    library,
+    sourceId: sourceId ?? parseJellyfinId(destination?.id)?.sourceId,
+    descending,
+    kind,
+    search: search.trim(),
+    album,
+    artist,
+  }
 }
 
 export function jellyfinScopeKey(scope: BrowseScope): string {
@@ -55,18 +72,11 @@ export function jellyfinPageFetcher(
   const context = queryScope(scope)
   return async ({ offset, limit }) => {
     const page = await queryItems({ ...context, offset, limit })
-    return jellyfinOffsetPage(page, (item) => item)
+    const { revision, items, total } = page
+    return revision === undefined
+      ? { kind: 'live', total, items, itemIds: items.map(({ id }) => id), indexing: page.indexing }
+      : { revision, total, items }
   }
-}
-
-export function jellyfinOffsetPage<Item>(
-  page: JellyfinPage,
-  mapItem: (item: JellyfinItem) => Item
-): AggregatePage<Item> | LiveOffsetPage<Item> {
-  const items = page.items.map(mapItem)
-  return page.revision === undefined
-    ? { kind: 'live', total: page.total, items, itemIds: page.items.map(({ id }) => id), indexing: page.indexing }
-    : { revision: page.revision, total: page.total, items }
 }
 
 type CachedPage = {
@@ -249,6 +259,7 @@ export class JellyfinBrowseCache {
       if (this.prefetching.get(key) !== request) return
       await this.load({
         library: identity.library,
+        sourceId: identity.sourceId,
         kind: destination.kind === 'album' ? 'tracks' : 'albums',
         album: destination.kind === 'album' ? identity.item : '',
         artist: destination.kind === 'artist' ? identity.item : '',

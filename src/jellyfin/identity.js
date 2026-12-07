@@ -6,6 +6,7 @@ export function parseJellyfinId(id) {
   return {
     binding: match[1].length === 32 ? /** @type {const} */ ('account') : /** @type {const} */ ('legacySession'),
     key: match[1],
+    sourceId: match[1].length === 32 ? id.slice(0, id.lastIndexOf('_')) : undefined,
     library: match[2],
     item: match[3],
   }

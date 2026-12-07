@@ -9,7 +9,7 @@ import { useGroupedCatalog } from '~/hooks/useGroupedCatalog'
 import { aggregateItemAt } from '~/services/library-client'
 import { libraryDestinationHref } from '~/services/library-destination'
 
-import { BrowseRow, BROWSE_ROW_HEIGHT } from './BrowseRow'
+import { ArtistRow, ARTIST_ROW_HEIGHT } from './ArtistRow'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
 
@@ -33,33 +33,22 @@ export const CatalogArtists = component$(() => {
     <section class="source-browse-full">
       <PageToolbar title="Artists" items={state.metadata ? { count: total.value, unit: 'artist' } : undefined} />
       <LibraryScopeNotice />
-      <GroupedCatalogFeedback
-        error={state.error}
-        onRetry$={refresh}
-        pending={state.status === 'loading'}
-        indexing={state.indexing}
-        unavailable={state.metadata?.sourceUnavailable}
-        count={total.value}
-        noun="artists"
-        search={query.value.q}
-      />
+      <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
       <div class="min-h-0 flex-1" role="region" aria-label="Music artists">
         <VirtualList
           numItems={total.value}
-          itemHeight={BROWSE_ROW_HEIGHT}
+          itemHeight={ARTIST_ROW_HEIGHT}
           onRangeChange={loadRange}
           scrollToRow={cursor.value}
           renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
             const item = aggregateItemAt(state, index)
-            if (item?.kind !== 'artists') return <div style={{ ...style, height: `${BROWSE_ROW_HEIGHT}px` }} />
+            if (item?.kind !== 'artists') return <div style={{ ...style, height: `${ARTIST_ROW_HEIGHT}px` }} />
             return (
-              <BrowseRow
+              <ArtistRow
                 key={item.id}
                 label={item.name}
-                ariaLabel={`Open artist ${item.name}`}
                 count={item.trackCount}
                 selected={cursor.value === index}
-                cursor={cursor.value === index}
                 style={style}
                 href={artistHref(item.id)}
               />

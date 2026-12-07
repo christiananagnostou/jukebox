@@ -1,6 +1,30 @@
 import { expect, test } from '@playwright/test'
 import { mockDesktop, recordedCalls } from './fixtures'
 
+test('a local artist link finds and plays albums through the local library', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, searchMetadata: true })
+  await page.goto('/artists/view/#artist=Alina+Verdan')
+  const region = page.getByRole('region', { name: 'Artist albums' })
+  const first = region.getByRole('link', { name: 'Open album First Light', exact: true })
+  const second = region.getByRole('link', { name: 'Open album Night Sky', exact: true })
+  await expect(first).toBeVisible()
+  await expect(second).toBeVisible()
+  await expect(first).toHaveAttribute('href', '/albums/view/#artist=Alina+Verdan&album=First+Light')
+  const search = page.getByRole('searchbox')
+  await search.fill('missing')
+  await expect(region.getByText('No albums match your search.')).toBeVisible()
+  await search.fill('Night')
+  await expect(first).toHaveCount(0)
+  await expect(second).toBeVisible()
+  await region.getByRole('button', { name: 'Play Night Sky by Alina Verdan' }).click()
+  await expect(page.getByRole('region', { name: 'Now playing' }).getByRole('heading', { name: 'Drift' })).toBeVisible()
+  const calls = await recordedCalls(page)
+  const reads = calls.filter(({ command }) => command === 'query_albums')
+  expect(reads.every(({ args }) => (args.query as { artist: string }).artist === 'Alina Verdan')).toBe(true)
+  expect(reads.map(({ args }) => (args.query as { q: string }).q)).toEqual(['', 'missing', 'Night'])
+  expect(calls.filter(({ command }) => command === 'jellyfin_query')).toHaveLength(0)
+})
+
 test('opens the only folder path and preserves lazy rows, keyboard navigation, and manual collapse', async ({ page }) => {
   await mockDesktop(page)
   await page.goto('/storage/')

@@ -9,7 +9,6 @@ import { aggregateItemAt, type AggregateCatalogState } from '~/services/library-
 export const JellyfinSongTable = component$<{
   label: string
   catalog: AggregateCatalogState<JellyfinItem>
-  selectedIndex?: number
   initialScrollTop?: number
   onScrollPositionChange$?: QRL<(top: number) => void>
   onRangeChange$: QRL<(start: number, end: number) => void>
@@ -22,7 +21,6 @@ export const JellyfinSongTable = component$<{
     <SongTable
       label={view.label}
       count={view.catalog.total}
-      scrollToRow={view.selectedIndex}
       initialScrollTop={view.initialScrollTop}
       onScrollPositionChange={view.onScrollPositionChange$}
       onRangeChange={view.onRangeChange$}
@@ -36,7 +34,6 @@ export const JellyfinSongTable = component$<{
             style={style}
             song={jellyfinSong(item)}
             playing={store.playback.current?.id === item.id}
-            selected={view.selectedIndex === index}
             onPlay$={$(() => view.onPlay$(item, index))}
             onQueue$={$(async () => {
               try {

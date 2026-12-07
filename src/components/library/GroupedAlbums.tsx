@@ -48,12 +48,9 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
         {props.collection ? (
           <GroupedCollectionHeader
             collection={props.collection}
-            revision={state.revision}
-            heading={state.metadata?.collection}
+            state={state}
             query={query.value}
             sources={sources.value}
-            count={total.value}
-            loading={state.status === 'loading'}
             onView$={props.onView$}
           />
         ) : (
@@ -62,16 +59,7 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
             <LibraryScopeNotice />
           </>
         )}
-        <GroupedCatalogFeedback
-          error={state.error}
-          onRetry$={refresh}
-          pending={state.status === 'loading'}
-          indexing={state.indexing}
-          unavailable={state.metadata?.sourceUnavailable}
-          count={total.value}
-          noun="albums"
-          search={query.value.q}
-        />
+        <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
         <AlbumGrid
           key={state.metadata?.query.q ?? ''}
           count={total.value || (state.status === 'loading' ? 12 : 0)}

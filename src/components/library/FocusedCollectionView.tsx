@@ -33,10 +33,9 @@ import {
   type LocalLibraryDestination,
 } from '~/services/library-destination'
 import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
-import { LOCAL_SOURCE } from '~/services/music-sources'
 
-import { CatalogAlbums } from './CatalogAlbums'
 import { ArtistViewToggle, CollectionPlay, type ArtistView } from './CollectionControls'
+import { LocalArtistAlbums } from './LocalArtistAlbums'
 import { MusicSourceIcon } from './MusicSourceIcon'
 import { SongRow } from './SongRow'
 import { SongTable } from './SongTable'
@@ -66,7 +65,6 @@ export default component$<FocusedCollectionViewProps>((props) => {
   const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
   const actionError = useSignal('')
   const view = useSignal<ArtistView>('albums')
-  const viewAlbums = useComputed$(() => props.destination.kind === 'artist' && view.value === 'albums')
   const headerSong = useComputed$(() => librarySongAt(catalog, 0))
   const label = useComputed$(() => libraryDestinationLabel(props.destination))
   const artistHref = useComputed$(() =>
@@ -257,8 +255,8 @@ export default component$<FocusedCollectionViewProps>((props) => {
         </div>
       )}
 
-      {viewAlbums.value ? (
-        <CatalogAlbums source={LOCAL_SOURCE} artist={props.destination.artist} search={term.value.trim()} />
+      {props.destination.kind === 'artist' && view.value === 'albums' ? (
+        <LocalArtistAlbums artist={props.destination.artist} search={term.value.trim()} />
       ) : (
         <>
           <div class="flex min-h-0 flex-1 flex-col">

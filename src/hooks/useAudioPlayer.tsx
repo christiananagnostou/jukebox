@@ -1,11 +1,10 @@
 import { $, noSerialize, useSignal, useVisibleTask$, type NoSerialize, type QRL } from '@builder.io/qwik'
 
 import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
-import { jellyfinSong, parseJellyfinId } from '~/jellyfin/model'
+import { parseJellyfinId } from '~/jellyfin/model'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
 import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
-import { jellyfinResolveTracks, subscribeJellyfinSession } from '~/services/jellyfin'
-import { resolvePlaybackTracks } from '~/services/library-client'
+import { subscribeJellyfinSession } from '~/services/jellyfin'
 import { bindPlaybackMediaActions, syncPlaybackMediaSession } from '~/services/media-session'
 import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
 import { invoke } from '~/services/native-command'
@@ -16,7 +15,7 @@ import {
   type PlaybackSelection,
   type PlaybackSnapshot,
 } from '~/services/playback-client'
-import { PlaybackMetadata, REMOTE_PLAYBACK_BATCH_SIZE, type ResolvePlaybackTracks } from '~/services/playback-metadata'
+import { PlaybackMetadata, REMOTE_PLAYBACK_BATCH_SIZE } from '~/services/playback-metadata'
 import {
   commitPlaybackView,
   PLAYBACK_ACCESS_ERROR_MESSAGE,
@@ -198,13 +197,16 @@ export function createPlaybackController(
   transport: AudioTransport,
   resolveSource: SourceResolver,
   bridge: PlaybackBridge,
-  createQueueId: QueueIdFactory = defaultQueueId,
-  resolveTracks: ResolvePlaybackTracks = resolvePlaybackTracks,
-  resolveRemoteTracks: ResolvePlaybackTracks = async (trackIds) =>
-    (await jellyfinResolveTracks(trackIds)).map((item) => jellyfinSong(item)),
-  readContinuation = readCatalogContinuation
+  {
+    createQueueId = defaultQueueId,
+    metadata = new PlaybackMetadata(),
+    readContinuation = readCatalogContinuation,
+  }: {
+    createQueueId?: QueueIdFactory
+    metadata?: PlaybackMetadata
+    readContinuation?: typeof readCatalogContinuation
+  } = {}
 ): PlaybackController {
-  const metadata = new PlaybackMetadata(resolveTracks, resolveRemoteTracks)
   const initialContext = store.playback.context
   metadata.remember(initialContext.flatMap((track) => playbackSong(track) ?? []))
   let projectedContext = initialContext

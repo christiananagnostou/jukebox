@@ -10,6 +10,7 @@ import type {
   PlaybackPositionState,
   PlaybackSnapshot,
 } from '~/services/playback-client'
+import { PlaybackMetadata } from '~/services/playback-metadata'
 import { createPlaybackViewState, playbackSong, readyPlaybackTrack } from '~/services/playback-view'
 
 import {
@@ -388,16 +389,12 @@ function setup(store = playbackStore()): {
   const bridge = new FakePlaybackBridge()
   const transport = new FakeAudioTransport()
   let nextQueueId = 0
-  const controller = createPlaybackController(
-    store,
-    transport,
-    async (track) => `asset:${track.path}`,
-    bridge,
-    () => {
+  const controller = createPlaybackController(store, transport, async (track) => `asset:${track.path}`, bridge, {
+    createQueueId: () => {
       nextQueueId += 1
       return `entry-${nextQueueId}`
-    }
-  )
+    },
+  })
   return { bridge, controller, store, transport }
 }
 
@@ -442,16 +439,9 @@ describe('native-backed playback controller', () => {
           await held.promise
           return { state: 'page', songs: [next] }
         })
-        const controller = createPlaybackController(
-          store,
-          transport,
-          async (track) => track.path,
-          bridge,
-          undefined,
-          undefined,
-          undefined,
-          read
-        )
+        const controller = createPlaybackController(store, transport, async (track) => track.path, bridge, {
+          readContinuation: read,
+        })
         await controller.playSelection(() => ({
           songs: [first],
           index: 0,
@@ -510,14 +500,9 @@ describe('native-backed playback controller', () => {
       const bridge = new FakePlaybackBridge(snapshot)
       const store = playbackStore()
       const transport = new FakeAudioTransport()
-      const controller = createPlaybackController(
-        store,
-        transport,
-        async (track) => track.path,
-        bridge,
-        undefined,
-        async (ids) => ids.map((id) => song(id))
-      )
+      const controller = createPlaybackController(store, transport, async (track) => track.path, bridge, {
+        metadata: new PlaybackMetadata(async (ids) => ids.map((id) => song(id))),
+      })
       await controller.initialize()
       expect(transport.playCalls).toBe(0)
       for (const selection of [...snapshot.history].reverse()) {
@@ -705,17 +690,12 @@ describe('native-backed playback controller', () => {
     const bridge = new FakePlaybackBridge(snapshot)
     const transport = new FakeAudioTransport()
     const resolvedIds: string[][] = []
-    const controller = createPlaybackController(
-      store,
-      transport,
-      async (track) => `asset:${track.path}`,
-      bridge,
-      undefined,
-      async (trackIds) => {
+    const controller = createPlaybackController(store, transport, async (track) => `asset:${track.path}`, bridge, {
+      metadata: new PlaybackMetadata(async (trackIds) => {
         resolvedIds.push(trackIds)
         return trackIds.map((trackId) => song(trackId))
-      }
-    )
+      }),
+    })
 
     await controller.initialize()
 
@@ -763,15 +743,9 @@ describe('native-backed playback controller', () => {
         return [remote]
       })
       const lookupLocal = vi.fn(async () => [local])
-      const controller = createPlaybackController(
-        store,
-        transport,
-        async (track) => track.path,
-        bridge,
-        undefined,
-        lookupLocal,
-        lookupRemote
-      )
+      const controller = createPlaybackController(store, transport, async (track) => track.path, bridge, {
+        metadata: new PlaybackMetadata(lookupLocal, lookupRemote),
+      })
 
       await controller.initialize()
       expect(lookupLocal).toHaveBeenCalledExactlyOnceWith([local.id])
@@ -820,15 +794,9 @@ describe('native-backed playback controller', () => {
       })
       .mockRejectedValueOnce({ code: 'disconnected' })
       .mockResolvedValueOnce([remote])
-    const controller = createPlaybackController(
-      store,
-      transport,
-      async (track) => track.path,
-      bridge,
-      undefined,
-      async () => [],
-      resolveRemote
-    )
+    const controller = createPlaybackController(store, transport, async (track) => track.path, bridge, {
+      metadata: new PlaybackMetadata(async () => [], resolveRemote),
+    })
 
     await controller.initialize()
     controller.invalidateRemoteMetadata()
@@ -863,9 +831,7 @@ describe('native-backed playback controller', () => {
       new FakeAudioTransport(),
       async (track) => track.path,
       new FakePlaybackBridge(snapshot),
-      undefined,
-      local,
-      lookupRemote
+      { metadata: new PlaybackMetadata(local, lookupRemote) }
     )
 
     await controller.initialize()
@@ -959,8 +925,7 @@ describe('native-backed playback controller', () => {
         throw new Error('/private/path/missing.flac')
       },
       bridge,
-      undefined,
-      async (trackIds) => trackIds.map((trackId) => song(trackId))
+      { metadata: new PlaybackMetadata(async (trackIds) => trackIds.map((trackId) => song(trackId))) }
     )
 
     await controller.initialize()
@@ -988,8 +953,7 @@ describe('native-backed playback controller', () => {
         throw new PlaybackSourceAccessError()
       },
       new FakePlaybackBridge(snapshot),
-      undefined,
-      async (trackIds) => trackIds.map((trackId) => song(trackId))
+      { metadata: new PlaybackMetadata(async (trackIds) => trackIds.map((trackId) => song(trackId))) }
     )
 
     await controller.initialize()
@@ -1007,8 +971,7 @@ describe('native-backed playback controller', () => {
       new FakeAudioTransport(),
       async (track) => track.path,
       new FakePlaybackBridge(snapshot),
-      undefined,
-      async () => []
+      { metadata: new PlaybackMetadata(async () => []) }
     )
 
     await controller.initialize()
@@ -1147,7 +1110,7 @@ describe('native-backed playback controller', () => {
         return `asset:${track.path}`
       },
       bridge,
-      () => 'blocked-entry'
+      { createQueueId: () => 'blocked-entry' }
     )
     await controller.initialize()
     await controller.playSong(current, 0)
