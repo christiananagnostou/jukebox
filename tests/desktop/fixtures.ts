@@ -31,6 +31,7 @@ type DesktopFixtureOptions = {
   mixedCollections?: boolean
   holdFavoriteRating?: boolean
   failPlaylistTrackLookupOnce?: boolean
+  partialPlaylistSearchOnce?: boolean
   failPlaylistPermissionOnce?: boolean
   providerPlaylistSize?: number
   albumSize?: number
@@ -45,6 +46,7 @@ type DesktopFixtureOptions = {
   jellyfinDurationMs?: number
   truncatedJellyfinLoads?: number
   searchMetadata?: boolean
+  holdSearchTerm?: string
   folderTimeout?: boolean
   groupedCopies?: boolean
 }
@@ -262,7 +264,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       })
       if (definition.sort === 'title') matches.sort((a, b) => a.title.localeCompare(b.title))
       if (definition.direction === 'desc') matches.reverse()
-      const limited = matches.slice(0, definition.resultLimit)
+      const limited = matches
+        .slice(0, definition.resultLimit)
+        .filter((song) => !query.q || matchesMetadata(query.q, song.title, song.artist, song.album))
       return {
         items: limited
           .slice(query.offset, query.offset + query.limit)
@@ -529,8 +533,13 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               (!collection || remoteCollection || options.groupedCopies) &&
               !collection?.copyId?.startsWith('local-')
             const localEnabled = includesLocal && !collection?.copyId?.startsWith('jf_')
-            if (holdFirstSourceQuery && includesRemote && !collection) {
+            if (
+              (holdFirstSourceQuery || (options.holdSearchTerm && options.holdSearchTerm === q)) &&
+              includesRemote &&
+              !collection
+            ) {
               holdFirstSourceQuery = false
+              options.holdSearchTerm = undefined
               await new Promise<void>((resolve) => {
                 ;(window as FixtureWindow).finishSourceQuery = resolve
               })
@@ -675,6 +684,23 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
             return { total: list.length, items: list }
           }
+          case 'search_jellyfin_playlist_contents': {
+            if (!connected) throw { code: 'disconnected' }
+            if (args.playlistId && options.partialPlaylistSearchOnce) {
+              options.partialPlaylistSearchOnce = false
+              return { counts: {}, trackIds: [], incomplete: true }
+            }
+            const ids = providerEntries.flatMap((entry) => {
+              if (!entry.trackId) return []
+              const t = providerTrack(entry.trackId)
+              return matchesMetadata(String(args.q), t.name, t.artist, t.album) ? [t.id] : []
+            })
+            return {
+              counts: { [providerPlaylistId]: ids.length },
+              trackIds: args.playlistId ? [...new Set(ids)] : [],
+              incomplete: false,
+            }
+          }
           case 'get_jellyfin_playlist_tracks': {
             if (!connected) throw { code: 'disconnected' }
             if (failPlaylistTrackLookupOnce) {
@@ -768,7 +794,19 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           }
           case 'list_playlists': {
             if (!mixedPlaylists) return emptyPage
-            const { sourceIds, q } = args.query as { sourceIds?: string[]; q?: string }
+            const { sourceIds, q, jellyfinSources } = args.query as {
+              sourceIds?: string[]
+              q?: string
+              jellyfinSources?: string[]
+            }
+            const matchingTracks = q
+              ? authored.filter((entry) => {
+                  if (sourceIds && !sourceIds.includes(entry.sourceId)) return false
+                  if (entry.sourceId === 'local') return matchesMetadata(q, entry.title, entry.artist, entry.album)
+                  const t = providerTrack(entry.songId)
+                  return jellyfinSources?.includes(entry.sourceId) && matchesMetadata(q, t.name, t.artist, t.album)
+                }).length
+              : 0
             const lists = [
               ...createdPlaylists,
               {
@@ -802,7 +840,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 : []),
             ].filter(
               (list) =>
-                (!q || list.name.toLowerCase().includes(q.toLowerCase())) &&
+                (!q ||
+                  list.name.toLowerCase().includes(q.toLowerCase()) ||
+                  (list.id === fixturePlaylistId && matchingTracks > 0)) &&
                 (!sourceIds || !list.entryCount || sourceIds.some((id) => list.sourceIds.includes(id)))
             )
             return {
@@ -810,11 +850,15 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 id,
                 name,
                 entryCount,
+                matchingTracks: id === fixturePlaylistId ? matchingTracks : 0,
                 kind: smartLists.has(id) ? 'smart' : 'manual',
                 createdAt: now,
                 updatedAt: now,
               })),
               total: lists.length,
+              metadata: q
+                ? { favorites: matchingTracks, recently_played: 0, most_played: 0, never_played: 0 }
+                : undefined,
             }
           }
           case 'get_smart_playlist':
@@ -847,10 +891,15 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               (entry) =>
                 !q ||
                 (entry.sourceId === 'local'
-                  ? entry.title.toLowerCase().includes(q.toLowerCase())
+                  ? matchesMetadata(q, entry.title, entry.artist, entry.album)
                   : connected &&
                     jellyfinSources?.includes(fixtureSourceId) &&
-                    'track 1 fixture artist'.includes(q.toLowerCase()))
+                    matchesMetadata(
+                      q,
+                      providerTrack(entry.songId).name,
+                      providerTrack(entry.songId).artist,
+                      providerTrack(entry.songId).album
+                    ))
             )
             return { items: entries.slice(offset, offset + limit), total: entries.length }
           }
@@ -940,6 +989,13 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           }
           case 'query_storage': {
+            const folderTerm = (args.query as { q: string }).q
+            if (
+              options.searchMetadata &&
+              folderTerm &&
+              !localSearchTracks.some((t) => matchesMetadata(folderTerm, t.title, t.artist, t.album))
+            )
+              return emptyPage
             const { rootId, parent, offset, limit } = args.query as {
               rootId?: number
               parent: string

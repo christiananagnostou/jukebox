@@ -77,6 +77,7 @@ const Harness = component$(() => {
     playback: { current: null },
     sorting: 'default',
     catalogSearch: '',
+    pendingSearches: {},
     searchTerms: {},
     settings: { collapseDuplicateCopies: true },
   } as unknown as Store)

@@ -66,7 +66,7 @@ export default component$<{
             </Link>
           </p>
         )}
-        {catalog.access.value === 'checking' && (
+        {catalog.access.value === 'checking' && !catalog.search.value.trim() && (
           <PlaylistPending text="Waiting for Jellyfin. Check for a system sign-in prompt." delay={2000}>
             <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
               Connection settings
@@ -75,13 +75,15 @@ export default component$<{
         )}
         {catalog.total.value === 0 &&
           (catalog.pending.value
-            ? !props.refreshing && catalog.access.value !== 'checking' && <PlaylistPending text="Loading playlists…" />
+            ? !catalog.search.value &&
+              !props.refreshing &&
+              catalog.access.value !== 'checking' && <PlaylistPending text="Loading playlists…" />
             : !catalog.saved.error &&
               !catalog.serverError.value &&
               catalog.access.value !== 'signIn' && (
                 <p class="playlist-index-message">
                   {catalog.search.value.trim() || props.filtered
-                    ? 'No playlists match.'
+                    ? 'No saved playlists match.'
                     : 'Create a playlist to collect tracks for later.'}
                 </p>
               ))}
@@ -102,13 +104,16 @@ export default component$<{
               if (!playlist) return <div style={style} />
               const fromServer = playlist.kind === 'jellyfin'
               const count = playlist.kind === 'manual' ? playlist.entryCount : undefined
+              const matches = playlist.matchingTracks
+              const caption = matches ? `${matches} matching ${matches === 1 ? 'track' : 'tracks'}` : count
               return (
                 <button
                   type="button"
                   key={playlist.id}
+                  data-browse-item={playlist.id}
                   class="desktop-list-row playlist-index-row"
                   style={{ ...style, height: `${ROW_HEIGHT}px` }}
-                  aria-label={count === undefined ? playlist.name : `${playlist.name} ${count}`}
+                  aria-label={caption === undefined ? playlist.name : `${playlist.name} ${caption}`}
                   aria-description={fromServer ? 'Jellyfin playlist' : 'Jukebox playlist'}
                   aria-current={playlist.id === props.selectedId ? 'page' : undefined}
                   disabled={props.disabled}
@@ -116,7 +121,7 @@ export default component$<{
                 >
                   <span class="truncate">{playlist.name}</span>
                   <span class="playlist-row-meta">
-                    {count}
+                    {caption}
                     <MusicSourceIcon kind={fromServer ? 'jellyfin' : 'local'} />
                   </span>
                 </button>

@@ -33,6 +33,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
       query,
       scope,
       total: count,
+      reportedCount,
       loadRange,
       refresh,
     } = useGroupedCatalog({
@@ -115,7 +116,10 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             onView$={props.onView$}
           />
         ) : (
-          <PageToolbar title="Songs" items={state.metadata ? { count: count.value, unit: 'song' } : undefined} />
+          <PageToolbar
+            title="Songs"
+            items={reportedCount.value !== undefined ? { count: reportedCount.value, unit: 'song' } : undefined}
+          />
         )}
         {!props.collection && <LibraryScopeNotice />}
         <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />

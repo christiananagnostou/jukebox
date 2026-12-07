@@ -691,6 +691,18 @@ async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_requ
         assert_eq!(requests.len(), if indexed { 4 } else { 9 }, "{requests:?}");
         assert!(fixture.track_lookups.lock().unwrap().is_empty());
         assert!(!requests.iter().any(|path| path.contains("Ancestors")));
+        for opened in [None, Some(id(&session, "a4"))] {
+            let hits = serde_json::to_value(
+                state
+                    .search_playlist_contents("missing", opened.as_deref(), None)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(hits["incomplete"], !indexed);
+            assert_eq!(hits["counts"], json!({}));
+            assert_eq!(*fixture.requests.lock().unwrap(), requests);
+        }
     }
     task.abort();
 }
@@ -738,6 +750,38 @@ async fn large_indexed_file_playlist_returns_the_order_and_only_the_visible_meta
     );
     fixture.requests.lock().unwrap().clear();
     let tail = ids[2016..].to_vec();
+    sqlx::query("INSERT INTO jellyfin_catalog_documents(item_rowid,title,artist,album)
+        SELECT rowid, 'Song', 'Zoë Field', 'Northern Lights' FROM jellyfin_catalog_items WHERE item_id=?")
+        .bind(session.identity("a1",&tail[0])).execute(&pool).await.unwrap();
+    for q in ["zoe nor", "LIGHT zoë", "missing title"] {
+        let hits = serde_json::to_value(
+            state
+                .search_playlist_contents(q, Some(&id(&session, "a4")), None)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let expected = if q.starts_with("missing") {
+            vec![]
+        } else {
+            vec![session.identity("a1", &tail[0])]
+        };
+        assert_eq!(hits["trackIds"], json!(expected));
+        assert_eq!(hits["incomplete"], false);
+    }
+    let discovery = serde_json::to_value(
+        state
+            .search_playlist_contents("zoe nor", None, None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(discovery["counts"][id(&session, "a4")], 1);
+    assert_eq!(discovery["trackIds"], json!([]));
+    assert!(
+        fixture.requests.lock().unwrap().is_empty(),
+        "search must reuse the verified order and indexed tags"
+    );
     let tracks = state
         .authorized_playlist_tracks(&session, tail.clone(), TrackRead::Metadata)
         .await

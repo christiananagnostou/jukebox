@@ -73,6 +73,34 @@ impl Catalog {
         .map_err(storage_error)
     }
 
+    pub async fn playlist_search(
+        &self,
+        sources: &[&str],
+        ids: &HashSet<&str>,
+        q: &str,
+    ) -> Result<HashMap<String, (String, bool)>, JellyfinError> {
+        self.ensure_initialized().await?;
+        let rows: Vec<(String, String, bool)> = sqlx::query_as(
+            "WITH hits AS MATERIALIZED (
+               SELECT d.item_rowid FROM jellyfin_catalog_fts
+               JOIN jellyfin_catalog_documents d ON d.rowid = jellyfin_catalog_fts.rowid
+               WHERE jellyfin_catalog_fts MATCH ?1 AND d.artist_id IS NULL
+             )
+             SELECT w.value, i.item_id, i.rowid IN (SELECT item_rowid FROM hits)
+             FROM jellyfin_catalog_snapshots s CROSS JOIN json_each(?2) w
+             CROSS JOIN jellyfin_catalog_items i
+             WHERE s.active = 1 AND s.source_id IN (SELECT value FROM json_each(?3))
+               AND i.snapshot_id = s.id AND i.item_id = s.source_id || '_' || w.value AND i.kind = 'tracks'
+             ORDER BY s.source_id",
+        ).bind(fts_expression(q).unwrap_or_else(|| "\"\"".into()))
+         .bind(serde_json::json!(ids).to_string()).bind(serde_json::json!(sources).to_string())
+         .fetch_all(&self.pool).await.map_err(storage_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|(raw, id, hit)| (raw, (id, hit)))
+            .collect())
+    }
+
     pub async fn playlist_tracks(
         &self,
         sources: &[&str],

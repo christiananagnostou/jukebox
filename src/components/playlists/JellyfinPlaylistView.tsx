@@ -1,4 +1,13 @@
-import { $, component$, useComputed$, useContext, useSignal, useVisibleTask$, type QRL } from '@builder.io/qwik'
+import {
+  $,
+  component$,
+  useComputed$,
+  useContext,
+  useSignal,
+  useVisibleTask$,
+  type QRL,
+  type Signal,
+} from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
@@ -29,7 +38,7 @@ import { getErrorMessage } from '~/utils/Errors'
 
 import PlaylistEntryActions from './PlaylistEntryActions'
 import PlaylistPending from './PlaylistPending'
-import PlaylistTrackSearch from './PlaylistTrackSearch'
+import PlaylistTrackSearch, { FindLibraryTerm } from './PlaylistTrackSearch'
 import { PLAYLIST_BUTTON_CLASS as BUTTON, PLAYLIST_FORM_CONTROL_CLASS as INPUT } from './styles'
 
 type PlaybackFailure = { message: string; retry?: { position?: number; trackId?: string } }
@@ -37,13 +46,14 @@ type Copy = { state: 'closed' } | { state: 'review'; name: string; error?: strin
 
 export default component$<{
   playlist: JellyfinPlaylistSummary
+  search: Signal<string>
   onCopied$: QRL<(playlist: PlaylistSummary, copiedFrom: string) => Promise<void>>
   onRenamed$: QRL<(id: string, name: string) => Promise<void>>
 }>((props) => {
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
   const copy = useSignal<Copy>({ state: 'closed' })
-  const q = useSignal('')
+  const q = props.search
   const nameInput = useSignal<HTMLInputElement>()
   const copyButton = useSignal<HTMLButtonElement>()
   const playbackError = useSignal<PlaybackFailure>()
@@ -67,6 +77,10 @@ export default component$<{
     loadRange,
     ensureDetail,
     positions,
+    filteredTracks,
+    searching,
+    searchError,
+    retrySearch,
     count,
   } = useJellyfinPlaylistRows(props, q)
 
@@ -180,8 +194,10 @@ export default component$<{
           if (entry?.state !== 'playable' || (trackId && entry.trackId !== trackId))
             throw new Error('The playlist changed. Select the track again.')
           const offset = selected - (selected % JELLYFIN_PLAYLIST_PAGE_SIZE)
-          const page =
-            current.kind === 'complete'
+          const matched = filteredTracks.value[entry.trackId]
+          const page = matched
+            ? { tracks: { [entry.trackId]: matched } }
+            : current.kind === 'complete'
               ? current
               : (current.pages[offset] ?? (await getJellyfinPlaylistRows(current.id, offset, current.entries)))
           if (signal.aborted || version !== request.value || !ready.value) return
@@ -222,11 +238,13 @@ export default component$<{
         title={props.playlist.name}
         secondary
         items={
-          ready.value && (!q.value.trim() || positions.value)
+          ready.value &&
+          (!q.value.trim() || (positions.value && (count.value > 0 || (!searching.value && !searchError.value))))
             ? { count: count.value, unit: q.value.trim() ? 'match' : 'entry' }
             : undefined
         }
       >
+        <FindLibraryTerm search={q} />
         <button class="page-toolbar-button" type="button" disabled={!canPlay.value} onClick$={() => play()}>
           Play playlist
         </button>
@@ -423,7 +441,15 @@ export default component$<{
             </button>
           </p>
         )}
-        {preparing.value && <PlaylistPending text={q.value.trim() ? 'Searching all tracks…' : 'Preparing playlist…'} />}
+        {preparing.value && <PlaylistPending text="Preparing playlist…" />}
+        {searchError.value && (
+          <p role="alert" class="playlist-index-message">
+            {searchError.value}{' '}
+            <button class="page-utility-button" onClick$={retrySearch}>
+              Retry search
+            </button>
+          </p>
+        )}
         {playbackError.value && (
           <p class="mt-2 text-sm text-red-300" role="alert">
             {playbackError.value.message}{' '}
@@ -443,7 +469,7 @@ export default component$<{
       {ready.value ? (
         <>
           <div class="relative flex min-h-0 flex-1 flex-col">
-            {count.value === 0 && (
+            {count.value === 0 && !searching.value && !searchError.value && (
               <p class="p-4 text-sm text-slate-400">
                 {q.value.trim() ? 'No tracks match.' : 'This playlist is empty.'}
               </p>
@@ -459,9 +485,13 @@ export default component$<{
                 const slot = position % JELLYFIN_PLAYLIST_PAGE_SIZE
                 const rows = ready.value
                 const part = current ?? (rows?.kind === 'paged' ? rows.pages[position - slot] : undefined)
-                const entry = part?.entries[current ? position : slot]
-                if (!part || !entry) return <div style={style} />
-                const track = entry.state === 'playable' ? part.tracks[entry.trackId] : undefined
+                const entry = rows?.entries[position]
+                if (!entry || (!part && !positions.value)) return <div style={style} />
+                const track =
+                  entry.state === 'playable'
+                    ? (part?.tracks[entry.trackId] ?? filteredTracks.value[entry.trackId])
+                    : undefined
+                if (entry.state === 'playable' && !part && track === undefined) return <div style={style} />
                 const entryId = entry.state === 'playable' ? entry.entryId : undefined
                 const unavailable = entry.state === 'unsupported_media' ? 'Non-audio item' : 'Unavailable track'
                 return (
@@ -507,7 +537,7 @@ export default component$<{
       ) : view.value.state === 'loading' ? (
         <PlaylistPending text="Loading tracks…" />
       ) : null}
-      {ready.value && <PlaylistTrackSearch search={q} />}
+      {ready.value && <PlaylistTrackSearch search={q} pending={searching.value} />}
     </section>
   )
 })

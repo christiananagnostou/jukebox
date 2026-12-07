@@ -5,6 +5,7 @@ use super::query::{
 use serde::Serialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::HashMap;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -352,22 +353,41 @@ pub(super) fn push_search(
     }
 }
 
+pub(crate) fn search_terms(query: &str) -> Vec<(String, bool)> {
+    let normalized: String = query.nfkc().collect();
+    let mut tokens = Vec::new();
+    let word_character = |c: char| c.is_alphanumeric() || is_combining_mark(c);
+    for part in normalized.split_whitespace() {
+        let last_is_prefix = part.trim_matches('"').ends_with(word_character);
+        let mut words = part
+            .split(|c| !word_character(c))
+            .filter(|w| w.chars().any(char::is_alphanumeric))
+            .peekable();
+        while let Some(word) = words.next() {
+            // A trailing delimiter finishes the word, e.g. 100% must not match 1000.
+            tokens.push((word.to_owned(), words.peek().is_some() || last_is_prefix));
+        }
+    }
+    tokens
+}
+
 pub(crate) fn fts_expression(query: &str) -> Option<String> {
-    let tokens = query
-        .split_whitespace()
-        .filter(|token| token.chars().any(char::is_alphanumeric))
-        .map(|token| {
-            let prefix = token
-                .trim_matches('"')
-                .chars()
-                .next_back()
-                .is_some_and(char::is_alphanumeric);
-            let token = token.replace('"', "\"\"");
+    if query.trim().is_empty() {
+        return None;
+    }
+    let tokens = search_terms(query)
+        .into_iter()
+        .map(|(word, prefix)| {
             let suffix = if prefix { "*" } else { "" };
-            format!("\"{token}\"{suffix}")
+            format!("\"{word}\"{suffix}")
         })
         .collect::<Vec<_>>();
-    (!tokens.is_empty()).then(|| tokens.join(" AND "))
+    // A punctuation-only search has zero hits. Only a blank query means browse everything.
+    Some(if tokens.is_empty() {
+        "\"\"".into()
+    } else {
+        tokens.join(" AND ")
+    })
 }
 
 pub(super) fn push_exact_filter(

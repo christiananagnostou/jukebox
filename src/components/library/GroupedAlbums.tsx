@@ -20,7 +20,7 @@ import { LibraryScopeNotice } from './LibraryScopeNotice'
 export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
   (props) => {
     const actions = useContext(StoreActionsContext)
-    const { state, sources, query, total, loadRange, refresh } = useGroupedCatalog({
+    const { state, sources, query, total, reportedCount, loadRange, refresh } = useGroupedCatalog({
       view: 'albums',
 
       get collection() {
@@ -55,14 +55,17 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
           />
         ) : (
           <>
-            <PageToolbar title="Albums" items={state.metadata ? { count: total.value, unit: 'album' } : undefined} />
+            <PageToolbar
+              title="Albums"
+              items={reportedCount.value !== undefined ? { count: reportedCount.value, unit: 'album' } : undefined}
+            />
             <LibraryScopeNotice />
           </>
         )}
         <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
         <AlbumGrid
           key={state.metadata?.query.q ?? ''}
-          count={total.value || (state.status === 'loading' ? 12 : 0)}
+          count={total.value || (state.status === 'loading' && !query.value.q ? 12 : 0)}
           onRangeChange={loadRange}
           renderItem={component$(({ index, priority }) => {
             const album = aggregateItemAt(state, index)

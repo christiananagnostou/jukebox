@@ -332,6 +332,37 @@ describe('AggregatePager', () => {
     expect(catalog).toMatchObject({ status: 'ready', error: '', pages: { '0': [2] } })
   })
 
+  it('publishes a local preview only until the combined page or a new query wins, in either response order', async () => {
+    for (const previewFirst of [true, false]) {
+      for (const replace of [true, false]) {
+        const catalog = aggregateState()
+        let resolveFull!: () => void
+        let resolveLocal!: () => void
+        const full = new Promise<void>((resolve) => (resolveFull = resolve))
+        const local = new Promise<void>((resolve) => (resolveLocal = resolve))
+        const pager = new AggregatePager(catalog, async ({ q }) => {
+          if (q === 'combined') await full
+          if (q === 'local') await local
+          const id = q === 'new' ? 3 : q === 'local' ? 1 : 2
+          return { items: [id], total: 1, revision: id }
+        })
+        const combined = pager.reset({ q: 'combined', direction: 'asc' })
+        const preview = pager.previewFirstPage({ q: 'local', direction: 'asc' })
+        if (previewFirst) {
+          resolveLocal()
+          await preview
+          expect(catalog).toMatchObject({ status: 'refreshing', pages: { 0: [1] } })
+        }
+        if (replace) await pager.reset({ q: 'new', direction: 'asc' })
+        resolveFull()
+        await combined
+        resolveLocal()
+        await preview
+        expect(catalog).toMatchObject({ status: 'ready', pages: { 0: [replace ? 3 : 2] } })
+      }
+    }
+  })
+
   it('keeps confirmed rows during refresh and discards superseded refresh results', async () => {
     for (const outcome of ['ready', 'empty', 'error'] as const) {
       for (const changeQuery of [false, true]) {

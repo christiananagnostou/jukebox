@@ -59,6 +59,7 @@ export interface JellyfinPage {
 }
 
 export interface JellyfinPlaylistSummary {
+  matchingTracks?: number
   id: string
   name: string
   kind: 'jellyfin'
@@ -68,6 +69,12 @@ export type JellyfinPlaylistEntry =
   | { state: 'playable'; trackId: string; entryId?: string }
   | { state: 'unsupported_media' }
   | { state: 'unavailable_track' }
+
+export interface PlaylistSearchHits {
+  counts: Record<string, number>
+  trackIds: string[]
+  incomplete: boolean
+}
 
 export interface JellyfinPlaylistDetail {
   canReorder: boolean

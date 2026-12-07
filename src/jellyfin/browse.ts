@@ -17,6 +17,7 @@ import {
   type JellyfinPlaylistSummary,
   type JellyfinPlaylistRead,
   type JellyfinPlaylistDetail,
+  type PlaylistSearchHits,
 } from './model'
 
 type BrowseScope = Omit<JellyfinQuery, 'offset' | 'limit'> & { destination?: JellyfinDestination }
@@ -156,6 +157,7 @@ export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
   private readonly playlists: RecentReads<PlaylistIndex>
+  private readonly playlistSearch: RecentReads<PlaylistSearchHits>
   private readonly playlistDetails: RecentReads<JellyfinPlaylistDetail>
   private readonly playlistRows: RecentReads<JellyfinPlaylistRead>
   private readonly playlistMetadata: RecentReads<Record<string, JellyfinItem>>
@@ -169,6 +171,7 @@ export class JellyfinBrowseCache {
     this.pages = new RecentReads(MAX_CACHED_PAGES, now)
     this.collections = new RecentReads(MAX_CACHED_COLLECTIONS, now)
     this.playlists = new RecentReads(1, now)
+    this.playlistSearch = new RecentReads(8, now)
     this.playlistRows = new RecentReads(MAX_CACHED_PAGES, now)
     this.playlistMetadata = new RecentReads(MAX_CACHED_PAGES, now)
     this.playlistDetails = new RecentReads(1, now)
@@ -176,13 +179,40 @@ export class JellyfinBrowseCache {
 
   async playlistPage(
     { q, offset, limit }: PlaylistPageQuery & { q: string },
-    read: () => Promise<PlaylistIndex>
+    read: () => Promise<PlaylistIndex>,
+    contents?: () => Promise<PlaylistSearchHits>
   ): Promise<LiveOffsetPage<JellyfinPlaylistSummary, string>> {
     const { items: all, warning } = await this.playlists.load('account', read)
     const term = normalizeCatalogSearch(q).toLowerCase()
-    const matches = term ? all.filter(({ name }) => normalizeCatalogSearch(name).toLowerCase().includes(term)) : all
+    let hits: PlaylistSearchHits | undefined
+    if (term && all.length && contents) {
+      try {
+        hits = await contents()
+      } catch (error) {
+        // Keep verified name matches when a content lookup temporarily fails.
+        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'unavailable')) throw error
+        hits = { counts: {}, trackIds: [], incomplete: true }
+      }
+    }
+    const matches = term
+      ? all.flatMap((row) => {
+          const matchingTracks = hits?.counts[row.id] ?? 0
+          if (matchingTracks) return [{ ...row, matchingTracks }]
+          return normalizeCatalogSearch(row.name).toLowerCase().includes(term) ? [row] : []
+        })
+      : all
     const items = matches.slice(offset, offset + limit)
-    return { kind: 'live', metadata: warning, items, itemIds: items.map(({ id }) => id), total: matches.length }
+    return {
+      kind: 'live',
+      metadata: warning || (hits?.incomplete ? 'Some Jellyfin playlist contents could not be searched.' : undefined),
+      items,
+      itemIds: items.map(({ id }) => id),
+      total: matches.length,
+    }
+  }
+
+  searchPlaylist(key: string, read: () => Promise<PlaylistSearchHits>) {
+    return this.playlistSearch.load(key, read, (hits) => !hits.incomplete)
   }
 
   playlistName(id: string) {
@@ -205,6 +235,7 @@ export class JellyfinBrowseCache {
   }
 
   clearPlaylistRows(id?: string): void {
+    this.playlistSearch.clear()
     if (id) {
       this.playlistRows.clearMatching((key) => key.startsWith(id + ':'))
       this.playlistMetadata.clearMatching((key) => key.startsWith(id + ':'))
@@ -217,6 +248,7 @@ export class JellyfinBrowseCache {
   }
 
   refreshPlaylists(): void {
+    this.playlistSearch.clear()
     this.playlists.forgetValues()
     this.playlistRows.forgetValues()
     this.playlistMetadata.forgetValues()

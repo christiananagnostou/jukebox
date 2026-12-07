@@ -13,21 +13,28 @@ import {
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { jellyfinBrowseCache, listJellyfinPlaylists, type JellyfinPlaylistSummary } from '~/services/jellyfin'
 import { OffsetPager, type AggregateCatalogState } from '~/services/library-client'
-import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
+import { normalizeCatalogSearch } from '~/services/library-search'
 import { LOCAL_SOURCE } from '~/services/music-sources'
 import {
   PlaylistPager,
+  type BuiltInMatches,
   type PlaylistCatalogState,
-  type PlaylistPageQuery,
   type PlaylistSummary,
 } from '~/services/playlist-client'
 
-type ServerPager = OffsetPager<JellyfinPlaylistSummary, PlaylistPageQuery & { q: string }, string>
+import { useLibrarySearch } from './useLibrarySearch'
+
+type ServerPager = OffsetPager<JellyfinPlaylistSummary, Parameters<typeof listJellyfinPlaylists>[0], string>
 
 export function usePlaylistCatalog() {
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
-  const saved = useStore<PlaylistCatalogState<PlaylistSummary>>({ error: '', pages: {}, status: 'loading', total: 0 })
+  const saved = useStore<PlaylistCatalogState<PlaylistSummary, BuiltInMatches>>({
+    error: '',
+    pages: {},
+    status: 'loading',
+    total: 0,
+  })
   const server = useStore<AggregateCatalogState<JellyfinPlaylistSummary, string>>({
     error: '',
     pages: {},
@@ -37,8 +44,7 @@ export function usePlaylistCatalog() {
   })
   const readers = useSignal<NoSerialize<{ saved: PlaylistPager; server: ServerPager }>>()
   const serverGeneration = useSignal(-1)
-  const search = useSignal('')
-  const query = useSignal('')
+  const { term: search, setTerm } = useLibrarySearch()
   const range = useSignal({ start: 0, end: -1 })
 
   const access = useComputed$(() => {
@@ -68,35 +74,47 @@ export function usePlaylistCatalog() {
     { strategy: 'document-ready' }
   )
 
-  useTask$(({ track, cleanup }) => {
-    const term = track(() => search.value.trim())
-    if (!term) query.value = ''
-    else {
-      const timer = setTimeout(() => {
-        query.value = term
-      }, LIBRARY_SEARCH_DELAY_MS)
-      cleanup(() => clearTimeout(timer))
-    }
-  })
-
   useTask$(({ track }) => {
     const reader = track(() => readers.value)?.saved
     const preference = track(() => store.musicSources.preference)
-    const q = track(() => query.value)
+    const q = track(() => store.catalogSearch)
+    const connection = track(() => store.musicSources.jellyfin)
+    const revision = track(
+      () =>
+        `${store.libraryCatalog.refreshKey}:${store.jellyfinCatalogRefreshKey}:${store.listeningHistoryRevision}:${store.jellyfinRatingsRevision}`
+    )
     if (!reader || preference.state !== 'ready') return
     const sourceIds = preference.scope.kind === 'selected' ? [...preference.scope.sourceIds] : undefined
-    void reader.reset({ q, sourceIds })
+    void reader.reset(
+      {
+        q,
+        sourceIds,
+        jellyfinSources:
+          q && connection.state === 'ready'
+            ? connection.sources.filter((s) => !sourceIds || sourceIds.includes(s.id)).map((s) => s.id)
+            : undefined,
+      },
+      q ? revision : ''
+    )
   })
 
   useTask$(({ track }) => {
     const reader = track(() => readers.value)?.server
     const visible = track(() => access.value)
+    const preference = track(() => store.musicSources.preference)
+    const revision = track(() => store.jellyfinCatalogRefreshKey)
     const generation = track(() => store.musicSources.jellyfin.generation)
-    const q = track(() => query.value)
+    const q = track(() => store.catalogSearch)
     if (!reader) return
     if (visible !== 'ready' || generation !== serverGeneration.value) reader.clear()
     serverGeneration.value = generation
-    if (visible === 'ready') void reader.reset({ q })
+    if (visible === 'ready')
+      void reader.reset({
+        q,
+        sourceIds:
+          preference.state === 'ready' && preference.scope.kind === 'selected' ? preference.scope.sourceIds : undefined,
+        revision,
+      })
   })
 
   const serverVisible = useComputed$(
@@ -113,7 +131,7 @@ export function usePlaylistCatalog() {
   )
   const pending = useComputed$(
     () =>
-      search.value.trim() !== query.value ||
+      normalizeCatalogSearch(search.value) !== store.catalogSearch ||
       saved.status === 'loading' ||
       access.value === 'checking' ||
       (access.value === 'ready' && (!serverVisible.value || server.status === 'loading'))
@@ -146,6 +164,7 @@ export function usePlaylistCatalog() {
     saved,
     server,
     search,
+    setTerm,
     range,
     access,
     pending,

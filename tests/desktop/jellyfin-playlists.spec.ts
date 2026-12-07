@@ -19,7 +19,7 @@ test('Jellyfin playlists load independently and play and copy the same authorize
   await finishProviderPlaylists(page)
 
   const evening = page.getByRole('button', { name: 'Evening mix', exact: true })
-  const search = page.getByRole('searchbox', { name: 'Search playlist names', exact: true })
+  const search = page.getByRole('searchbox', { name: 'Search playlists and their tracks', exact: true })
   await expect(page.getByRole('button', { name: 'Restricted mix', exact: true })).toBeVisible()
   await expect(index.getByRole('button', { name: 'Evening mix', exact: true })).toBeVisible()
   await expect(local).toBeFocused()
@@ -172,7 +172,7 @@ test('a slow earlier search cannot replace a newer playlist result and a failed 
   await page.goto('/playlists/')
   const index = page.getByRole('region', { name: 'Your playlists', exact: true })
   await expect(index.getByRole('button', { name: 'Local only 1' })).toBeVisible()
-  await page.getByRole('searchbox', { name: 'Search playlist names' }).fill('evening')
+  await page.getByRole('searchbox', { name: 'Search playlists and their tracks' }).fill('evening')
   await expect.poll(async () => (await recordedCalls(page)).some(
     ({ command, args }) => command === 'list_playlists' && (args.query as { q?: string }).q === 'evening'
   )).toBe(true)
@@ -307,7 +307,27 @@ test('large playlists open and revisit by viewport, then search the entire order
   const match = table.getByRole('button', { name: 'Play Entry 618 by Artist 1', exact: true })
   await match.click()
   await expect.poll(context).toMatchObject({ command: { startIndex: 617 } })
-  expect(await snapshots()).toHaveLength(1)
+  expect(await snapshots()).toHaveLength(0)
+  const lookups = (await recordedCalls(page)).filter(({ command }) => command === 'search_jellyfin_playlist_contents')
+  expect(lookups.map(({ args }) => args.q)).toEqual(['Entry 617', 'Entry 618'])
+  expect(
+    (await trackReads()).slice(readsAtEnd.length).every(({ args }) => (args.trackIds as string[]).length <= 32)
+  ).toBe(true)
+})
+
+test('a cold playlist search includes its loaded rows and expands the result when the index is ready', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, providerPlaylists: true, providerPlaylistSize: 1024, partialPlaylistSearchOnce: true })
+  await page.goto('/playlists/')
+  await page.getByRole('button', { name: 'Evening mix', exact: true }).click()
+  const detail = page.getByRole('region', { name: 'Evening mix', exact: true })
+  await expect(detail.getByRole('button', { name: 'Play Entry 1 by Artist 1', exact: true })).toBeVisible()
+  await detail.getByRole('searchbox').fill('Artist 1')
+  await expect(detail.getByRole('alert')).toContainText('Some playlist tracks could not be searched.')
+  await expect(detail.getByRole('button', { name: 'Play Entry 1 by Artist 1', exact: true })).toBeVisible()
+  await detail.getByRole('button', { name: 'Retry search' }).click()
+  await expect(detail.getByText('1,024 matches', { exact: true })).toBeVisible()
+  await expect(detail.getByRole('alert')).toHaveCount(0)
+  expect((await recordedCalls(page)).filter(({ command }) => command === 'get_jellyfin_playlist')).toHaveLength(0)
 })
 
 test('a failed window offers a scoped retry and leaves the loaded playlist usable', async ({ page }) => {

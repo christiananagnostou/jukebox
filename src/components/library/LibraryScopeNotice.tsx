@@ -10,7 +10,7 @@ export const LibraryScopeNotice = component$(() => {
   const { sources, unavailableIds } = resolveMusicScope(store.musicSources)
   const discovery = store.musicSources.jellyfin
   if (discovery.state === 'checking') {
-    return sources.length === 0 ? (
+    return sources.length === 0 && !store.searchTerms.catalog?.trim() ? (
       <p class="source-browse-message" role="status">
         Connecting to Jellyfin…
       </p>

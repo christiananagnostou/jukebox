@@ -7,11 +7,13 @@ const albumId = 'jf_1234567890abcdef_a1_ab'
 const artistId = 'jf_1234567890abcdef_a1_ac'
 
 describe('shared library search', () => {
-  it('shares catalog search while keeping folder filters independent', () => {
+  it('carries the same library term through all five browse destinations', () => {
     expect(librarySearchScope(url('/songs/'))?.key).toBe(librarySearchScope(url('/albums/'))?.key)
     expect(librarySearchScope(url('/jellyfin/#view=tracks'))).toEqual(librarySearchScope(url('/jellyfin/')))
     expect(librarySearchScope(url('/jellyfin/'))?.key).toBe(librarySearchScope(url('/artists/'))?.key)
-    expect(librarySearchScope(url('/storage/'))?.key).not.toBe(librarySearchScope(url('/songs/'))?.key)
+    for (const path of ['/storage/', '/playlists/']) {
+      expect(librarySearchScope(url(path))?.key).toBe(librarySearchScope(url('/songs/'))?.key)
+    }
   })
 
   it('uses one collection filter per exact destination and keeps it across the artist tabs', () => {

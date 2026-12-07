@@ -25,22 +25,25 @@ import M3uImportView from '~/components/playlists/M3uImportView'
 import NewPlaylistView from '~/components/playlists/NewPlaylistView'
 import PlaylistEntryActions from '~/components/playlists/PlaylistEntryActions'
 import PlaylistIndex from '~/components/playlists/PlaylistIndex'
-import PlaylistTrackSearch from '~/components/playlists/PlaylistTrackSearch'
+import PlaylistTrackSearch, { FindLibraryTerm } from '~/components/playlists/PlaylistTrackSearch'
 import SmartPlaylistView from '~/components/playlists/SmartPlaylistView'
 import {
   PLAYLIST_BUTTON_CLASS as BUTTON_CLASS,
   PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS,
 } from '~/components/playlists/styles'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { SearchField } from '~/components/Shared/SearchField'
 import { SidebarChevron } from '~/components/Shared/SidebarChevron'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { RefreshIcon } from '~/components/svg/RefreshIcon'
+import { useBrowseHistory } from '~/hooks/useBrowseHistory'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
+import { useDebouncedSearch } from '~/hooks/useLibrarySearch'
 import { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
 import { PlaylistRefreshContext } from '~/hooks/usePlaylistRefresh'
 import { jellyfinBrowseCache, type JellyfinPlaylistSummary } from '~/services/jellyfin'
 import { type BuiltInCollectionKind, resolvePlaybackTracks } from '~/services/library-client'
-import { LIBRARY_SEARCH_DELAY_MS, LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
+import { normalizeCatalogSearch } from '~/services/library-search'
 import {
   pickM3uExport,
   pickM3uImport,
@@ -81,7 +84,10 @@ type PlaylistLocation =
 function rememberPlaylist(next: PlaylistLocation | null, replace = false) {
   const previous = history.state?.jukeboxPlaylist as PlaylistLocation | undefined
   if (!replace && next?.kind === previous?.kind && next?.id === previous?.id) return
-  history[replace ? 'replaceState' : 'pushState']({ ...history.state, jukeboxPlaylist: next }, '')
+  history[replace ? 'replaceState' : 'pushState'](
+    { ...history.state, jukeboxPlaylist: next, jukeboxPlaylistFilter: '', jukeboxCatalog: undefined },
+    ''
+  )
 }
 
 function catalogState<Item>(): PlaylistCatalogState<Item> {
@@ -92,6 +98,7 @@ export default component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const catalog = usePlaylistCatalog()
+  const root = useBrowseHistory('/playlists/')
   const detailRefresh = useSignal<QRL<() => Promise<void>>>()
   useContextProvider(PlaylistRefreshContext, detailRefresh)
   const refreshState = useSignal<'idle' | 'busy' | 'done' | 'failed'>('idle')
@@ -115,6 +122,7 @@ export default component$(() => {
   })
   const remote = useJellyfinTrackMetadata(retainedRemoteIds, visibleRemoteIds)
   const entrySearch = useSignal('')
+  const entryQuery = useDebouncedSearch(entrySearch)
   const exportSummaryRef = useSignal<HTMLElement>()
   const exportPreview = useSignal<{ playlistId: string; summary: M3uExportResult }>()
   const state = useStore({
@@ -157,7 +165,6 @@ export default component$(() => {
     state.duplicating = false
     state.editing = false
     exportPreview.value = undefined
-    entrySearch.value = ''
     entryRange.value = { start: 0, end: 0 }
     if (selectedBuiltIn || creating || importToken || selectedKind === 'smart') {
       controller?.clear()
@@ -166,11 +173,11 @@ export default component$(() => {
     }
   })
 
-  useTask$(({ track, cleanup }) => {
+  useTask$(({ track }) => {
     const controller = track(() => entryPager.value)
     const id = track(() => state.selectedId)
     const kind = track(() => state.selectedKind)
-    const q = track(() => entrySearch.value.trim())
+    const q = track(() => entryQuery.value)
     const connection = track(() => store.musicSources.jellyfin)
     if (!controller || !id || kind !== 'manual') return
     if (!q) {
@@ -178,8 +185,7 @@ export default component$(() => {
       return
     }
     const jellyfinSources = connection.state === 'ready' ? connection.sources.map((source) => source.id) : []
-    const timer = setTimeout(() => void controller.reset(id, { q, jellyfinSources }), LIBRARY_SEARCH_DELAY_MS)
-    cleanup(() => clearTimeout(timer))
+    void controller.reset(id, { q, jellyfinSources })
   })
 
   useVisibleTask$(({ track }) => {
@@ -187,6 +193,7 @@ export default component$(() => {
   })
 
   const showPlaylist = $((target?: PlaylistLocation | null, name?: string) => {
+    entrySearch.value = history.state?.jukeboxPlaylistFilter || ''
     state.error = ''
     state.notice = ''
     state.duplicating = false
@@ -200,6 +207,12 @@ export default component$(() => {
     state.selectedGeneration = store.musicSources.jellyfin.generation
     state.selectedName = name ?? playlist?.name ?? (playlist?.kind === 'jellyfin' ? 'Jellyfin playlist' : '')
     state.renameName = state.selectedName
+  })
+  useVisibleTask$(({ track }) => {
+    const term = track(() => entrySearch.value)
+    const id = track(() => state.selectedId || state.selectedBuiltIn)
+    if (id && history.state?.jukeboxPlaylist?.id === id && term !== (history.state.jukeboxPlaylistFilter || ''))
+      history.replaceState({ ...history.state, jukeboxPlaylistFilter: term }, '')
   })
   const selectPlaylist = $(
     async (playlist: Pick<PlaylistSummary | JellyfinPlaylistSummary, 'id' | 'kind' | 'name'>, replace = false) => {
@@ -581,7 +594,17 @@ export default component$(() => {
     }, 3500)
     cleanup(() => clearTimeout(timer))
   })
+  const visibleBuiltIns = useComputed$(() => {
+    const term = store.catalogSearch.toLowerCase()
+    return BUILT_IN_COLLECTIONS.filter(
+      (collection) =>
+        !term || collection.label.toLowerCase().includes(term) || catalog.saved.metadata?.[collection.kind]
+    )
+  })
   const selectedStatus = useComputed$(() => entries.error || state.error)
+  const playlistCount = useComputed$(
+    () => catalog.total.value + (store.catalogSearch ? visibleBuiltIns.value.length : 0)
+  )
   const showDetails = useComputed$(() =>
     Boolean(
       exportPreview.value ||
@@ -594,16 +617,16 @@ export default component$(() => {
   )
 
   return (
-    <section class="desktop-page">
+    <section class="desktop-page" ref={root}>
       <PageToolbar
         title="Playlists"
         items={
-          catalog.total.value ||
+          playlistCount.value ||
           (!catalog.pending.value &&
             !catalog.saved.error &&
             !catalog.serverError.value &&
             catalog.access.value !== 'signIn')
-            ? { count: catalog.total.value, unit: 'playlist' }
+            ? { count: playlistCount.value, unit: 'playlist' }
             : undefined
         }
       />
@@ -623,40 +646,35 @@ export default component$(() => {
               </p>
             )}
 
-          <details class="sidebar-disclosure playlist-built-ins" open>
+          <details class="sidebar-disclosure playlist-built-ins" open hidden={!visibleBuiltIns.value.length}>
             <summary class="sidebar-disclosure-summary">
               <span>Built-in playlists</span>
               <SidebarChevron />
             </summary>
             <div aria-label="Built-in collections">
-              {BUILT_IN_COLLECTIONS.map((collection) => {
+              {visibleBuiltIns.value.map((collection) => {
                 const selected = collection.kind === state.selectedBuiltIn
+                const count = catalog.saved.metadata?.[collection.kind]
                 return (
                   <button
                     key={collection.kind}
+                    data-browse-item={collection.kind}
                     class="desktop-list-row playlist-index-row"
                     disabled={busy.value}
                     onClick$={() => selectBuiltIn(collection.kind)}
                     aria-current={selected ? 'page' : undefined}
                   >
-                    {collection.label}
+                    <span>{collection.label}</span>
+                    {Boolean(count) && (
+                      <span class="playlist-row-meta">
+                        {count} matching {count === 1 ? 'track' : 'tracks'}
+                      </span>
+                    )}
                   </button>
                 )
               })}
             </div>
           </details>
-
-          <div class="border-b border-gray-800 px-2 py-2">
-            <input
-              type="search"
-              class={`${INPUT_CLASS} w-full`}
-              aria-label="Search playlist names"
-              placeholder="Search playlists"
-              value={catalog.search.value}
-              maxLength={LIBRARY_SEARCH_MAX_LENGTH}
-              onInput$={(_, input) => (catalog.search.value = input.value)}
-            />
-          </div>
 
           <PlaylistIndex
             catalog={catalog}
@@ -693,6 +711,17 @@ export default component$(() => {
               )}
             </div>
           </PlaylistIndex>
+          <div class="library-search-footer">
+            <SearchField
+              value={catalog.search.value}
+              onChange$={catalog.setTerm}
+              pending={catalog.pending.value}
+              secondary={Boolean(state.selectedId || state.selectedBuiltIn)}
+              label="Search playlists and their tracks"
+              placeholder="Search playlists and their tracks"
+              clearLabel="Clear library search"
+            />
+          </div>
           <div class="playlist-create-tools" role="group" aria-label="Playlist tools">
             <button
               class="page-toolbar-button"
@@ -735,7 +764,7 @@ export default component$(() => {
               onDiscarded$={m3uImportDiscarded}
             />
           ) : state.selectedBuiltIn ? (
-            <BuiltInCollectionView key={state.selectedBuiltIn} kind={state.selectedBuiltIn} />
+            <BuiltInCollectionView key={state.selectedBuiltIn} kind={state.selectedBuiltIn} search={entrySearch} />
           ) : state.creating === 'manual' ? (
             <NewPlaylistView
               error={state.error}
@@ -745,6 +774,7 @@ export default component$(() => {
             />
           ) : state.creating === 'smart' ? (
             <SmartPlaylistView
+              search={entrySearch}
               key="new-smart"
               onCreated$={playlistCreated}
               onUpdated$={smartPlaylistUpdated}
@@ -760,6 +790,7 @@ export default component$(() => {
           ) : state.selectedKind === 'jellyfin' ? (
             <JellyfinPlaylistView
               key={state.selectedId}
+              search={entrySearch}
               playlist={{ id: state.selectedId, kind: 'jellyfin', name: serverPlaylistName.value }}
               onCopied$={jellyfinPlaylistCopied}
               onRenamed$={jellyfinPlaylistRenamed}
@@ -768,6 +799,7 @@ export default component$(() => {
             <SmartPlaylistView
               key={state.selectedId}
               playlistId={state.selectedId}
+              search={entrySearch}
               onCreated$={playlistCreated}
               onUpdated$={smartPlaylistUpdated}
               onDeleted$={smartPlaylistDeleted}
@@ -783,6 +815,7 @@ export default component$(() => {
                     : undefined
                 }
               >
+                <FindLibraryTerm search={entrySearch} />
                 <button
                   type="button"
                   class="page-toolbar-button"
@@ -1039,7 +1072,10 @@ export default component$(() => {
                   })}
                 />
               </div>
-              <PlaylistTrackSearch search={entrySearch} />
+              <PlaylistTrackSearch
+                search={entrySearch}
+                pending={entries.status === 'loading' || normalizeCatalogSearch(entrySearch.value) !== entryQuery.value}
+              />
               <p class="sr-only">
                 Playlist entries load in pages of {PLAYLIST_ENTRY_PAGE_SIZE}; missing tracks remain visible but cannot
                 be played.

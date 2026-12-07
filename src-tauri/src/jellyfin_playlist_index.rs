@@ -43,6 +43,7 @@ impl Candidate {
             .take(200)
             .collect();
         JellyfinPlaylistSummary {
+            order: None,
             id: format!("{ID_PREFIX}{}_{}", session.account_key(), self.id),
             name: if name.is_empty() {
                 "Untitled playlist".into()
@@ -204,7 +205,9 @@ impl JellyfinState {
             }
             for (position, row, ids) in batch {
                 if !ids.is_empty() && ids.iter().all(|id| membership.get(id) == Some(&true)) {
-                    rows.push((position, row.summary(session)));
+                    let mut summary = row.summary(session);
+                    summary.order = Some(ids.into());
+                    rows.push((position, summary));
                 }
             }
         }
@@ -266,6 +269,7 @@ impl JellyfinState {
         self.finish(&session, Ok(())).await?;
         verified.sort_unstable_by_key(|(position, _)| *position);
         let mut rows: Vec<_> = verified.into_iter().map(|(_, row)| row).collect();
+        session.catalog_access.playlists.publish(&rows).await;
         if !search.is_empty() {
             let search = search.to_lowercase();
             rows.retain(|row| row.name.to_lowercase().contains(&search));

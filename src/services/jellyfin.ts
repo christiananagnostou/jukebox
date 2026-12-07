@@ -15,6 +15,7 @@ import type {
   JellyfinPlaylistEntry,
   JellyfinPlaylistEdit,
   JellyfinPlaylistSummary,
+  PlaylistSearchHits,
 } from '~/jellyfin/model'
 import { invoke } from '~/services/native-command'
 
@@ -82,19 +83,31 @@ export const jellyfinQuery = (query: JellyfinQuery) =>
   readSession(() => invoke<JellyfinPage>('jellyfin_query', { query }))
 export const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>
   readSession(() => invoke<JellyfinItem>('jellyfin_collection', { id, kind }))
+export function searchJellyfinPlaylistContents(q: string, playlistId?: string, sourceIds?: string[], revision = 0) {
+  return readSession(() =>
+    jellyfinBrowseCache.searchPlaylist(JSON.stringify([q, playlistId, sourceIds, revision]), () =>
+      invoke<PlaylistSearchHits>('search_jellyfin_playlist_contents', { q, playlistId, sourceIds })
+    )
+  )
+}
+
 export function listJellyfinPlaylists(
-  query: PlaylistPageQuery & { q: string }
+  query: PlaylistPageQuery & { q: string; sourceIds?: string[]; revision?: number }
 ): Promise<LiveOffsetPage<JellyfinPlaylistSummary, string>> {
   return readSession(() =>
-    jellyfinBrowseCache.playlistPage(query, async () => {
-      const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>> & { warning?: string }>(
-        'list_jellyfin_playlists',
-        {
-          query: {},
-        }
-      )
-      return { items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })), warning: page.warning }
-    })
+    jellyfinBrowseCache.playlistPage(
+      query,
+      async () => {
+        const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>> & { warning?: string }>(
+          'list_jellyfin_playlists',
+          {
+            query: {},
+          }
+        )
+        return { items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })), warning: page.warning }
+      },
+      () => searchJellyfinPlaylistContents(query.q, undefined, query.sourceIds, query.revision)
+    )
   )
 }
 export const JELLYFIN_PLAYLIST_PAGE_SIZE = 32
@@ -115,15 +128,18 @@ export async function getJellyfinPlaylistRows(
 ): Promise<JellyfinPlaylistSlice> {
   const entries = order.slice(offset, offset + JELLYFIN_PLAYLIST_PAGE_SIZE)
   const trackIds = [...new Set(entries.flatMap((entry) => (entry.state === 'playable' ? [entry.trackId] : [])))]
-  const tracks = await readSession(() =>
+  const tracks = await getPlaylistMetadata(id, trackIds)
+  return { kind: 'page', total: order.length, entries, tracks }
+}
+
+export const getPlaylistMetadata = (id: string, trackIds: string[]) =>
+  readSession(() =>
     trackIds.length
       ? jellyfinBrowseCache.playlistTracks(id, trackIds, () =>
           invoke<Record<string, JellyfinItem>>('get_jellyfin_playlist_tracks', { id, trackIds })
         )
-      : Promise.resolve({})
+      : Promise.resolve<Record<string, JellyfinItem>>({})
   )
-  return { kind: 'page', total: order.length, entries, tracks }
-}
 export const getJellyfinPlaylist = (id: string) =>
   readSession(() =>
     jellyfinBrowseCache.playlistDetail(id, () => invoke<JellyfinPlaylistDetail>('get_jellyfin_playlist', { id }))

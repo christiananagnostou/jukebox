@@ -17,6 +17,8 @@ import { PlaybackIndicator } from '~/components/Shared/PlaybackIndicator'
 import { scrollTopForVirtualRow } from '~/components/Shared/virtual-range'
 import VirtualList from '~/components/Shared/VirtualList'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { useBrowseHistory } from '~/hooks/useBrowseHistory'
+import { useSearchActivity } from '~/hooks/useLibrarySearch'
 import { useStoragePlayNode } from '~/hooks/useStoragePage'
 import {
   createFolderTree,
@@ -27,7 +29,7 @@ import {
   visibleFolderRows,
 } from '~/services/folder-tree'
 import { queryStorage } from '~/services/library-client'
-import { FOLDERS_SEARCH_KEY } from '~/services/library-search'
+import { CATALOG_SEARCH_KEY, normalizeCatalogSearch } from '~/services/library-search'
 import { scopeIncludesLocal } from '~/services/music-sources'
 
 import { StoreActionsContext, StoreContext } from '../layout'
@@ -55,9 +57,17 @@ const LocalFolders = component$(() => {
   const controller = useSignal<NoSerialize<FolderTree>>()
   const treeRef = useSignal<HTMLDivElement>()
   const tree = useStore(createFolderTree(), { deep: true })
+  const root = useBrowseHistory('/storage/')
   const selected = useSignal('')
   const refreshKey = useSignal(store.libraryCatalog.refreshKey)
   const rows = useComputed$(() => visibleFolderRows(tree))
+  useSearchActivity(
+    useComputed$(
+      () =>
+        normalizeCatalogSearch(store.searchTerms[CATALOG_SEARCH_KEY] ?? '') !== store.catalogSearch ||
+        rows.value.some((row) => row.type === 'loading')
+    )
+  )
   const activeIndex = useComputed$(() => {
     const active = rows.value.findIndex((row) => row.key === selected.value && isFolderRowSelectable(row))
     return active >= 0 ? active : rows.value.findIndex(isFolderRowSelectable)
@@ -82,23 +92,17 @@ const LocalFolders = component$(() => {
       }
     })
     controller.value = noSerialize(folders)
-    void folders.reset({
-      direction: store.sorting.endsWith('-desc') ? 'desc' : 'asc',
-      q: store.searchTerms[FOLDERS_SEARCH_KEY] ?? '',
-    })
     cleanup(() => folders.dispose())
   })
 
-  useVisibleTask$(({ cleanup, track }) => {
-    const q = track(() => store.searchTerms[FOLDERS_SEARCH_KEY] ?? '')
+  useVisibleTask$(({ track }) => {
+    const folders = track(() => controller.value)
+    const q = track(() => store.catalogSearch)
     const sorting = track(() => store.sorting)
     const revision = track(() => store.libraryCatalog.refreshKey)
     const reload = revision !== refreshKey.value
     refreshKey.value = revision
-    const timeout = setTimeout(() => {
-      void controller.value?.reset({ direction: sorting.endsWith('-desc') ? 'desc' : 'asc', q }, reload)
-    }, 120)
-    cleanup(() => clearTimeout(timeout))
+    void folders?.reset({ direction: sorting.endsWith('-desc') ? 'desc' : 'asc', q }, reload)
   })
 
   const handleKey = $((command: (typeof keys)[keyof typeof keys]) => {
@@ -165,7 +169,7 @@ const LocalFolders = component$(() => {
   })
 
   return (
-    <section class="desktop-page" aria-labelledby="folders-title">
+    <section ref={root} class="desktop-page" aria-labelledby="folders-title">
       <PageToolbar title="Folders" id="folders-title">
         <button
           type="button"
@@ -197,10 +201,14 @@ const LocalFolders = component$(() => {
       >
         {!rows.value.length && (
           <p class="folder-tree-empty" role="status">
-            {store.searchTerms[FOLDERS_SEARCH_KEY]
-              ? 'No files or folders match this search.'
+            {store.catalogSearch
+              ? `No tracks on this device match “${store.catalogSearch}”.`
               : 'Add a music folder to browse it here.'}
-            {!store.searchTerms[FOLDERS_SEARCH_KEY] && (
+            {store.catalogSearch ? (
+              <Link class="metadata-link" href="/songs/">
+                View songs
+              </Link>
+            ) : (
               <Link class="metadata-link" href="/settings/library/">
                 Manage folders
               </Link>
@@ -266,7 +274,11 @@ const LocalFolders = component$(() => {
                         <NavigationIcon name={expandable ? 'folder' : 'songs'} />
                       )}
                     </span>
-                    <span class="folder-tree-name">{node.name}</span>
+                    <span class="folder-tree-name">
+                      {store.catalogSearch && expandable
+                        ? node.relativePath || node.displayPath || node.name
+                        : node.name}
+                    </span>
                     {expandable && (
                       <span class="folder-tree-count">
                         {node.trackCount.toLocaleString()} {node.trackCount === 1 ? 'track' : 'tracks'}
@@ -278,7 +290,7 @@ const LocalFolders = component$(() => {
                     {row.text} <strong>Retry</strong>
                   </span>
                 ) : (
-                  row.type !== 'node' && <span>{row.text}</span>
+                  row.type !== 'node' && !(row.type === 'loading' && store.catalogSearch) && <span>{row.text}</span>
                 )}
               </div>
             )

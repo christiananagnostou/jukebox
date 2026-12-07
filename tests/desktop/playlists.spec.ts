@@ -30,7 +30,7 @@ test('mixed playlists keep authored order across searches, source changes, expor
   } })
 
   await searchTracks.fill('')
-  const names = page.getByRole('searchbox', { name: 'Search playlist names' })
+  const names = page.getByRole('searchbox', { name: 'Search playlists and their tracks' })
   await names.fill('late')
   await expect(page.getByRole('button', { name: 'Local only 1', exact: true })).toHaveCount(0)
   await names.fill('')

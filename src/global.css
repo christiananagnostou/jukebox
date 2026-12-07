@@ -2369,6 +2369,21 @@ select.app-form-control {
   outline: none;
 }
 
+@keyframes search-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.library-search-field > .search-spinner {
+  color: var(--app-accent-strong);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .library-search-field > .search-spinner circle {
+    transform-origin: 12px 12px;
+    animation: search-spin 800ms linear infinite;
+  }
+}
+
 .library-search-field input::-webkit-search-cancel-button {
   display: none;
 }

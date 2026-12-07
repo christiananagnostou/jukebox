@@ -13,6 +13,7 @@ export interface Store {
   listeningHistoryRevision: number
   catalogSearch: string
   searchTerms: Record<string, string>
+  pendingSearches: Record<string, string>
   settings: Settings
   bootstrap: BootstrapState
   sync: SyncState

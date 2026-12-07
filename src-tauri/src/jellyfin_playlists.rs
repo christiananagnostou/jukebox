@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 pub mod edits;
 #[path = "jellyfin_playlist_index.rs"]
 mod index;
+#[path = "jellyfin_playlist_search.rs"]
+pub(super) mod search;
 #[path = "jellyfin_playlist_tracks.rs"]
 mod tracks;
 pub(super) use tracks::ResolvedTrack;
@@ -37,6 +39,8 @@ pub struct JellyfinPlaylistQuery {
 pub struct JellyfinPlaylistSummary {
     id: String,
     name: String,
+    #[serde(skip)]
+    order: Option<std::sync::Arc<[String]>>,
 }
 
 #[derive(Serialize)]
@@ -437,7 +441,24 @@ impl JellyfinState {
                 tracks,
             }
         };
-        self.finish(session, Ok(result)).await
+        let result = self.finish(session, Ok(result)).await?;
+        let entries = match &result {
+            PlaylistRead::Complete { detail } => Some(&detail.entries),
+            PlaylistRead::Page { order, .. } => order.as_ref(),
+        };
+        if let Some(entries) = entries {
+            let order = entries
+                .iter()
+                .map(|entry| match entry {
+                    PlaylistEntry::Playable { track_id, .. } => {
+                        track_id.rsplit('_').next().unwrap_or_default().to_owned()
+                    }
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>();
+            session.catalog_access.playlists.remember(id, order).await;
+        }
+        Ok(result)
     }
 
     pub(super) async fn copy_playlist(
@@ -489,6 +510,18 @@ impl From<JellyfinError> for LibraryError {
             message: error.message.to_owned(),
         }
     }
+}
+
+#[tauri::command]
+pub async fn search_jellyfin_playlist_contents(
+    state: tauri::State<'_, JellyfinState>,
+    q: String,
+    playlist_id: Option<String>,
+    source_ids: Option<Vec<String>>,
+) -> Result<search::PlaylistHits, JellyfinError> {
+    state
+        .search_playlist_contents(&q, playlist_id.as_deref(), source_ids.as_deref())
+        .await
 }
 
 #[tauri::command]

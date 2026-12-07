@@ -7,6 +7,14 @@ const MAX_COLLECTION_OFFSET: u32 = 100_000;
 
 const MAX_SOURCE_SELECTION: usize = 500;
 
+#[derive(Clone, Debug, PartialEq, Serialize, sqlx::FromRow)]
+pub struct BuiltInMatches {
+    pub favorites: i64,
+    pub recently_played: i64,
+    pub most_played: i64,
+    pub never_played: i64,
+}
+
 const HISTORY_ITEMS: &str = "SELECT collection_track_id AS track_id,
             collection_source_id AS source_id, SUM(completed) AS play_count,
             SUM(listened_ms) AS listened_ms, MAX(started_at) AS last_played_at,
@@ -74,6 +82,7 @@ pub enum BuiltInCollectionKind {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BuiltInCollectionQuery {
+    pub q: String,
     pub kind: BuiltInCollectionKind,
     pub limit: u32,
     pub offset: u32,
@@ -83,6 +92,7 @@ pub struct BuiltInCollectionQuery {
 impl Default for BuiltInCollectionQuery {
     fn default() -> Self {
         Self {
+            q: String::new(),
             kind: BuiltInCollectionKind::default(),
             limit: 50,
             offset: 0,
@@ -123,6 +133,7 @@ pub struct BuiltInCollectionPage {
 
 #[derive(Debug)]
 struct NormalizedCollectionQuery {
+    q: String,
     kind: BuiltInCollectionKind,
     limit: u32,
     offset: u32,
@@ -131,6 +142,9 @@ struct NormalizedCollectionQuery {
 
 impl BuiltInCollectionQuery {
     fn normalize(self) -> Result<NormalizedCollectionQuery, LibraryError> {
+        if self.q.chars().count() > 256 {
+            return Err(LibraryError::invalid_query("The search term is too long."));
+        }
         if self.limit == 0 {
             return Err(LibraryError::invalid_query(
                 "Built-in collection page size must be at least one.",
@@ -149,6 +163,7 @@ impl BuiltInCollectionQuery {
             ));
         }
         Ok(NormalizedCollectionQuery {
+            q: self.q.trim().to_owned(),
             kind: self.kind,
             limit: self.limit.min(MAX_PAGE_SIZE),
             offset: self.offset,
@@ -186,7 +201,9 @@ pub(crate) async fn load_built_in_collection(
 
     let limit = i64::from(query.limit);
     let offset = i64::from(query.offset);
-    let (total, rows) = if query.kind == BuiltInCollectionKind::Unplayed {
+    let (total, rows) = if !query.q.is_empty() {
+        filtered_collection(&mut transaction, &query).await?
+    } else if query.kind == BuiltInCollectionKind::Unplayed {
         if query
             .source_ids
             .as_ref()
@@ -318,6 +335,79 @@ pub(crate) async fn load_built_in_collection(
         revision,
         total,
     })
+}
+
+pub(super) async fn built_in_matches(
+    connection: &mut sqlx::SqliteConnection,
+    q: &str,
+    sources: &[String],
+) -> Result<BuiltInMatches, LibraryError> {
+    use super::{fts_expression, track_search::TRACK_HITS};
+    sqlx::query_as(&format!(
+        "WITH {REQUESTED_SOURCES}, search_term(expr) AS (VALUES (?2)), {TRACK_HITS}, {FAVORITE_ITEMS},
+         collection AS ({HISTORY_ITEMS} WHERE collection_track_id IN (SELECT id FROM track_hits)
+             GROUP BY collection_track_id, collection_source_id),
+         history AS (SELECT collection.play_count {SCOPED_HISTORY})
+         SELECT (SELECT COUNT(*) FROM local_favorites WHERE track_id IN (SELECT id FROM track_hits)) +
+                (SELECT COUNT(*) FROM remote_favorites WHERE track_id IN (SELECT id FROM track_hits)) AS favorites,
+                COUNT(*) AS recently_played, COUNT(*) FILTER (WHERE play_count > 0) AS most_played,
+                ({NEVER_PLAYED_COUNT} AND 'local' IN (SELECT source_id FROM requested_sources)
+                  AND id IN (SELECT id FROM track_hits)) AS never_played FROM history"
+    )).bind(serde_json::json!(sources).to_string()).bind(fts_expression(q))
+      .fetch_one(connection).await.map_err(|_| LibraryError::database())
+}
+
+async fn filtered_collection(
+    connection: &mut sqlx::SqliteConnection,
+    query: &NormalizedCollectionQuery,
+) -> Result<(i64, Vec<sqlx::sqlite::SqliteRow>), LibraryError> {
+    use super::{fts_expression, track_search::TRACK_HITS};
+    let sources = query
+        .source_ids
+        .as_ref()
+        .map(|ids| serde_json::json!(ids).to_string());
+    let expression = fts_expression(&query.q).unwrap_or_else(|| "\"\"".into());
+    let (members, order) = match query.kind {
+        BuiltInCollectionKind::Unplayed => (
+            "members AS (SELECT id AS track_id, 'local' AS source_id, NULL AS favorite_rating,
+               0 AS play_count, 0 AS listened_ms, NULL AS last_played_at
+               FROM songs WHERE availability = 'available' AND id IN (SELECT id FROM track_hits)
+               AND (?1 IS NULL OR 'local' IN (SELECT source_id FROM requested_sources))
+               AND NOT EXISTS (SELECT 1 FROM play_history h WHERE h.track_id = songs.id))".to_owned(),
+            "songs.artist COLLATE NOCASE, songs.album COLLATE NOCASE, songs.side, songs.trackNumber, songs.title COLLATE NOCASE, songs.id"
+        ),
+        BuiltInCollectionKind::Favorites => (
+            format!("{FAVORITE_ITEMS}, members AS (
+               SELECT *, 0 AS play_count, 0 AS listened_ms, NULL AS last_played_at FROM local_favorites
+               WHERE track_id IN (SELECT id FROM track_hits) UNION ALL
+               SELECT *, 0, 0, NULL FROM remote_favorites WHERE track_id IN (SELECT id FROM track_hits))"),
+            "members.favorite_rating DESC, members.source_id <> 'local', members.track_id DESC"
+        ),
+        kind => {
+            let completed = if kind == BuiltInCollectionKind::Frequent { "AND completed = 1" } else { "" };
+            (format!("collection AS ({HISTORY_ITEMS} WHERE collection_track_id IN (SELECT id FROM track_hits)
+                 {completed} GROUP BY collection_track_id, collection_source_id),
+                 members AS (SELECT collection.* {SCOPED_HISTORY})"),
+             if kind == BuiltInCollectionKind::Frequent { "members.play_count DESC, members.last_history_id DESC, members.track_id" }
+             else { "members.last_history_id DESC, members.track_id" })
+        }
+    };
+    let sql = format!(
+        "WITH {REQUESTED_SOURCES}, search_term(expr) AS (VALUES (?2)), {TRACK_HITS}, {members}"
+    );
+    let total = sqlx::query_scalar(&format!("{sql} SELECT count(*) FROM members"))
+        .bind(&sources)
+        .bind(&expression)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|_| LibraryError::database())?;
+    let rows = sqlx::query(&format!("{sql} SELECT songs.*, members.track_id AS entry_track_id,
+        members.source_id, members.favorite_rating, members.play_count, members.listened_ms, members.last_played_at
+        FROM members LEFT JOIN songs ON members.source_id = 'local' AND songs.id = members.track_id
+        ORDER BY {order} LIMIT ?3 OFFSET ?4"))
+        .bind(sources).bind(expression).bind(query.limit).bind(query.offset)
+        .fetch_all(connection).await.map_err(|_| LibraryError::database())?;
+    Ok((total, rows))
 }
 
 pub(super) fn collection_item_from_row<T>(
@@ -454,6 +544,60 @@ mod tests {
             .limit,
             MAX_PAGE_SIZE
         );
+    }
+
+    #[test]
+    fn each_filtered_collection_is_an_ordered_subset_of_its_original_tracks() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            sqlx::query("UPDATE songs SET favorRating=1 WHERE availability='available'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            use BuiltInCollectionKind::*;
+            for kind in [Recent, Frequent, Favorites, Unplayed] {
+                let all = load_built_in_collection(&pool, query(kind)).await.unwrap();
+                for (term, artist, album) in [
+                    ("art fir", "Artist", "First"),
+                    ("sec ano", "Another", "Second"),
+                ] {
+                    let matches = load_built_in_collection(
+                        &pool,
+                        BuiltInCollectionQuery {
+                            q: term.into(),
+                            ..query(kind)
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let expected: Vec<_> = all
+                        .items
+                        .iter()
+                        .filter(|e| {
+                            let s = local(&e.track);
+                            s.artist == artist && s.album == album
+                        })
+                        .cloned()
+                        .collect();
+                    assert_eq!(matches.total as usize, expected.len());
+                    let counts = built_in_matches(
+                        &mut pool.acquire().await.unwrap(),
+                        term,
+                        &["local".into()],
+                    )
+                    .await
+                    .unwrap();
+                    let count = match kind {
+                        Recent => counts.recently_played,
+                        Frequent => counts.most_played,
+                        Favorites => counts.favorites,
+                        Unplayed => counts.never_played,
+                    };
+                    assert_eq!(matches.total, count);
+                    assert_eq!(matches.items, expected);
+                }
+            }
+        });
     }
 
     #[test]

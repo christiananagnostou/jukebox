@@ -11,15 +11,17 @@ import {
   useVisibleTask$,
   type NoSerialize,
   type QRL,
+  type Signal,
 } from '@builder.io/qwik'
 
 import type { ListItemStyle } from '~/App'
 import { SongRow } from '~/components/library/SongRow'
 import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { useDebouncedSearch } from '~/hooks/useLibrarySearch'
 import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
+import { LIBRARY_SEARCH_DELAY_MS, normalizeCatalogSearch } from '~/services/library-search'
 import { validPlaylistName, type PlaylistSummary } from '~/services/playlist-client'
 import {
   createSmartPlaylist,
@@ -41,12 +43,14 @@ import {
 import { getErrorMessage } from '~/utils/Errors'
 
 import { formatLastPlayed } from './built-in-collections'
+import PlaylistTrackSearch, { FindLibraryTerm } from './PlaylistTrackSearch'
 import { SmartPlaylistRules } from './SmartPlaylistRules'
 
 interface SmartPlaylistViewProps {
   onCreated$: QRL<(playlist: PlaylistSummary) => void>
   onDeleted$: QRL<(id: string) => void>
   onUpdated$: QRL<(playlist: PlaylistSummary) => void>
+  search: Signal<string>
   playlistId?: string
 }
 
@@ -66,6 +70,8 @@ export default component$((props: SmartPlaylistViewProps) => {
   const draft = useStore(defaultSmartPlaylistDraft())
   const formId = useId()
   const mode = useSignal<'view' | 'edit' | 'delete'>(props.playlistId ? 'view' : 'edit')
+  const search = props.search
+  const query = useDebouncedSearch(search)
   const action = useSignal<'' | 'save' | 'delete'>('')
   const actionError = useSignal('')
   const loadError = useSignal('')
@@ -114,11 +120,12 @@ export default component$((props: SmartPlaylistViewProps) => {
   })
   useTask$(({ track }) => {
     const key = track(() => targetKey.value)
+    const q = track(() => (mode.value === 'view' ? query.value : ''))
     const reader = track(() => pager.value)
     if (!reader) return
     if (!key) return reader.clear()
     const source: SmartPlaylistSource = JSON.parse(key)
-    void reader.reset(source, typeof source === 'string' ? 0 : LIBRARY_SEARCH_DELAY_MS)
+    void reader.reset(source, typeof source === 'string' ? 0 : LIBRARY_SEARCH_DELAY_MS, q)
   })
   usePlaylistRefresh(
     $(async () => {
@@ -220,6 +227,7 @@ export default component$((props: SmartPlaylistViewProps) => {
               <button type="button" disabled={!saved.value} onClick$={edit}>
                 Edit rules
               </button>
+              <FindLibraryTerm search={search} />
               <button
                 type="button"
                 aria-label="Delete smart playlist"
@@ -325,12 +333,20 @@ export default component$((props: SmartPlaylistViewProps) => {
                   Retry matches
                 </button>
               </>
+            ) : !editing && query.value ? (
+              'No matching tracks in this playlist.'
             ) : (
               'No tracks match these rules.'
             )}
           </div>
         )}
       </div>
+      {mode.value === 'view' && (
+        <PlaylistTrackSearch
+          search={search}
+          pending={catalog.status === 'loading' || query.value !== normalizeCatalogSearch(search.value)}
+        />
+      )}
     </section>
   )
 })

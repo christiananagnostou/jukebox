@@ -69,6 +69,7 @@ export type NativeCommand =
   | 'remove_playlist_entries'
   | 'rename_playlist'
   | 'resolve_playback_tracks'
+  | 'search_jellyfin_playlist_contents'
   | 'set_library_root_enabled'
   | 'set_remote_access_enabled'
   | 'set_settings'

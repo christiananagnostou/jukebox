@@ -80,6 +80,11 @@ describe('Jellyfin playlist playback', () => {
       expect(jellyfinPlaylistMatches(detail, q)).toEqual([])
     }
     expect(jellyfinPlaylistMatches(detail, '  ')).toEqual([0, 1, 2, 3, 4])
+    expect(jellyfinPlaylistMatches(detail, 'bré—ANDR')).toEqual([0, 4])
+    detail.tracks[first].name = '1000 Miles'
+    expect(jellyfinPlaylistMatches(detail, '100%')).toEqual([])
+    detail.tracks[first].name = '100% Love'
+    expect(jellyfinPlaylistMatches(detail, '100%')).toEqual([0, 4])
   })
 
   it('reads metadata once per distinct track per query and observes edits on the next query', () => {

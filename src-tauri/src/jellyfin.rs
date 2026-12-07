@@ -1501,16 +1501,23 @@ impl JellyfinState {
         if sources.is_empty() {
             return;
         }
-        let connection = self.connection.read().await;
-        let Some(session) = connection
+        let Some(session) = self
+            .connection
+            .read()
+            .await
             .session
-            .as_ref()
+            .clone()
             .filter(|session| !session.cancel.is_cancelled())
         else {
             sources.clear();
             return;
         };
-        sources.retain(|source| session.parse_identity(&format!("{source}_0")).is_ok());
+        let roots = self.catalog_libraries(&session, false).await;
+        sources.retain(|source| {
+            roots
+                .as_ref()
+                .is_ok_and(|roots| roots.iter().any(|r| &r.source_id == source))
+        });
     }
 
     pub(crate) async fn favorite_track_id(&self, id: &str) -> Result<String, JellyfinError> {

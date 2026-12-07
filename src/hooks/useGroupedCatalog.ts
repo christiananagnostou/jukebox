@@ -23,9 +23,9 @@ import type {
 import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 import { catalogQuery, OffsetPager } from '~/services/library-client'
 import { LIBRARY_SEARCH_DELAY_MS, normalizeCatalogSearch } from '~/services/library-search'
-import { resolveMusicScope } from '~/services/music-sources'
+import { awaitingJellyfin, musicScope, resolveMusicScope, type MusicSourcesState } from '~/services/music-sources'
 
-import { useLibrarySearch } from './useLibrarySearch'
+import { useLibrarySearch, useSearchActivity } from './useLibrarySearch'
 
 interface PageMetadata {
   collection: GroupHeading | null
@@ -34,6 +34,24 @@ interface PageMetadata {
 }
 
 export type GroupedCatalogState = AggregateCatalogState<GroupItem, PageMetadata>
+
+export function reportedCatalogCount(
+  state: Pick<GroupedCatalogState, 'metadata' | 'status' | 'total' | 'indexing' | 'error'>,
+  sources: MusicSourcesState
+): number | undefined {
+  if (!state.metadata) return
+  if (state.total) return state.total
+  if (
+    state.status === 'ready' &&
+    !state.error &&
+    !state.indexing &&
+    !state.metadata.sourceUnavailable &&
+    !awaitingJellyfin(sources) &&
+    !resolveMusicScope(sources).unavailableIds.length &&
+    !(musicScope(sources).kind === 'all' && sources.jellyfin.state === 'unavailable')
+  )
+    return 0
+}
 
 export function useGroupedCatalog(options: { view: GroupView; collection?: GroupCollection }) {
   const store = useContext(StoreContext)
@@ -67,6 +85,17 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
   })
   const scope = useComputed$(() => JSON.stringify(query.value))
   const total = useComputed$(() => state.total)
+  const reportedCount = useComputed$(() => reportedCatalogCount(state, store.musicSources))
+  useSearchActivity(
+    useComputed$(
+      () =>
+        normalizeCatalogSearch(term.value) !== query.value.q ||
+        state.status === 'loading' ||
+        state.status === 'refreshing' ||
+        Boolean(state.indexing) ||
+        awaitingJellyfin(store.musicSources)
+    )
+  )
 
   useTask$(({ track, cleanup }) => {
     const value = track(() => (options.collection && normalizeCatalogSearch(term.value)) || '')
@@ -90,7 +119,7 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
   )
 
   useVisibleTask$(
-    ({ track }) => {
+    ({ track, cleanup }) => {
       const reader = track(() => pager.value)
       const params = track(() => query.value)
       const ready = track(() => store.musicSources.preference.state === 'ready')
@@ -105,13 +134,22 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
       const preserve =
         shown &&
         shown.view === params.view &&
+        shown.q === params.q &&
         shown.collapse === params.collapse &&
         JSON.stringify(shown.collection) === JSON.stringify(params.collection) &&
         shown.sourceIds.every((id) => params.sourceIds.includes(id))
       if (previous?.request === request && previous.revision !== revision)
         void reader.refresh(range.value.start, range.value.end)
       else if (previous?.request !== request && preserve) void reader.transition(params, 0, 0)
-      else void reader.reset(params)
+      else {
+        void reader.reset(params)
+        if (params.q && params.sourceIds.includes('local') && params.sourceIds.length > 1) {
+          const timer = setTimeout(() => {
+            void reader.previewFirstPage({ ...params, sourceIds: ['local'] }).catch(() => {})
+          }, 180)
+          cleanup(() => clearTimeout(timer))
+        }
+      }
     },
     { strategy: 'document-ready' }
   )
@@ -123,5 +161,5 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
   const refresh = $(async () => {
     await pager.value?.refresh(range.value.start, range.value.end)
   })
-  return { query, scope, sources, state, total, loadRange, refresh }
+  return { query, scope, sources, state, total, reportedCount, loadRange, refresh }
 }

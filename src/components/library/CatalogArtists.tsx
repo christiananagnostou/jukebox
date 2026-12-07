@@ -17,7 +17,7 @@ const artistHref = (group: string) => libraryDestinationHref({ kind: 'artist', g
 
 export const CatalogArtists = component$(() => {
   const navigate = useNavigate()
-  const { state, query, scope, total, loadRange, refresh } = useGroupedCatalog({
+  const { state, query, scope, total, reportedCount, loadRange, refresh } = useGroupedCatalog({
     view: 'artists',
   })
   const { cursor } = useCatalogCursor(
@@ -31,7 +31,10 @@ export const CatalogArtists = component$(() => {
   )
   return (
     <section class="source-browse-full">
-      <PageToolbar title="Artists" items={state.metadata ? { count: total.value, unit: 'artist' } : undefined} />
+      <PageToolbar
+        title="Artists"
+        items={reportedCount.value !== undefined ? { count: reportedCount.value, unit: 'artist' } : undefined}
+      />
       <LibraryScopeNotice />
       <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
       <div class="min-h-0 flex-1" role="region" aria-label="Music artists">
