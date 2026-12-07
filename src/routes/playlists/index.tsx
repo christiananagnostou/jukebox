@@ -550,9 +550,11 @@ export default component$(() => {
         catalog.refresh(),
         state.selectedKind === 'manual' ? entryPager.value?.reload() : detailRefresh.value?.(),
       ])
-      const error =
-        catalog.saved.error || catalog.serverError.value || (state.selectedKind === 'manual' && entries.error)
-      if (error) throw new Error(error)
+      if (catalog.saved.error || catalog.serverError.value || catalog.access.value === 'checking') {
+        refreshState.value = 'idle'
+        return
+      }
+      if (state.selectedKind === 'manual' && entries.error) throw new Error(entries.error)
       refreshState.value = 'done'
     } catch (error) {
       refreshState.value = 'failed'
@@ -645,6 +647,7 @@ export default component$(() => {
 
           <PlaylistIndex
             catalog={catalog}
+            refreshing={refreshState.value === 'busy'}
             selectedId={state.selectedId}
             filtered={musicScope(store.musicSources).kind === 'selected'}
             disabled={busy.value}

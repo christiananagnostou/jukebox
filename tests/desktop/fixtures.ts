@@ -35,6 +35,7 @@ type DesktopFixtureOptions = {
   providerPlaylists?: boolean
   editableProviderPlaylist?: boolean
   loseProviderEditResponseOnce?: boolean
+  partialProviderListOnce?: boolean
   failProviderListOnce?: boolean
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
@@ -114,6 +115,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       holdFavoriteRating,
       holdProviderPlaylists,
       failProviderListOnce,
+      partialProviderListOnce,
       loseProviderEditResponseOnce,
     } = options
     let connected =
@@ -659,6 +661,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               { id: providerPlaylistId, name: providerName },
               { id: deniedProviderPlaylistId, name: 'Restricted mix' },
             ]
+            if (partialProviderListOnce) {
+              partialProviderListOnce = false
+              return {
+                total: 1,
+                items: list.slice(0, 1),
+                warning: 'Some Jellyfin playlists could not be checked. Try again.',
+              }
+            }
             return { total: list.length, items: list }
           }
           case 'get_jellyfin_playlist_page':

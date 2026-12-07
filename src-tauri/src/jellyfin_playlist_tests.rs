@@ -14,6 +14,9 @@ use std::sync::{
 #[derive(Clone, Default)]
 struct PlaylistFixture {
     reordered: Arc<AtomicBool>,
+    large_manifests: Arc<AtomicBool>,
+    stall: Arc<StdMutex<Option<&'static str>>>,
+    track_lookups: Arc<StdMutex<Vec<String>>>,
     hide_playlist_view: Arc<AtomicBool>,
     requests: Arc<StdMutex<Vec<String>>>,
     editable: Arc<StdMutex<Vec<Value>>>,
@@ -90,7 +93,37 @@ async fn endpoint(
         assert_eq!(query.get("UserId").map(String::as_str), Some("a0"));
     }
     fixture.requests.lock().unwrap().push(path.to_owned());
+    let stalled = *fixture.stall.lock().unwrap() == Some(path);
+    if stalled {
+        std::future::pending::<()>().await;
+    }
+    let large = fixture.large_manifests.load(Ordering::SeqCst);
     let result = match path {
+        "/Items"
+            if large
+                && query
+                    .get("IncludeItemTypes")
+                    .is_some_and(|kind| kind == "Playlist") =>
+        {
+            json!({"Items":[{"Id":"a4","Type":"Playlist","Name":"Large collection"},{"Id":"a5","Type":"Playlist","Name":"Overlapping collection"}]})
+        }
+        "/Playlists/a4" | "/Playlists/a5" if large => {
+            let count = if path.ends_with("a4") { 2048 } else { 1800 };
+            json!({"ItemIds": (0..count).map(|i| format!("{i:08x}")).collect::<Vec<_>>()})
+        }
+        "/Items" if large && !query.contains_key("Ids") => {
+            assert_eq!(query["IncludeItemTypes"], "Audio");
+            assert_eq!(query["Recursive"], "true");
+            assert_eq!(query["EnableImages"], "false");
+            let count = match query["ParentId"].as_str() {
+                "a1" => 2048,
+                "a2" => 0,
+                _ => panic!("unexpected root"),
+            };
+            let start: usize = query["StartIndex"].parse().unwrap();
+            let limit: usize = query["Limit"].parse().unwrap();
+            json!({"Items": (0..count).skip(start).take(limit).map(|i| json!({"Id":format!("{i:08x}"),"Type":"Audio"})).collect::<Vec<_>>(), "TotalRecordCount":count})
+        }
         "/Items/e7" | "/Items/e1" => {
             json!({"Id":&path[7..],"Type":"Playlist","MediaType":"Audio","Name": fixture.name.lock().unwrap().as_str()})
         }
@@ -178,6 +211,11 @@ async fn endpoint(
             );
             assert_eq!(query.get("Fields").map(String::as_str), Some("ParentId"));
             let ids = query["Ids"].split(',').collect::<Vec<_>>();
+            fixture
+                .track_lookups
+                .lock()
+                .unwrap()
+                .extend(ids.iter().map(|id| (*id).to_owned()));
             assert!(ids.len() <= MAX_TRACK_LOOKUP);
             let items = ids
                 .into_iter()
@@ -560,6 +598,141 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
             .is_empty());
         task.abort();
     });
+}
+
+async fn seed_membership(
+    pool: &sqlx::SqlitePool,
+    catalog: &catalog::Catalog,
+    source: &str,
+    ids: &[String],
+    kind: &str,
+    publish: bool,
+) {
+    let draft = catalog.begin(source).await.unwrap();
+    sqlx::query(
+        "INSERT INTO jellyfin_catalog_items (snapshot_id, item_id, kind, title, disc_number, track_number, metadata)
+         SELECT ?, ? || '_' || value, ?, '', 0, 0, '{}' FROM json_each(?)",
+    ).bind(draft).bind(source).bind(kind).bind(serde_json::to_string(ids).unwrap()).execute(pool).await.unwrap();
+    if publish {
+        catalog.publish(source, draft).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_request_count() {
+    let (mut state, session, fixture, task) = fixture().await;
+    fixture.large_manifests.store(true, Ordering::SeqCst);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
+    state.catalog = Some(catalog.clone());
+    for indexed in [false, true] {
+        if indexed {
+            let ids = (0..2048).map(|i| format!("{i:08x}")).collect::<Vec<_>>();
+            seed_membership(
+                &pool,
+                &catalog,
+                &session.source_id("a1"),
+                &ids,
+                "tracks",
+                true,
+            )
+            .await;
+        }
+        fixture.requests.lock().unwrap().clear();
+        let page = serde_json::to_value(
+            state
+                .visible_playlists(serde_json::from_value(json!({})).unwrap())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(page["total"], 2);
+        assert!(page.get("warning").is_none());
+        let requests = fixture.requests.lock().unwrap().clone();
+        // UserViews, the account index, and two manifests. Cold discovery also
+        // needs four pages from the first root and one from the empty second root.
+        assert_eq!(requests.len(), if indexed { 4 } else { 9 }, "{requests:?}");
+        assert!(fixture.track_lookups.lock().unwrap().is_empty());
+        assert!(!requests.iter().any(|path| path.contains("Ancestors")));
+    }
+    task.abort();
+}
+
+#[tokio::test]
+async fn playlist_index_uses_only_active_music_tracks_from_the_current_accounts_visible_roots() {
+    let (mut state, session, fixture, task) = fixture().await;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
+    let source = session.source_id("a1");
+    seed_membership(&pool, &catalog, &source, &["aa".into()], "tracks", true).await;
+    for (source, kind, active) in [
+        (session.source_id("a2"), "albums", true),
+        (session.source_id("a2"), "tracks", false),
+        (session.source_id("b1"), "tracks", true),
+        ("jf_other_a1".into(), "tracks", true),
+    ] {
+        seed_membership(&pool, &catalog, &source, &["bb".into()], kind, active).await;
+    }
+    state.catalog = Some(catalog);
+    let page = serde_json::to_value(
+        state
+            .visible_playlists(serde_json::from_value(json!({})).unwrap())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page["total"], 4);
+    assert!(page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "Manifest mix"));
+    let mut looked_up = fixture.track_lookups.lock().unwrap().clone();
+    looked_up.sort();
+    assert_eq!(looked_up, ["bb", "ca"]);
+    task.abort();
+}
+
+#[tokio::test]
+async fn playlist_index_releases_a_stalled_read_keeps_verified_rows_and_can_retry() {
+    let (state, _, fixture, task) = fixture().await;
+    let query = || serde_json::from_value(json!({})).unwrap();
+    *fixture.stall.lock().unwrap() = Some("/Items");
+    let budget = Duration::from_secs(1);
+    let error = state
+        .visible_playlists_with_budget(query(), budget)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.code, "playlist_timeout");
+    *fixture.stall.lock().unwrap() = Some("/Playlists/ed");
+    let partial = serde_json::to_value(
+        state
+            .visible_playlists_with_budget(query(), budget)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(partial["warning"].is_string());
+    assert_eq!(partial["total"], 3);
+    assert!(!partial["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["name"] == "Manifest mix"));
+    *fixture.stall.lock().unwrap() = None;
+    let complete = serde_json::to_value(state.visible_playlists(query()).await.unwrap()).unwrap();
+    assert_eq!(complete["total"], 4);
+    assert!(complete.get("warning").is_none());
+    task.abort();
 }
 
 #[test]

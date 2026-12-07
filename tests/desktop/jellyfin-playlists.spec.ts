@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { finishProviderPlaylists, mockDesktop, recordedCalls } from './fixtures'
+import { finishProviderPlaylists, finishSourceDiscovery, mockDesktop, recordedCalls } from './fixtures'
 
 const first = 'jf_aa10aa10aa10aa10_a1_0'
 const second = 'jf_aa10aa10aa10aa10_a1_1'
@@ -122,6 +122,43 @@ test('an empty account settles once across visits and explicit refresh reads it 
   await page.getByRole('button', { name: 'Refresh playlists', exact: true }).click()
   await expect.poll(reads).toBe(2)
   await expect(empty).toBeVisible()
+})
+
+test('a slow account restore identifies the connection wait and resumes without another click', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, holdFirstSourceQuery: true, mixedPlaylists: true, providerPlaylists: true })
+  await page.goto('/playlists/')
+  const index = page.getByRole('region', { name: 'Your playlists', exact: true })
+  await expect(index.getByRole('button', { name: 'Local only 1' })).toBeEnabled()
+  await expect(index.getByRole('link', { name: 'Connection settings' })).toHaveAttribute('href', '/settings/library/#jellyfin-heading')
+  await expect(index.getByRole('status')).toContainText('Check for a system sign-in prompt')
+  await index.getByRole('button', { name: 'Refresh playlists' }).click()
+  await expect(index.getByText('Playlists refreshed')).toHaveCount(0)
+  expect((await recordedCalls(page)).filter(({ command }) => command === 'list_jellyfin_playlists')).toHaveLength(0)
+  await finishSourceDiscovery(page)
+  await expect(index.getByRole('button', { name: 'Evening mix' })).toBeVisible()
+  await expect(index.getByRole('link', { name: 'Connection settings' })).toHaveCount(0)
+})
+
+test('refresh joins a pending discovery and verified rows stay usable until a retry finishes', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, providerPlaylists: true, holdProviderPlaylists: true, partialProviderListOnce: true })
+  await page.goto('/playlists/')
+  const index = page.getByRole('region', { name: 'Your playlists', exact: true })
+  const refresh = index.getByRole('button', { name: 'Refresh playlists', exact: true })
+  const reads = async () => (await recordedCalls(page)).filter(({ command }) => command === 'list_jellyfin_playlists').length
+  await expect(index.getByRole('status')).toHaveText('Loading playlists…')
+  await refresh.click()
+  await expect(refresh).toBeDisabled()
+  await expect(index.getByText('Refreshing playlists…')).toBeVisible()
+  await expect(index.getByText('Loading playlists…')).toHaveCount(0)
+  await finishProviderPlaylists(page)
+  await expect(refresh).toBeEnabled()
+  await expect(index.getByRole('alert')).toHaveText('Some Jellyfin playlists could not be checked. Try again.')
+  await expect(index.getByRole('button', { name: 'Evening mix', exact: true })).toBeEnabled()
+  expect(await reads()).toBe(1)
+  await index.getByRole('button', { name: 'Retry Jellyfin' }).click()
+  await expect(index.getByRole('button', { name: 'Restricted mix', exact: true })).toBeVisible()
+  await expect(index.getByRole('alert')).toHaveCount(0)
+  expect(await reads()).toBe(2)
 })
 
 test('a slow earlier search cannot replace a newer playlist result and a failed source can retry', async ({ page }) => {

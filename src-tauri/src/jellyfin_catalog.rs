@@ -73,6 +73,29 @@ impl Catalog {
         .map_err(storage_error)
     }
 
+    pub async fn matching_track_ids(
+        &self,
+        sources: &[&str],
+        ids: &HashSet<&str>,
+    ) -> Result<HashSet<String>, JellyfinError> {
+        self.ensure_initialized().await?;
+        // Probe the (snapshot_id, item_id) index without reading track metadata.
+        // Only published snapshots belonging to the current music roots can match.
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT wanted.value FROM jellyfin_catalog_snapshots AS s
+             CROSS JOIN json_each(?) AS wanted CROSS JOIN jellyfin_catalog_items AS i
+             WHERE s.active = 1 AND s.source_id IN (SELECT value FROM json_each(?))
+               AND i.snapshot_id = s.id AND i.item_id = s.source_id || '_' || wanted.value
+               AND i.kind = 'tracks'",
+        )
+        .bind(serde_json::to_string(ids).map_err(|_| JellyfinError::invalid())?)
+        .bind(serde_json::to_string(sources).map_err(|_| JellyfinError::invalid())?)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(storage_error)?;
+        Ok(rows.into_iter().collect())
+    }
+
     pub async fn begin(&self, source: &str) -> Result<i64, JellyfinError> {
         self.ensure_initialized().await?;
         sqlx::query_scalar(

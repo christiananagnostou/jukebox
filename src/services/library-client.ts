@@ -81,7 +81,8 @@ export interface AggregatePage<Item, Metadata = never> {
   metadata?: Metadata
 }
 
-export interface LiveOffsetPage<Item> {
+export interface LiveOffsetPage<Item, Metadata = never> {
+  metadata?: Metadata
   kind: 'live'
   indexing?: boolean
   items: Item[]
@@ -339,7 +340,7 @@ export type AggregateCatalogSnapshot<Item, Metadata = never> = Pick<
 
 type OffsetPageFetcher<Item, Query extends OffsetQuery, Metadata> = (
   query: Query
-) => Promise<AggregatePage<Item, Metadata> | LiveOffsetPage<Item>>
+) => Promise<AggregatePage<Item, Metadata> | LiveOffsetPage<Item, Metadata>>
 
 export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
   private readonly liveIdsByPage = new Map<string, string[]>()
@@ -479,7 +480,7 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
         }
 
         this.state.indexing = page.indexing
-        this.state.metadata = 'kind' in page ? undefined : page.metadata
+        this.state.metadata = page.metadata
         this.state.pages[pageKey] = page.items
         this.state.total = page.total
       }
@@ -494,7 +495,7 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
     }
   }
 
-  private validateLivePage(key: string, page: LiveOffsetPage<Item>): void {
+  private validateLivePage(key: string, page: LiveOffsetPage<Item, Metadata>): void {
     const seen = new Set([...this.liveIdsByPage.values()].flat())
     for (const id of page.itemIds) {
       if (seen.has(id)) throw new Error('This library changed while browsing. Refresh to continue.')

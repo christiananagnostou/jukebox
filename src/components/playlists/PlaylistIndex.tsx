@@ -18,6 +18,7 @@ export default component$<{
   catalog: ReturnType<typeof usePlaylistCatalog>
   selectedId: string
   disabled: boolean
+  refreshing: boolean
   filtered: boolean
   onSelect$: QRL<(playlist: PlaylistSummary | JellyfinPlaylistSummary) => void>
 }>((props) => {
@@ -65,20 +66,25 @@ export default component$<{
             </Link>
           </p>
         )}
+        {catalog.access.value === 'checking' && (
+          <PlaylistPending text="Waiting for Jellyfin. Check for a system sign-in prompt." delay={2000}>
+            <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
+              Connection settings
+            </Link>
+          </PlaylistPending>
+        )}
         {catalog.total.value === 0 &&
-          (catalog.pending.value ? (
-            <PlaylistPending text="Loading playlists…" />
-          ) : (
-            !catalog.saved.error &&
-            !catalog.serverError.value &&
-            catalog.access.value !== 'signIn' && (
-              <p class="playlist-index-message">
-                {catalog.search.value.trim() || props.filtered
-                  ? 'No playlists match.'
-                  : 'Create a playlist to collect tracks for later.'}
-              </p>
-            )
-          ))}
+          (catalog.pending.value
+            ? !props.refreshing && catalog.access.value !== 'checking' && <PlaylistPending text="Loading playlists…" />
+            : !catalog.saved.error &&
+              !catalog.serverError.value &&
+              catalog.access.value !== 'signIn' && (
+                <p class="playlist-index-message">
+                  {catalog.search.value.trim() || props.filtered
+                    ? 'No playlists match.'
+                    : 'Create a playlist to collect tracks for later.'}
+                </p>
+              ))}
         <div class="relative min-h-0 flex-1">
           <VirtualList
             numItems={catalog.total.value}

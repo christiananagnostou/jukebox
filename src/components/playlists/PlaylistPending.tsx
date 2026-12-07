@@ -1,19 +1,19 @@
-import { component$, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+import { component$, Slot, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
-export default component$(({ text }: { text: string }) => {
+export default component$(({ text, delay = 350 }: { text: string; delay?: number }) => {
   const visible = useSignal(false)
   useVisibleTask$(
     ({ cleanup }) => {
       const timer = setTimeout(() => {
         visible.value = true
-      }, 350)
+      }, delay)
       cleanup(() => clearTimeout(timer))
     },
     { strategy: 'document-ready' }
   )
   return visible.value ? (
     <p class="playlist-index-message" role="status">
-      {text}
+      {text} <Slot />
     </p>
   ) : null
 })
