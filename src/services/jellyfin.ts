@@ -82,13 +82,16 @@ export const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>
   readSession(() => invoke<JellyfinItem>('jellyfin_collection', { id, kind }))
 export function listJellyfinPlaylists(
   query: PlaylistPageQuery & { q: string }
-): Promise<LiveOffsetPage<JellyfinPlaylistSummary>> {
+): Promise<LiveOffsetPage<JellyfinPlaylistSummary, string>> {
   return readSession(() =>
     jellyfinBrowseCache.playlistPage(query, async () => {
-      const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>>>('list_jellyfin_playlists', {
-        query: {},
-      })
-      return page.items.map((item) => ({ ...item, kind: 'jellyfin' }))
+      const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>> & { warning?: string }>(
+        'list_jellyfin_playlists',
+        {
+          query: {},
+        }
+      )
+      return { items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })), warning: page.warning }
     })
   )
 }

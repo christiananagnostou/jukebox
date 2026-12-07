@@ -56,20 +56,21 @@ describe('Jellyfin virtual browsing', () => {
       { kind: 'jellyfin' as const, id: 'a', name: 'Current mix' },
       { kind: 'jellyfin' as const, id: 'b', name: 'Quiet night' },
     ]
-    let finish!: (items: typeof rows) => void
+    let finish!: (page: { items: typeof rows }) => void
     const held = vi.fn(
       () =>
-        new Promise<typeof rows>((resolve) => {
+        new Promise<{ items: typeof rows }>((resolve) => {
           finish = resolve
         })
     )
     const first = cache.playlistPage(query, held)
+    cache.refreshPlaylists()
     const search = cache.playlistPage({ ...query, q: 'old' }, held)
     expect(held).toHaveBeenCalledTimes(1)
     cache.clear()
-    const read = vi.fn(async () => rows)
+    const read = vi.fn(async () => ({ items: rows }))
     expect(await cache.playlistPage(query, read)).toMatchObject({ itemIds: ['a'], total: 2 })
-    finish([{ kind: 'jellyfin', id: 'old', name: 'Old mix' }])
+    finish({ items: [{ kind: 'jellyfin', id: 'old', name: 'Old mix' }] })
     await Promise.all([first, search])
     expect(await cache.playlistPage({ ...query, offset: 1 }, read)).toMatchObject({ itemIds: ['b'], total: 2 })
     expect(await cache.playlistPage({ ...query, q: 'QUIET   night' }, read)).toMatchObject({ itemIds: ['b'], total: 1 })
@@ -80,7 +81,7 @@ describe('Jellyfin virtual browsing', () => {
         throw Error('offline')
       })
     ).rejects.toThrow('offline')
-    const noLists = vi.fn(async () => [])
+    const noLists = vi.fn(async () => ({ items: [] }))
     await cache.playlistPage(query, noLists)
     await cache.playlistPage({ ...query, q: 'missing' }, noLists)
     expect(noLists).toHaveBeenCalledTimes(1)

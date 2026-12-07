@@ -35,6 +35,8 @@ pub struct JellyfinPlaylistSummary {
 
 #[derive(Serialize)]
 pub struct JellyfinPlaylistPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'static str>,
     items: Vec<JellyfinPlaylistSummary>,
     total: u64,
 }

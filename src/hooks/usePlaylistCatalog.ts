@@ -22,13 +22,13 @@ import {
   type PlaylistSummary,
 } from '~/services/playlist-client'
 
-type ServerPager = OffsetPager<JellyfinPlaylistSummary, PlaylistPageQuery & { q: string }>
+type ServerPager = OffsetPager<JellyfinPlaylistSummary, PlaylistPageQuery & { q: string }, string>
 
 export function usePlaylistCatalog() {
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
   const saved = useStore<PlaylistCatalogState<PlaylistSummary>>({ error: '', pages: {}, status: 'loading', total: 0 })
-  const server = useStore<AggregateCatalogState<JellyfinPlaylistSummary>>({
+  const server = useStore<AggregateCatalogState<JellyfinPlaylistSummary, string>>({
     error: '',
     pages: {},
     status: 'loading',
@@ -105,7 +105,11 @@ export function usePlaylistCatalog() {
   const serverTotal = useComputed$(() => (serverVisible.value ? server.total : 0))
   const total = useComputed$(() => saved.total + serverTotal.value)
   const serverError = useComputed$(() =>
-    access.value === 'unavailable' ? 'Jellyfin is unavailable.' : serverVisible.value ? server.error : ''
+    access.value === 'unavailable'
+      ? 'Jellyfin is unavailable.'
+      : serverVisible.value
+        ? server.error || server.metadata || ''
+        : ''
   )
   const pending = useComputed$(
     () =>
@@ -133,7 +137,7 @@ export function usePlaylistCatalog() {
   const reloadServer = $(async () => {
     if (access.value === 'unavailable') return actions.refreshMusicSources()
     if (access.value !== 'ready') return
-    jellyfinBrowseCache.clearPlaylists()
+    jellyfinBrowseCache.refreshPlaylists()
     const { start, end } = range.value
     await readers.value?.server.refresh(Math.max(0, start - saved.total), Math.max(0, end - saved.total))
   })

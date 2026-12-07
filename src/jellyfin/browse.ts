@@ -119,6 +119,10 @@ class RecentReads<Value> {
     return request
   }
 
+  forgetValues(): void {
+    this.values.clear()
+  }
+
   clearMatching(match: (key: string) => boolean): void {
     for (const key of [...this.values.keys(), ...this.pending.keys()]) {
       if (!match(key)) continue
@@ -136,10 +140,12 @@ class RecentReads<Value> {
 const collectionKey = ({ kind, id }: JellyfinDestination) => `${kind}:${id}`
 
 /** Bounded metadata for the active desktop session. Audio is never cached here. */
+type PlaylistIndex = { items: JellyfinPlaylistSummary[]; warning?: string }
+
 export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
-  private readonly playlists: RecentReads<JellyfinPlaylistSummary[]>
+  private readonly playlists: RecentReads<PlaylistIndex>
   private readonly playlistDetails: RecentReads<JellyfinPlaylistDetail>
   private readonly playlistRows: RecentReads<JellyfinPlaylistRead>
   private readonly prefetching = new Map<string, symbol>()
@@ -158,13 +164,13 @@ export class JellyfinBrowseCache {
 
   async playlistPage(
     { q, offset, limit }: PlaylistPageQuery & { q: string },
-    read: () => Promise<JellyfinPlaylistSummary[]>
-  ): Promise<LiveOffsetPage<JellyfinPlaylistSummary>> {
-    const all = await this.playlists.load('account', read)
+    read: () => Promise<PlaylistIndex>
+  ): Promise<LiveOffsetPage<JellyfinPlaylistSummary, string>> {
+    const { items: all, warning } = await this.playlists.load('account', read)
     const term = normalizeCatalogSearch(q).toLowerCase()
     const matches = term ? all.filter(({ name }) => normalizeCatalogSearch(name).toLowerCase().includes(term)) : all
     const items = matches.slice(offset, offset + limit)
-    return { kind: 'live', items, itemIds: items.map(({ id }) => id), total: matches.length }
+    return { kind: 'live', metadata: warning, items, itemIds: items.map(({ id }) => id), total: matches.length }
   }
 
   playlistWindow(id: string, offset: number, limit: number, read: () => Promise<JellyfinPlaylistRead>) {
@@ -186,6 +192,12 @@ export class JellyfinBrowseCache {
       this.playlistRows.clear()
       this.playlistDetails.clear()
     }
+  }
+
+  refreshPlaylists(): void {
+    this.playlists.forgetValues()
+    this.playlistRows.forgetValues()
+    this.playlistDetails.forgetValues()
   }
 
   clearPlaylists(): void {
