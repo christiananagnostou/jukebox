@@ -109,10 +109,6 @@ export default component$(() => {
     }, 200)
     cleanup(() => clearTimeout(timer))
   })
-  const trackHref = useComputed$(() => {
-    const album = destinations.value.album
-    return album && 'source' in album ? libraryDestinationHref(album) : '/songs/'
-  })
   const albumArt = useComputed$(() => {
     const visualsPath = current.value?.visualsPath
     if (current.value?.id.startsWith('jf_') && /^http:\/\/127\.0\.0\.1:\d+\/art\//.test(visualsPath || ''))
@@ -124,7 +120,8 @@ export default component$(() => {
 
   return (
     <section aria-label="Now playing" class="border-b border-slate-700/80">
-      <div class="flex items-center justify-end px-4 pb-2 pt-3">
+      <div class="flex items-center justify-end gap-1 px-4 pb-2 pt-3">
+        {selection.value && <TrackSourceIcon id={selection.value.id} />}
         <button
           type="button"
           class="playback-interactive grid h-8 w-8 place-items-center rounded text-lg"
@@ -137,51 +134,41 @@ export default component$(() => {
         </button>
       </div>
 
-      <div class="px-4">
-        {current.value ? (
-          destinations.value.album ? (
-            <MetadataLink
-              destination={destinations.value.album}
-              ariaLabel={`Open album ${current.value.album}`}
-              title={`Open ${current.value.album}`}
-              class="playback-artwork-link mx-auto block max-w-[240px] overflow-hidden rounded-sm bg-slate-900 shadow-[0_14px_32px_rgba(0,0,0,0.22)]"
-            >
-              <PlayerArtwork src={albumArt.value} />
-            </MetadataLink>
-          ) : (
-            <PlaybackLink
-              href="/songs/"
-              ariaLabel={`Find ${current.value.title} in the library`}
-              title="Find in library"
-              class="playback-artwork-link mx-auto block max-w-[240px] overflow-hidden rounded-sm bg-slate-900 shadow-[0_14px_32px_rgba(0,0,0,0.22)]"
-            >
-              <PlayerArtwork src={albumArt.value} />
-            </PlaybackLink>
-          )
+      <div class="playback-record px-4">
+        {current.value && destinations.value.album ? (
+          <MetadataLink
+            destination={destinations.value.album}
+            ariaLabel={`Open album ${current.value.album}`}
+            title={`Open ${current.value.album}`}
+            class="playback-artwork-link mx-auto block max-w-[240px] overflow-hidden rounded-sm bg-slate-900 shadow-[0_14px_32px_rgba(0,0,0,0.22)]"
+          >
+            <PlayerArtwork src={albumArt.value} />
+          </MetadataLink>
         ) : (
           <div class="mx-auto max-w-[240px] overflow-hidden rounded-sm bg-slate-900 shadow-[0_14px_32px_rgba(0,0,0,0.22)]">
-            <div class="aspect-square w-full grid place-items-center bg-slate-800 text-slate-600">
-              <MusicNote height="18%" width="18%" />
-            </div>
+            <PlayerArtwork src={albumArt.value} />
           </div>
         )}
 
         <div class="min-w-0 pb-1 pt-4 text-center">
-          {current.value ? (
-            <h2
-              class="playback-track-title flex items-center justify-center gap-2 text-base font-semibold leading-6 text-slate-100"
-              title={current.value.title}
-            >
-              <span class="min-w-0 truncate">
-                <PlaybackLink href={trackHref.value}>{current.value.title}</PlaybackLink>
-              </span>
-              <TrackSourceIcon id={current.value.id} />
-            </h2>
-          ) : (
-            <h2 class="truncate text-base font-semibold leading-6 text-slate-100">
-              {selection.value ? playbackTrackTitle(selection.value) : 'Nothing playing'}
-            </h2>
-          )}
+          <h2
+            class="playback-track-title truncate text-base font-semibold leading-6 text-slate-100"
+            title={current.value?.title}
+          >
+            {current.value && destinations.value.album ? (
+              <PlaybackLink
+                class="playback-title-link"
+                href={libraryDestinationHref(destinations.value.album)}
+                title={`Open ${current.value.album}`}
+              >
+                {current.value.title}
+              </PlaybackLink>
+            ) : selection.value ? (
+              playbackTrackTitle(selection.value)
+            ) : (
+              'Nothing playing'
+            )}
+          </h2>
           {current.value?.artist ? (
             <p class="playback-track-artist truncate text-xs leading-5 text-slate-400" title={current.value.artist}>
               <ArtistCredits credits={artistCredits(current.value)} />

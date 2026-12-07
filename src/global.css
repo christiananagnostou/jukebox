@@ -2649,12 +2649,17 @@ select.app-form-control {
 
 .playback-artwork-link {
   outline: none;
-  box-shadow: 0 0 0 0 var(--playback-accent-border);
+  box-shadow: 0 0 0 var(--playback-cover-ring, 0px) var(--playback-accent-border);
   transition: box-shadow 120ms ease;
 }
 
-.playback-artwork-link:hover {
-  box-shadow: 0 0 0 1px var(--playback-accent-border);
+.playback-record:has(:is(.playback-artwork-link, .playback-title-link):is(:hover, :focus-visible)) {
+  --playback-cover-ring: 1px;
+  --playback-title-color: var(--playback-accent-strong);
+}
+
+.playback-title-link {
+  color: var(--playback-title-color, inherit);
 }
 
 .playback-queue-marker {
