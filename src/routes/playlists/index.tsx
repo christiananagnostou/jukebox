@@ -38,7 +38,7 @@ import { RefreshIcon } from '~/components/svg/RefreshIcon'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
 import { usePlaylistCatalog } from '~/hooks/usePlaylistCatalog'
 import { PlaylistRefreshContext } from '~/hooks/usePlaylistRefresh'
-import type { JellyfinPlaylistSummary } from '~/services/jellyfin'
+import { jellyfinBrowseCache, type JellyfinPlaylistSummary } from '~/services/jellyfin'
 import { type BuiltInCollectionKind, resolvePlaybackTracks } from '~/services/library-client'
 import { LIBRARY_SEARCH_DELAY_MS, LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
 import {
@@ -235,6 +235,19 @@ export default component$(() => {
       state.selectedKind = ''
       state.selectedName = ''
     }
+  })
+
+  const serverPlaylistName = useComputed$(() => {
+    if (state.selectedKind === 'jellyfin' && catalog.serverVisible.value && catalog.server.status === 'ready') {
+      const id = state.selectedId
+      const indexed = jellyfinBrowseCache.playlistName(id)
+      if (indexed) return indexed
+      for (const page of Object.values(catalog.server.pages)) {
+        const row = page.find((playlist) => playlist.id === id)
+        if (row) return row.name
+      }
+    }
+    return state.selectedName
   })
 
   const jellyfinPlaylistRenamed = $(async (id: string, name: string) => {
@@ -747,7 +760,7 @@ export default component$(() => {
           ) : state.selectedKind === 'jellyfin' ? (
             <JellyfinPlaylistView
               key={state.selectedId}
-              playlist={{ id: state.selectedId, kind: 'jellyfin', name: state.selectedName }}
+              playlist={{ id: state.selectedId, kind: 'jellyfin', name: serverPlaylistName.value }}
               onCopied$={jellyfinPlaylistCopied}
               onRenamed$={jellyfinPlaylistRenamed}
             />

@@ -30,6 +30,8 @@ type DesktopFixtureOptions = {
   holdPlaylistTracks?: boolean
   mixedCollections?: boolean
   holdFavoriteRating?: boolean
+  failPlaylistTrackLookupOnce?: boolean
+  failPlaylistPermissionOnce?: boolean
   providerPlaylistSize?: number
   albumSize?: number
   providerPlaylists?: boolean
@@ -115,6 +117,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       holdFavoriteRating,
       holdProviderPlaylists,
       failProviderListOnce,
+      failPlaylistTrackLookupOnce,
+      failPlaylistPermissionOnce,
       partialProviderListOnce,
       loseProviderEditResponseOnce,
     } = options
@@ -671,6 +675,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
             return { total: list.length, items: list }
           }
+          case 'get_jellyfin_playlist_tracks': {
+            if (!connected) throw { code: 'disconnected' }
+            if (failPlaylistTrackLookupOnce) {
+              failPlaylistTrackLookupOnce = false
+              throw { code: 'unavailable', message: 'Jellyfin is unavailable. Check the server address and try again.' }
+            }
+            return Object.fromEntries((args.trackIds as string[]).map((id) => [id, providerTrack(id)]))
+          }
           case 'get_jellyfin_playlist_page':
           case 'get_jellyfin_playlist': {
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
@@ -683,13 +695,23 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               entries.flatMap(({ trackId }) => (trackId ? [[trackId, providerTrack(trackId)]] : []))
             )
             if (offset || entries.length !== providerEntries.length)
-              return { kind: 'page', total: providerEntries.length, entries, tracks }
+              return {
+                kind: 'page',
+                total: providerEntries.length,
+                entries,
+                tracks,
+                ...(offset === 0 && { order: providerEntries }),
+              }
             const detail = { canReorder: true, entries, revision: providerRevisionId(), tracks }
             return command === 'get_jellyfin_playlist_page' ? { kind: 'complete', detail } : detail
           }
           case 'get_jellyfin_playlist_edit_access':
+            if (failPlaylistPermissionOnce) {
+              failPlaylistPermissionOnce = false
+              throw { code: 'unavailable' }
+            }
             if (args.id !== providerPlaylistId) throw { code: 'access_denied' }
-            return { name: providerName, canEdit: Boolean(options.editableProviderPlaylist) }
+            return Boolean(options.editableProviderPlaylist)
           case 'edit_jellyfin_playlist': {
             if (args.id !== providerPlaylistId || !options.editableProviderPlaylist) throw { code: 'access_denied' }
             if (args.revision !== providerRevisionId())

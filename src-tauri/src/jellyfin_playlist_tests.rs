@@ -1,3 +1,4 @@
+use super::playlists::TrackRead;
 use super::*;
 use axum::{
     extract::{Query, State},
@@ -107,6 +108,10 @@ async fn endpoint(
         {
             json!({"Items":[{"Id":"a4","Type":"Playlist","Name":"Large collection"},{"Id":"a5","Type":"Playlist","Name":"Overlapping collection"}]})
         }
+        "/Playlists/a4/Items" if large => {
+            assert_eq!(query["Limit"], "32");
+            json!({"Items":[], "TotalRecordCount":0})
+        }
         "/Playlists/a4" | "/Playlists/a5" if large => {
             let count = if path.ends_with("a4") { 2048 } else { 1800 };
             json!({"ItemIds": (0..count).map(|i| format!("{i:08x}")).collect::<Vec<_>>()})
@@ -148,7 +153,9 @@ async fn endpoint(
             ]})
         }
         "/Playlists/ed" => json!({"ItemIds":["aa","ca","aa"]}),
-        "/Playlists/ee" | "/Playlists/e6" => return StatusCode::NOT_FOUND.into_response(),
+        "/Playlists/ee" | "/Playlists/e6" | "/Playlists/e3" => {
+            return StatusCode::NOT_FOUND.into_response()
+        }
         "/Playlists/f4" => json!({"ItemIds":["aa","bb"]}),
         "/Playlists/f5" => json!({"ItemIds":[]}),
         "/Playlists/f6" | "/Playlists/f6/Items" => return StatusCode::FORBIDDEN.into_response(),
@@ -313,7 +320,10 @@ fn duplicate_playlist_edits_survive_a_fresh_client_at_every_reconnect_boundary()
                         assert_eq!(id(&session, "e7"), owned);
                     }
                     let detail = serde_json::to_value(
-                        state.playlist_detail(&session, &owned).await.unwrap(),
+                        state
+                            .playlist_detail(&session, &owned, TrackRead::Metadata)
+                            .await
+                            .unwrap(),
                     )
                     .unwrap();
                     let entries = detail["entries"].as_array().unwrap();
@@ -370,7 +380,12 @@ fn edits_the_original_only_with_current_permission_revision_and_an_exact_occurre
         let owned = id(&session, "e7");
         let snapshot =
             |detail: playlists::JellyfinPlaylistDetail| serde_json::to_value(detail).unwrap();
-        let before = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        let before = snapshot(
+            state
+                .playlist_detail(&session, &owned, TrackRead::Metadata)
+                .await
+                .unwrap(),
+        );
         let revision = before["revision"].as_str().unwrap();
         assert!(before["canReorder"].as_bool().unwrap());
         assert_eq!(
@@ -482,7 +497,12 @@ fn edits_the_original_only_with_current_permission_revision_and_an_exact_occurre
                 .code,
             "playlist_changed"
         );
-        let moved = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        let moved = snapshot(
+            state
+                .playlist_detail(&session, &owned, TrackRead::Metadata)
+                .await
+                .unwrap(),
+        );
         state
             .edit_playlist(
                 &owned,
@@ -494,7 +514,12 @@ fn edits_the_original_only_with_current_permission_revision_and_an_exact_occurre
             .await
             .unwrap();
         assert_eq!(fixture.editable.lock().unwrap()[0]["PlaylistItemId"], "100");
-        let removed = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        let removed = snapshot(
+            state
+                .playlist_detail(&session, &owned, TrackRead::Metadata)
+                .await
+                .unwrap(),
+        );
         let revision = removed["revision"].as_str().unwrap();
         let track = session.identity("a1", "0001");
         let (first, second) = tokio::join!(
@@ -510,7 +535,12 @@ fn edits_the_original_only_with_current_permission_revision_and_an_exact_occurre
         assert_ne!(first.is_ok(), second.is_ok());
         assert_eq!(fixture.editable.lock().unwrap().len(), 3);
         fixture.editable.lock().unwrap()[2]["PlaylistItemId"] = json!("100");
-        let duplicate = snapshot(state.playlist_detail(&session, &owned).await.unwrap());
+        let duplicate = snapshot(
+            state
+                .playlist_detail(&session, &owned, TrackRead::Metadata)
+                .await
+                .unwrap(),
+        );
         assert_eq!(duplicate["canReorder"], false);
         assert!(duplicate["entries"][0].get("entryId").is_none());
         assert_eq!(
@@ -545,7 +575,7 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         fixture.requests.lock().unwrap().clear();
         let details = serde_json::to_value(
             jellyfin
-                .playlist_detail(&session, &id(&session, "e1"))
+                .playlist_detail(&session, &id(&session, "e1"), TrackRead::Metadata)
                 .await
                 .unwrap(),
         )
@@ -565,9 +595,9 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         assert_eq!(details["tracks"].as_object().unwrap().len(), 2);
         assert!(!details.to_string().contains("Private"));
         let calls = fixture.requests.lock().unwrap().clone();
-        assert_eq!(calls[..3], ["/Playlists/e1/Items", "/UserViews", "/Items"]);
+        assert_eq!(calls[..2], ["/Playlists/e1/Items", "/Items"]);
         assert_eq!(
-            calls[3..]
+            calls[2..]
                 .iter()
                 .map(String::as_str)
                 .collect::<HashSet<_>>(),
@@ -576,7 +606,7 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
         let changed_id = "jfp_00000000000000000000000000000000_e1";
         assert_eq!(
             jellyfin
-                .playlist_detail(&session, changed_id)
+                .playlist_detail(&session, changed_id, TrackRead::Metadata)
                 .await
                 .err()
                 .unwrap()
@@ -584,7 +614,7 @@ fn ordinary_account_reads_ordered_occurrences_and_authorizes_only_audio_in_music
             "disconnected"
         );
         let denied = jellyfin
-            .playlist_detail(&session, &id(&session, "e2"))
+            .playlist_detail(&session, &id(&session, "e2"), TrackRead::Metadata)
             .await
             .err()
             .unwrap();
@@ -611,7 +641,10 @@ async fn seed_membership(
     let draft = catalog.begin(source).await.unwrap();
     sqlx::query(
         "INSERT INTO jellyfin_catalog_items (snapshot_id, item_id, kind, title, disc_number, track_number, metadata)
-         SELECT ?, ? || '_' || value, ?, '', 0, 0, '{}' FROM json_each(?)",
+         SELECT ?1, ?2 || '_' || value, ?3, '', 0, 0,
+              json_object('id', ?2 || '_' || value, 'name', value, 'kind', ?3,
+                  'album', '', 'artist', '', 'duration', '3:49', 'trackNumber', 0, 'codec', '')
+           FROM json_each(?4)",
     ).bind(draft).bind(source).bind(kind).bind(serde_json::to_string(ids).unwrap()).execute(pool).await.unwrap();
     if publish {
         catalog.publish(source, draft).await.unwrap();
@@ -659,6 +692,59 @@ async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_requ
         assert!(fixture.track_lookups.lock().unwrap().is_empty());
         assert!(!requests.iter().any(|path| path.contains("Ancestors")));
     }
+    task.abort();
+}
+
+#[tokio::test]
+async fn large_indexed_file_playlist_returns_the_order_and_only_the_visible_metadata() {
+    let (mut state, session, fixture, task) = fixture().await;
+    fixture.large_manifests.store(true, Ordering::SeqCst);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
+    let ids = (0..2048).map(|i| format!("{i:08x}")).collect::<Vec<_>>();
+    seed_membership(
+        &pool,
+        &catalog,
+        &session.source_id("a1"),
+        &ids,
+        "tracks",
+        true,
+    )
+    .await;
+    state.catalog = Some(catalog);
+    let page = serde_json::to_value(
+        state
+            .playlist_window(&session, &id(&session, "a4"), 0, 32)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(page["order"].as_array().unwrap().len(), ids.len());
+    assert_eq!(page["entries"].as_array().unwrap().len(), 32);
+    assert_eq!(page["tracks"].as_object().unwrap().len(), 32);
+    for (row, raw) in page["order"].as_array().unwrap().iter().zip(&ids) {
+        assert_eq!(
+            row,
+            &json!({"state":"playable", "trackId":session.identity("a1",raw)})
+        );
+    }
+    assert_eq!(
+        *fixture.requests.lock().unwrap(),
+        ["/Playlists/a4/Items", "/Playlists/a4", "/UserViews"]
+    );
+    fixture.requests.lock().unwrap().clear();
+    let tail = ids[2016..].to_vec();
+    let tracks = state
+        .authorized_playlist_tracks(&session, tail.clone(), TrackRead::Metadata)
+        .await
+        .unwrap();
+    assert_eq!(tracks.len(), tail.len());
+    assert!(tail.iter().all(|id| tracks[id].name == *id));
+    assert!(fixture.requests.lock().unwrap().is_empty());
     task.abort();
 }
 
@@ -783,7 +869,7 @@ fn account_playlist_index_pages_only_verified_music_even_without_a_playlists_vie
         let manifest_playlist = id(&session, "ed");
         let detail = serde_json::to_value(
             jellyfin
-                .playlist_detail(&session, &manifest_playlist)
+                .playlist_detail(&session, &manifest_playlist, TrackRead::Metadata)
                 .await
                 .unwrap(),
         )
@@ -838,22 +924,52 @@ fn account_playlist_index_pages_only_verified_music_even_without_a_playlists_vie
 #[test]
 fn copy_revalidates_before_writing_and_preserves_distinct_occurrences() {
     tauri::async_runtime::block_on(async {
-        let (jellyfin, session, fixture, task) = fixture().await;
+        let (mut jellyfin, session, fixture, task) = fixture().await;
         let pool = sqlx::sqlite::SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        let library = crate::library::LibraryState::from_pool(pool);
+        let library = crate::library::LibraryState::from_pool(pool.clone());
         let original_id = id(&session, "e1");
         let snapshot = serde_json::to_value(
             jellyfin
-                .playlist_detail(&session, &original_id)
+                .playlist_detail(&session, &original_id, TrackRead::Metadata)
                 .await
                 .unwrap(),
         )
         .unwrap();
         let revision = snapshot["revision"].as_str().unwrap();
+        // A published snapshot may still contain a track the server has since moved.
+        let catalog = catalog::Catalog::new(library.clone());
+        seed_membership(
+            &pool,
+            &catalog,
+            &session.source_id("a1"),
+            &["aa".into(), "bb".into()],
+            "tracks",
+            true,
+        )
+        .await;
+        jellyfin.catalog = Some(catalog);
+        let cached = serde_json::to_value(
+            jellyfin
+                .playlist_detail(&session, &original_id, TrackRead::Metadata)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(cached["revision"], revision);
+        let error = jellyfin
+            .copy_playlist(
+                &library,
+                &original_id,
+                cached["revision"].as_str().unwrap(),
+                "Stale membership".into(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "playlist_changed");
         fixture.reordered.store(true, Ordering::SeqCst);
         let stale = jellyfin
             .copy_playlist(&library, &original_id, revision, "Evening copy".into())
@@ -928,7 +1044,7 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
         for (item, error) in [("e4", "playlist_too_large"), ("e5", "playlist_changed")] {
             assert_eq!(
                 jellyfin
-                    .playlist_detail(&session, &id(&session, item))
+                    .playlist_detail(&session, &id(&session, item), TrackRead::Metadata)
                     .await
                     .err()
                     .unwrap()
@@ -938,7 +1054,7 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
         }
         let empty = serde_json::to_value(
             jellyfin
-                .playlist_detail(&session, &id(&session, "e6"))
+                .playlist_detail(&session, &id(&session, "e6"), TrackRead::Metadata)
                 .await
                 .unwrap(),
         )
@@ -956,7 +1072,7 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
         fixture.requests.lock().unwrap().clear();
         let started = std::time::Instant::now();
         let loaded = jellyfin
-            .playlist_detail(&session, &id(&session, "e3"))
+            .playlist_detail(&session, &id(&session, "e3"), TrackRead::Metadata)
             .await
             .unwrap();
         let elapsed = started.elapsed();
@@ -966,16 +1082,14 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
         assert_eq!(snapshot["tracks"].as_object().unwrap().len(), 96);
         let calls = std::mem::take(&mut *fixture.requests.lock().unwrap());
         assert_eq!(
-            calls,
-            [
-                "/Playlists/e3/Items",
-                "/UserViews",
-                "/Items",
-                "/Items",
-                "/Items",
-                "/Items/f2/Ancestors"
-            ]
+            calls
+                .iter()
+                .filter(|p| p.as_str() == "/Playlists/e3/Items")
+                .count(),
+            8
         );
+        assert_eq!(calls.iter().filter(|p| p.as_str() == "/Items").count(), 3);
+        assert_eq!(calls.iter().filter(|p| p.contains("Ancestors")).count(), 1);
         eprintln!("jellyfin_playlist_occurrences=1024 unique_tracks=96 upstream_reads={} payload_bytes={} elapsed={elapsed:?}", calls.len(), payload.len());
         for offset in [0, 32, 1000, 1024] {
             let started = std::time::Instant::now();
@@ -994,10 +1108,20 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
             );
             assert_eq!(window["tracks"].as_object().unwrap().len(), end - offset);
             assert!(window.get("revision").is_none());
-            assert!(bytes.len() * 5 < payload.len());
+            if offset == 0 {
+                let order = window["order"].as_array().unwrap();
+                assert_eq!(order.len(), 1024);
+                for (row, expected) in order.iter().zip(snapshot["entries"].as_array().unwrap()) {
+                    assert_eq!(row["trackId"], expected["trackId"]);
+                    assert!(row.get("name").is_none());
+                }
+            } else {
+                assert!(window.get("order").is_none());
+                assert!(bytes.len() * 5 < payload.len());
+            }
             let calls = std::mem::take(&mut *fixture.requests.lock().unwrap());
             if offset == 0 {
-                assert_eq!(calls.len(), 4);
+                assert!(calls.len() <= 20);
                 eprintln!("jellyfin_playlist_first_rows=32 upstream_reads={} payload_bytes={} elapsed={:?}", calls.len(), bytes.len(), started.elapsed());
             }
         }

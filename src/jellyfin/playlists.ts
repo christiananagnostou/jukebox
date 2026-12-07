@@ -1,22 +1,34 @@
-import { jellyfinSong, type JellyfinPlaylistDetail } from './model'
+import {
+  jellyfinError,
+  jellyfinSong,
+  type JellyfinPlaylistDetail,
+  type JellyfinPlaylistEntry,
+  type JellyfinItem,
+} from './model'
 
-export function jellyfinPlaylistEntryKey(detail: JellyfinPlaylistDetail, position: number) {
-  const entry = detail.entries[position]
-  return (entry.state === 'playable' && entry.entryId) || detail.revision + ':' + position
+export function playlistReadError(error: unknown, action: string): string {
+  return error && typeof error === 'object' && 'code' in error && error.code === 'unavailable'
+    ? `Jellyfin couldn’t ${action}.`
+    : jellyfinError(error)
 }
 
-export function jellyfinPlaylistPlayback(detail: JellyfinPlaylistDetail, position?: number) {
+export function jellyfinPlaylistPlayback(
+  playlist: { entries: JellyfinPlaylistEntry[]; tracks: Record<string, JellyfinItem> },
+  position = playlist.entries.findIndex((entry) => entry.state === 'playable')
+) {
+  const selected = playlist.entries[position]
+  const song = selected?.state === 'playable' ? playlist.tracks[selected.trackId] : undefined
+  if (!song) return
   const trackIds: string[] = []
   const entryIds: string[] = []
-  let index = -1
-  detail.entries.forEach((entry, offset) => {
-    if (entry.state !== 'playable' || !detail.tracks[entry.trackId]) return
-    if (position === offset || (position === undefined && index < 0)) index = trackIds.length
+  let index = 0
+  playlist.entries.forEach((entry, offset) => {
+    if (entry.state !== 'playable') return
+    if (position === offset) index = trackIds.length
     trackIds.push(entry.trackId)
-    entryIds.push(jellyfinPlaylistEntryKey(detail, offset))
+    entryIds.push(String(offset))
   })
-  if (index < 0) return undefined
-  return { song: jellyfinSong(detail.tracks[trackIds[index]]), index, trackIds, entryIds }
+  return { song: jellyfinSong(song), index, trackIds, entryIds }
 }
 
 function searchWords(text: string): string[] {

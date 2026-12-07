@@ -23,7 +23,10 @@ const makeTrack = (id: string, name: string): JellyfinItem => ({
 
 describe('Jellyfin playlist playback', () => {
   it('preserves every playable occurrence and exact position across all five-entry sequences', () => {
-    const tracks = { [first]: makeTrack(first, 'First song'), [second]: makeTrack(second, 'Second song') }
+    const tracks: Record<string, JellyfinItem> = {
+      [first]: makeTrack(first, 'First song'),
+      [second]: makeTrack(second, 'Second song'),
+    }
     for (let sequence = 0; sequence < rows.length ** 5; sequence += 1) {
       const entries = Array.from({ length: 5 }, (_, i) => rows[Math.floor(sequence / rows.length ** i) % rows.length])
       const detail: JellyfinPlaylistDetail = { entries, tracks, revision: 'fixture', canReorder: false }
@@ -35,13 +38,16 @@ describe('Jellyfin playlist playback', () => {
         )
       expect(jellyfinPlaylistPlayback(detail)?.song.id).toBe(expected[0]?.entry.trackId)
       for (let position = 0; position <= entries.length; position += 1) {
-        const playback = jellyfinPlaylistPlayback(detail, position)
+        const selected = entries[position]
+        const visibleTracks = selected?.state === 'playable' ? { [selected.trackId]: tracks[selected.trackId] } : {}
+        const playback = jellyfinPlaylistPlayback({ entries, tracks: visibleTracks }, position)
         const index = expected.findIndex((item) => item.position === position)
         if (index < 0) expect(playback).toBeUndefined()
         else {
           expect(playback?.index).toBe(index)
           expect(playback?.song.id).toBe(expected[index].entry.trackId)
           expect(playback?.trackIds).toEqual(expected.map(({ entry }) => entry.trackId))
+          expect(playback?.entryIds).toEqual(expected.map(({ position }) => String(position)))
         }
       }
     }

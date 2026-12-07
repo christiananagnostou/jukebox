@@ -1,9 +1,9 @@
 use super::{
     bounded_json, valid_id, JellyfinError, JellyfinPlaylistPage, JellyfinPlaylistQuery,
-    JellyfinPlaylistSummary, JellyfinState, ServerPlaylistItems, Session, ID_PREFIX,
-    MAX_CONTEXT_TRACKS, MAX_LIST_OFFSET, MAX_LIST_PAGE, MAX_SNAPSHOT_BYTES,
+    JellyfinPlaylistSummary, JellyfinState, Session, ID_PREFIX, MAX_CONTEXT_TRACKS,
+    MAX_LIST_OFFSET, MAX_LIST_PAGE, MAX_SNAPSHOT_BYTES,
 };
-use crate::jellyfin::{MusicLibrary, MAX_CONCURRENT_LOOKUPS, MAX_TRACK_LOOKUP};
+use crate::jellyfin::{MusicLibrary, MAX_CONCURRENT_LOOKUPS};
 use futures_util::{stream, StreamExt};
 use serde::Deserialize;
 use std::{
@@ -57,7 +57,7 @@ pub(super) fn untyped(media_type: Option<&str>) -> bool {
     matches!(media_type, None | Some("Unknown") | Some(""))
 }
 
-fn track_key(id: &str) -> String {
+pub(super) fn track_key(id: &str) -> String {
     // The playlist manifest uses dashed UUIDs. Item queries return compact IDs.
     if id.len() == 36
         && [8, 13, 18, 23]
@@ -91,53 +91,6 @@ pub(super) async fn manifest(
         Err(error) if matches!(error.code, "access_denied" | "item_missing") => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-// A cold catalog with a large manifest is cheaper to verify by paging the authorized
-// music roots once than by resolving individual tracks and then every parent album.
-async fn live_music_ids(
-    session: &Session,
-    roots: &[&str],
-) -> Result<HashSet<String>, JellyfinError> {
-    const PAGE_SIZE: usize = 512;
-    let mut ids = HashSet::new();
-    for root in roots {
-        let mut offset = 0;
-        loop {
-            let page: ServerPlaylistItems = bounded_json(
-                session
-                    .request("Items")?
-                    .query(&[
-                        ("UserId", session.user.as_str()),
-                        ("ParentId", *root),
-                        ("Recursive", "true"),
-                        ("IncludeItemTypes", "Audio"),
-                        ("EnableImages", "false"),
-                        ("EnableUserData", "false"),
-                        ("EnableTotalRecordCount", "true"),
-                    ])
-                    .query(&[("StartIndex", offset), ("Limit", PAGE_SIZE)]),
-                MAX_SNAPSHOT_BYTES,
-            )
-            .await?;
-            if page.items.len() > PAGE_SIZE
-                || (page.items.is_empty() && offset < page.total_record_count)
-            {
-                return Err(JellyfinError::invalid());
-            }
-            offset += page.items.len();
-            ids.extend(
-                page.items
-                    .into_iter()
-                    .filter(|item| item.kind == "Audio" && valid_id(&item.id))
-                    .map(|item| track_key(&item.id)),
-            );
-            if offset >= page.total_record_count {
-                break;
-            }
-        }
-    }
-    Ok(ids)
 }
 
 impl JellyfinState {
@@ -216,13 +169,8 @@ impl JellyfinState {
             }
         }
 
-        let roots: Vec<_> = libraries.iter().map(|root| root.id.as_str()).collect();
-        let sources: Vec<_> = libraries
-            .iter()
-            .map(|root| root.source_id.as_str())
-            .collect();
         let mut membership = HashMap::<String, bool>::new();
-        let mut live_inventory = None;
+        let mut inventory = None;
         let mut manifests = stream::iter(unclassified)
             .map(|(position, row)| async move {
                 let ids = self.untyped_playlist_tracks(session, &row.id).await?;
@@ -239,37 +187,20 @@ impl JellyfinState {
                 .map(String::as_str)
                 .collect();
             if !unknown.is_empty() {
-                if live_inventory.is_none() {
-                    let mut music = match &self.catalog {
-                        Some(catalog) => catalog.matching_track_ids(&sources, &unknown).await?,
-                        None => HashSet::new(),
-                    };
-                    let missing: Vec<_> = unknown
-                        .iter()
-                        .copied()
-                        .filter(|id| !music.contains(*id))
-                        .collect();
-                    if missing.len() > MAX_TRACK_LOOKUP * MAX_CONCURRENT_LOOKUPS {
-                        live_inventory = Some(live_music_ids(session, &roots).await?);
-                    } else {
-                        let live =
-                            Self::library_items_by_id(session, &roots, missing, "Audio", false)
-                                .await?;
-                        music.extend(live.into_iter().map(|(_, item)| track_key(&item.id)));
-                        membership.extend(
-                            unknown
-                                .iter()
-                                .map(|&id| (id.to_owned(), music.contains(id))),
-                        );
-                    }
-                }
-                if let Some(inventory) = &live_inventory {
-                    membership.extend(
-                        unknown
-                            .into_iter()
-                            .map(|id| (id.to_owned(), inventory.contains(id))),
-                    );
-                }
+                let resolved = self
+                    .resolve_playlist_members(
+                        session,
+                        libraries,
+                        &unknown,
+                        super::TrackRead::References,
+                        &mut inventory,
+                    )
+                    .await?;
+                membership.extend(
+                    unknown
+                        .into_iter()
+                        .map(|id| (id.to_owned(), resolved.contains_key(id))),
+                );
             }
             for (position, row, ids) in batch {
                 if !ids.is_empty() && ids.iter().all(|id| membership.get(id) == Some(&true)) {
