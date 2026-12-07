@@ -6,6 +6,9 @@ import {
   getJellyfinPlaylist,
   getJellyfinPlaylistFirstPage,
   getJellyfinPlaylistRows,
+  getPlaylistMetadata,
+  searchJellyfinPlaylistContents,
+  type JellyfinItem,
   JELLYFIN_PLAYLIST_PAGE_SIZE,
   jellyfinBrowseCache,
   type JellyfinPlaylistEntry,
@@ -13,7 +16,9 @@ import {
   type JellyfinPlaylistSlice,
   type JellyfinPlaylistSummary,
 } from '~/services/jellyfin'
-import { LIBRARY_SEARCH_DELAY_MS } from '~/services/library-search'
+import { normalizeCatalogSearch } from '~/services/library-search'
+
+import { useDebouncedSearch } from './useLibrarySearch'
 
 type PlaylistView =
   | { state: 'loading' | 'signIn' }
@@ -43,6 +48,25 @@ export function useJellyfinPlaylistRows(props: { playlist: JellyfinPlaylistSumma
       : undefined
   })
   const detail = useComputed$(() => (ready.value?.kind === 'complete' ? ready.value : undefined))
+  const query = useDebouncedSearch(q)
+  const retry = useSignal(0)
+  const matches = useSignal<{ q: string; positions: number[]; error?: string }>()
+  const filteredTracks = useSignal<Record<string, JellyfinItem | null>>({})
+  const loadingMatches = useSignal(false)
+  const positions = useComputed$(() => {
+    if (!query.value) return undefined
+    if (detail.value) return jellyfinPlaylistMatches(detail.value, query.value)
+    return matches.value?.q === query.value ? matches.value.positions : undefined
+  })
+  const searchError = useComputed$(() => (matches.value?.q === query.value ? matches.value?.error : undefined))
+  const searching = useComputed$(
+    () =>
+      normalizeCatalogSearch(q.value) !== query.value ||
+      Boolean(query.value && ready.value && (positions.value === undefined || loadingMatches.value))
+  )
+  const retrySearch = $(() => {
+    retry.value++
+  })
 
   const ensureDetail = $(async () => {
     const current = ready.value
@@ -68,6 +92,43 @@ export function useJellyfinPlaylistRows(props: { playlist: JellyfinPlaylistSumma
     if (!current || current.kind === 'complete') return
     const version = request.value
     const range = ++rangeRequest.value
+    loadingMatches.value = false
+    if (query.value) {
+      const hits = positions.value
+      if (!hits) return
+      const ids = new Set<string>()
+      for (const position of hits.slice(start, end + 1)) {
+        const entry = current.entries[position]
+        if (
+          entry?.state === 'playable' &&
+          !current.pages[position - (position % JELLYFIN_PLAYLIST_PAGE_SIZE)]?.tracks[entry.trackId]
+        )
+          ids.add(entry.trackId)
+      }
+      rangeError.value = ''
+      try {
+        const tracks: Record<string, JellyfinItem | null> = {}
+        const missing: string[] = []
+        for (const id of ids) {
+          if (Object.hasOwn(filteredTracks.value, id)) tracks[id] = filteredTracks.value[id]
+          else missing.push(id)
+        }
+        loadingMatches.value = missing.length > 0
+        for (let i = 0; i < missing.length; i += JELLYFIN_PLAYLIST_PAGE_SIZE) {
+          const batch = missing.slice(i, i + JELLYFIN_PLAYLIST_PAGE_SIZE)
+          const found = await getPlaylistMetadata(current.id, batch)
+          if (range !== rangeRequest.value || version !== request.value) return
+          for (const id of batch) tracks[id] = found[id] ?? null
+        }
+        filteredTracks.value = tracks
+      } catch (error) {
+        if (range === rangeRequest.value && version === request.value)
+          rangeError.value = playlistReadError(error, 'load these tracks')
+      } finally {
+        if (range === rangeRequest.value && version === request.value) loadingMatches.value = false
+      }
+      return
+    }
     const pages: Record<number, JellyfinPlaylistSlice> = {}
     const offsets = []
     for (
@@ -96,6 +157,9 @@ export function useJellyfinPlaylistRows(props: { playlist: JellyfinPlaylistSumma
     const connection = store.musicSources.jellyfin
     const id = props.playlist.id
     const version = ++request.value
+    matches.value = undefined
+    loadingMatches.value = false
+    filteredTracks.value = {}
     rangeError.value = ''
     detailRead.value = { state: 'idle' }
     if (refresh) jellyfinBrowseCache.clearPlaylistRows(id)
@@ -139,18 +203,47 @@ export function useJellyfinPlaylistRows(props: { playlist: JellyfinPlaylistSumma
     }
   })
 
-  useVisibleTask$(({ track, cleanup }) => {
-    const search = track(() => q.value.trim())
-    const needsDetail = track(() => Boolean(ready.value && !detail.value))
+  useVisibleTask$(async ({ track, cleanup }) => {
+    const search = track(() => query.value)
+    const id = track(() => (ready.value?.kind === 'paged' ? ready.value.id : ''))
+    const revision = track(() => store.jellyfinCatalogRefreshKey)
+    track(() => retry.value)
     track(() => request.value)
-    if (!search || !needsDetail) return
-    const timer = setTimeout(() => void ensureDetail(), LIBRARY_SEARCH_DELAY_MS)
-    cleanup(() => clearTimeout(timer))
+    let current = true
+    cleanup(() => {
+      current = false
+    })
+    matches.value = undefined
+    loadingMatches.value = false
+    rangeRequest.value++
+    if (!search || !id) return
+    try {
+      const hits = await searchJellyfinPlaylistContents(search, id, undefined, revision)
+      if (!current || query.value !== search || ready.value?.id !== id) return
+      const ids = new Set(hits.trackIds)
+      if (hits.incomplete && ready.value.kind === 'paged') {
+        // Rows already loaded from this playlist remain searchable while the catalog builds.
+        const tracks: Record<string, JellyfinItem> = {}
+        for (const page of Object.values(ready.value.pages)) Object.assign(tracks, page?.tracks)
+        for (const position of jellyfinPlaylistMatches({ entries: ready.value.entries, tracks }, search)) {
+          const entry = ready.value.entries[position]
+          if (entry.state === 'playable') ids.add(entry.trackId)
+        }
+      }
+      const positions = ready.value.entries.flatMap((entry, index) =>
+        entry.state === 'playable' && ids.has(entry.trackId) ? [index] : []
+      )
+      matches.value = {
+        q: search,
+        positions,
+        error: hits.incomplete ? 'Some playlist tracks could not be searched.' : undefined,
+      }
+      await loadRange(viewport.value.start, viewport.value.end)
+    } catch (error) {
+      if (current) matches.value = { q: search, positions: [], error: playlistReadError(error, 'search this playlist') }
+    }
   })
-  const positions = useComputed$(() =>
-    detail.value && q.value.trim() ? jellyfinPlaylistMatches(detail.value, q.value) : undefined
-  )
-  const count = useComputed$(() => positions.value?.length ?? ready.value?.entries.length ?? 0)
+  const count = useComputed$(() => (query.value ? (positions.value?.length ?? 0) : (ready.value?.entries.length ?? 0)))
   const retryRange = $(() => loadRange(viewport.value.start, viewport.value.end))
   return {
     view,
@@ -165,6 +258,10 @@ export function useJellyfinPlaylistRows(props: { playlist: JellyfinPlaylistSumma
     loadRange,
     ensureDetail,
     positions,
+    filteredTracks,
+    searching,
+    searchError,
+    retrySearch,
     count,
   }
 }

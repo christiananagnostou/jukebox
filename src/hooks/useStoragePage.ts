@@ -2,12 +2,11 @@ import { $, useSignal } from '@builder.io/qwik'
 
 import type { StorageNode, Store, StoreActions } from '~/App'
 import { loadTrackSelection, resolvePlaybackTracks } from '~/services/library-client'
-import { FOLDERS_SEARCH_KEY } from '~/services/library-search'
 
 export function useStoragePlayNode(store: Store, storeActions: StoreActions) {
   const failed = useSignal<StorageNode>()
   const playNode = $(async (node: StorageNode) => {
-    const q = store.searchTerms[FOLDERS_SEARCH_KEY] ?? ''
+    const q = store.catalogSearch
     failed.value = undefined
     try {
       await storeActions.playSelection(

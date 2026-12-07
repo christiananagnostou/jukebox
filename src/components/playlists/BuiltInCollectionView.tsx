@@ -9,12 +9,14 @@ import {
   useTask$,
   useVisibleTask$,
   type NoSerialize,
+  type Signal,
 } from '@builder.io/qwik'
 
 import type { ListItemStyle } from '~/App'
 import { SongTable } from '~/components/library/SongTable'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useJellyfinTrackMetadata } from '~/hooks/useJellyfinTrackMetadata'
+import { useDebouncedSearch } from '~/hooks/useLibrarySearch'
 import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import {
@@ -27,22 +29,26 @@ import {
   type BuiltInCollectionKind,
   BuiltInCollectionPager,
 } from '~/services/library-client'
-import { musicScope, scopeIncludesLocal } from '~/services/music-sources'
+import { normalizeCatalogSearch } from '~/services/library-search'
+import { musicScope, resolveMusicScope, scopeIncludesLocal } from '~/services/music-sources'
 import { getErrorMessage } from '~/utils/Errors'
 
 import { builtInCollectionDefinition } from './built-in-collections'
 import { CollectionTrackRow } from './CollectionTrackRow'
+import PlaylistTrackSearch, { FindLibraryTerm } from './PlaylistTrackSearch'
 
 function collectionState(): BuiltInCollectionCatalogState {
   return { error: '', pages: {}, revision: '', status: 'loading', total: 0 }
 }
 
-export default component$((props: { kind: BuiltInCollectionKind }) => {
+export default component$((props: { kind: BuiltInCollectionKind; search: Signal<string> }) => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const catalog = useStore(collectionState())
   const pager = useSignal<NoSerialize<BuiltInCollectionPager>>()
   const state = useStore({ playbackError: '' })
+  const search = props.search
+  const query = useDebouncedSearch(search)
   const definition = builtInCollectionDefinition(props.kind)
   const range = useSignal({ start: 0, end: 0 })
   const retainedIds = useComputed$(() => jellyfinCollectionTrackIds(Object.values(catalog.pages).flat()))
@@ -77,12 +83,16 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
         ? track(() => store.jellyfinRatingsRevision)
         : track(() => store.listeningHistoryRevision)
     const connection = track(() => store.musicSources.jellyfin.generation)
+    const q = track(() => query.value)
+    const indexed = track(() => store.jellyfinCatalogRefreshKey)
+    const sources = track(() => resolveMusicScope(store.musicSources).sources)
     if (!controller || preference !== 'ready') return
     state.playbackError = ''
     void controller.reset(
       selectedKind,
-      scope.kind === 'selected' ? scope.sourceIds : undefined,
-      `${catalogRevision}:${revision}:${connection}`
+      q ? sources.map((s) => s.id) : scope.kind === 'selected' ? scope.sourceIds : undefined,
+      `${catalogRevision}:${revision}:${connection}:${indexed}`,
+      q
     )
   })
 
@@ -113,6 +123,7 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
   return (
     <section class="flex min-h-0 flex-1 flex-col" aria-label={definition.label}>
       <PageToolbar title={definition.label} secondary>
+        <FindLibraryTerm search={search} />
         <p class="text-xs tabular-nums text-slate-500">
           {catalog.total} {catalog.total === 1 ? 'track' : 'tracks'}
         </p>
@@ -132,18 +143,22 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
       </div>
 
       <div class="relative flex min-h-0 flex-1 flex-col">
-        {catalog.status === 'loading' && catalog.total === 0 && (
+        {catalog.status === 'loading' && catalog.total === 0 && !query.value && (
           <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading collection…</div>
         )}
         {catalog.status === 'ready' && catalog.total === 0 && (
           <div class="grid h-full place-items-center p-8 text-center text-sm text-slate-400">
             <div>
-              <p class="text-slate-300">This collection is empty.</p>
-              <p class="mt-2">
-                {props.kind === 'never_played' && !scopeIncludesLocal(store.musicSources)
-                  ? 'Select On this device in Sources to see unplayed tracks.'
-                  : definition.emptyMessage}
+              <p class="text-slate-300">
+                {query.value ? 'No matching tracks in this playlist.' : 'This collection is empty.'}
               </p>
+              {!query.value && (
+                <p class="mt-2">
+                  {props.kind === 'never_played' && !scopeIncludesLocal(store.musicSources)
+                    ? 'Select On this device in Sources to see unplayed tracks.'
+                    : definition.emptyMessage}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -174,6 +189,10 @@ export default component$((props: { kind: BuiltInCollectionKind }) => {
           })}
         />
       </div>
+      <PlaylistTrackSearch
+        search={search}
+        pending={catalog.status === 'loading' || query.value !== normalizeCatalogSearch(search.value)}
+      />
     </section>
   )
 })

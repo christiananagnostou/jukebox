@@ -1,7 +1,9 @@
 import type { Song } from '~/App'
+import type { BuiltInCollectionKind } from '~/services/library-client'
 import { invoke } from '~/services/native-command'
 
 export interface PlaylistSummary {
+  matchingTracks?: number
   createdAt: string
   entryCount: number
   id: string
@@ -25,9 +27,11 @@ export interface PlaylistEntry extends Partial<
   title: string
 }
 
-export interface PlaylistPage<Item> {
+export type BuiltInMatches = Record<BuiltInCollectionKind, number>
+export interface PlaylistPage<Item, Metadata = never> {
   items: Item[]
   total: number
+  metadata?: Metadata
 }
 
 export interface PlaylistMutation {
@@ -55,6 +59,7 @@ export interface PlaylistPageQuery {
 }
 
 export interface PlaylistListFilter {
+  jellyfinSources?: string[]
   q?: string
   sourceIds?: string[]
 }
@@ -71,7 +76,8 @@ export interface PlaylistPlayback {
   limited: boolean
 }
 
-export interface PlaylistCatalogState<Item> {
+export interface PlaylistCatalogState<Item, Metadata = never> {
+  metadata?: Metadata
   error: string
   pages: Record<string, Item[]>
   status: 'loading' | 'ready' | 'error'
@@ -84,7 +90,7 @@ export const MAX_RETAINED_PLAYLIST_PAGES = 5
 
 export type PlaylistPageFetcher = (
   query: PlaylistPageQuery & PlaylistListFilter
-) => Promise<PlaylistPage<PlaylistSummary>>
+) => Promise<PlaylistPage<PlaylistSummary, BuiltInMatches>>
 export type PlaylistEntryPageFetcher = (
   playlistId: string,
   query: PlaylistPageQuery & PlaylistEntryFilter
@@ -94,7 +100,9 @@ export function createPlaylist(name: string): Promise<PlaylistSummary> {
   return invoke('create_playlist', { name })
 }
 
-export function listPlaylists(query: PlaylistPageQuery & PlaylistListFilter): Promise<PlaylistPage<PlaylistSummary>> {
+export function listPlaylists(
+  query: PlaylistPageQuery & PlaylistListFilter
+): Promise<PlaylistPage<PlaylistSummary, BuiltInMatches>> {
   return invoke('list_playlists', { query })
 }
 
@@ -137,9 +145,12 @@ export function movePlaylistEntry(
   return invoke('move_playlist_entry', { direction, entryId, playlistId })
 }
 
-type ScopedPageFetcher<Item, Scope> = (scope: Scope, query: PlaylistPageQuery) => Promise<PlaylistPage<Item>>
+type ScopedPageFetcher<Item, Scope, Metadata> = (
+  scope: Scope,
+  query: PlaylistPageQuery
+) => Promise<PlaylistPage<Item, Metadata>>
 
-class BoundedPlaylistPager<Item, Scope> {
+class BoundedPlaylistPager<Item, Scope, Metadata = never> {
   private generation = 0
   private lastEndPage = 0
   private lastStartPage = 0
@@ -148,9 +159,9 @@ class BoundedPlaylistPager<Item, Scope> {
   private queue = Promise.resolve()
 
   constructor(
-    private readonly state: PlaylistCatalogState<Item>,
+    private readonly state: PlaylistCatalogState<Item, Metadata>,
     private readonly pageSize: number,
-    private readonly fetchPage: ScopedPageFetcher<Item, Scope>
+    private readonly fetchPage: ScopedPageFetcher<Item, Scope, Metadata>
   ) {}
 
   protected resetScope(scope: Scope, scopeKey: string): Promise<void> {
@@ -204,6 +215,7 @@ class BoundedPlaylistPager<Item, Scope> {
           offset: pageIndex * this.pageSize,
         })
         if (generation !== this.generation) return
+        if (pageIndex === 0) this.state.metadata = page.metadata
         this.state.pages[String(pageIndex)] = page.items
         this.state.total = page.total
       }
@@ -223,6 +235,7 @@ class BoundedPlaylistPager<Item, Scope> {
     this.queue = Promise.resolve()
     this.state.error = ''
     this.state.pages = {}
+    this.state.metadata = undefined
     this.state.status = 'loading'
     this.state.total = 0
     return this.generation
@@ -241,13 +254,16 @@ class BoundedPlaylistPager<Item, Scope> {
   }
 }
 
-export class PlaylistPager extends BoundedPlaylistPager<PlaylistSummary, PlaylistListFilter> {
-  constructor(state: PlaylistCatalogState<PlaylistSummary>, fetchPage: PlaylistPageFetcher = listPlaylists) {
+export class PlaylistPager extends BoundedPlaylistPager<PlaylistSummary, PlaylistListFilter, BuiltInMatches> {
+  constructor(
+    state: PlaylistCatalogState<PlaylistSummary, BuiltInMatches>,
+    fetchPage: PlaylistPageFetcher = listPlaylists
+  ) {
     super(state, PLAYLIST_PAGE_SIZE, (filter, query) => fetchPage({ ...query, ...filter }))
   }
 
-  reset(filter: PlaylistListFilter = {}): Promise<void> {
-    return this.resetScope(filter, JSON.stringify(filter))
+  reset(filter: PlaylistListFilter = {}, revision = ''): Promise<void> {
+    return this.resetScope(filter, JSON.stringify([filter, revision]))
   }
 }
 
@@ -267,12 +283,19 @@ export class PlaylistEntryPager extends BoundedPlaylistPager<
   }
 }
 
-function itemAt<Item>(state: PlaylistCatalogState<Item>, index: number, pageSize: number): Item | undefined {
+function itemAt<Item>(
+  state: Pick<PlaylistCatalogState<Item>, 'pages'>,
+  index: number,
+  pageSize: number
+): Item | undefined {
   const pageIndex = Math.floor(index / pageSize)
   return state.pages[String(pageIndex)]?.[index % pageSize]
 }
 
-export function playlistAt(state: PlaylistCatalogState<PlaylistSummary>, index: number): PlaylistSummary | undefined {
+export function playlistAt(
+  state: Pick<PlaylistCatalogState<PlaylistSummary>, 'pages'>,
+  index: number
+): PlaylistSummary | undefined {
   return itemAt(state, index, PLAYLIST_PAGE_SIZE)
 }
 

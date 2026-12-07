@@ -1,6 +1,7 @@
-import { component$, type QRL } from '@builder.io/qwik'
+import { component$, useContext, type QRL } from '@builder.io/qwik'
 
-import type { GroupedCatalogState } from '~/hooks/useGroupedCatalog'
+import { reportedCatalogCount, type GroupedCatalogState } from '~/hooks/useGroupedCatalog'
+import { StoreContext } from '~/routes/layout'
 import type { GroupQuery } from '~/services/catalog-groups'
 
 export const GroupedCatalogFeedback = component$<{
@@ -8,6 +9,7 @@ export const GroupedCatalogFeedback = component$<{
   query: Pick<GroupQuery, 'view' | 'q'>
   onRetry$: QRL<() => void>
 }>(({ state, query, onRetry$ }) => {
+  const store = useContext(StoreContext)
   const noun = query.view === 'tracks' ? 'songs' : query.view
   const unavailable = state.metadata?.sourceUnavailable
   return (
@@ -20,7 +22,7 @@ export const GroupedCatalogFeedback = component$<{
           </button>
         </div>
       )}
-      {state.indexing && (
+      {state.indexing && !query.q && (
         <p class="source-browse-message" role="status">
           Jellyfin is building its search index.
         </p>
@@ -29,7 +31,7 @@ export const GroupedCatalogFeedback = component$<{
         <span class="sr-only" role="status">
           Loading {noun}…
         </span>
-      ) : state.total === 0 && !state.error && !state.indexing && !unavailable ? (
+      ) : reportedCatalogCount(state, store.musicSources) === 0 ? (
         <p class="source-browse-message">{query.q ? `No ${noun} match your search.` : `No ${noun} available.`}</p>
       ) : null}
     </>

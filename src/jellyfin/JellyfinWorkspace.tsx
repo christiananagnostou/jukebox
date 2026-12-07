@@ -2,6 +2,7 @@ import {
   $,
   component$,
   noSerialize,
+  useComputed$,
   useContext,
   useSignal,
   useStore,
@@ -21,7 +22,7 @@ import { PageToolbar } from '~/components/Shared/PageToolbar'
 import VirtualList from '~/components/Shared/VirtualList'
 import { MusicNote } from '~/components/svg/MusicNote'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
-import { useLibrarySearch } from '~/hooks/useLibrarySearch'
+import { useLibrarySearch, useSearchActivity } from '~/hooks/useLibrarySearch'
 import { applyBrowseSearch, jellyfinPageFetcher, jellyfinScopeKey } from '~/jellyfin/browse'
 import { loadJellyfinAlbum } from '~/jellyfin/playback'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
@@ -88,6 +89,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     pendingAlbum: '',
   })
   const catalog = useStore(emptyCatalog())
+  useSearchActivity(useComputed$(() => state.loading || catalog.status === 'loading' || Boolean(catalog.indexing)))
   const pager = useSignal<NoSerialize<AggregatePager<JellyfinItem>>>()
   const visibleRange = useSignal({ start: 0, end: 0 })
   const generation = useSignal(0)
@@ -583,7 +585,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
             </Link>
           </div>
         )}
-        {showLoading && (
+        {showLoading && !term.value && (
           <>
             <span class="sr-only" role="status">
               Loading music…
@@ -655,7 +657,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           state.viewKey === jellyfinScopeKey(state) &&
           catalog.total === 0 &&
           (catalog.indexing ? (
-            <p class="source-browse-message" role="status">
+            <p class={state.search ? 'sr-only' : 'source-browse-message'} role="status">
               Jellyfin is building its search index.
             </p>
           ) : (

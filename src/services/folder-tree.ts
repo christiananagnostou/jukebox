@@ -73,6 +73,7 @@ export class FolderTree {
   private generation = 0
   private collapseGeneration = 0
   private scope?: FolderScope
+  private browseTree?: { direction: FolderScope['direction']; state: FolderTreeState }
 
   constructor(
     readonly state: FolderTreeState,
@@ -83,11 +84,30 @@ export class FolderTree {
   async reset(scope: FolderScope, force = false): Promise<void> {
     const sameScope = scope.direction === this.scope?.direction && scope.q === this.scope.q
     if (sameScope && !force) return
+    if (scope.q && !this.scope?.q) {
+      this.browseTree = { direction: this.scope?.direction ?? scope.direction, state: { ...this.state } }
+      this.state.collapsed = {}
+    } else if (!scope.q && this.browseTree) {
+      const previous = this.browseTree
+      this.browseTree = undefined
+      this.state.collapsed = previous.state.collapsed
+      if (
+        !force &&
+        scope.direction === previous.direction &&
+        this.state.revision !== null &&
+        this.state.revision === previous.state.revision &&
+        !Object.values(previous.state.branches).some((branch) => branch.loading || branch.error)
+      ) {
+        this.generation++
+        this.scope = scope
+        Object.assign(this.state, previous.state)
+        return
+      }
+    }
     this.resetBranches(scope, sameScope)
     const generation = this.generation
     const collapseGeneration = this.collapseGeneration
     await this.load(null)
-    if (scope.q.trim()) return
 
     const visited = new Set<string>()
     let branch = this.state.branches[ROOT]
@@ -119,7 +139,7 @@ export class FolderTree {
     const key = folderKey(node)
     if (this.state.collapsed[key]) {
       delete this.state.collapsed[key]
-      this.rememberCollapses?.()
+      if (!this.scope?.q) this.rememberCollapses?.()
     }
     this.state.expanded[key] = true
     return this.state.branches[key] ? Promise.resolve() : this.load(node)
@@ -130,14 +150,14 @@ export class FolderTree {
     this.collapseGeneration += 1
     delete this.state.expanded[key]
     this.state.collapsed[key] = true
-    this.rememberCollapses?.()
+    if (!this.scope?.q) this.rememberCollapses?.()
   }
 
   collapseAll(): void {
     this.collapseGeneration += 1
     for (const key of Object.keys(this.state.expanded)) this.state.collapsed[key] = true
     this.state.expanded = {}
-    this.rememberCollapses?.()
+    if (!this.scope?.q) this.rememberCollapses?.()
   }
 
   async load(parent: StorageNode | null): Promise<void> {

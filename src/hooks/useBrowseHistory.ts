@@ -7,7 +7,7 @@ import { musicScope, type MusicScope } from '~/services/music-sources'
 const HISTORY_KEY = 'jukeboxCatalog'
 const VIEWPORTS = '.scroll'
 
-type BrowsePage = '/songs/' | '/albums/' | '/artists/'
+type BrowsePage = '/songs/' | '/albums/' | '/artists/' | '/storage/' | '/playlists/'
 type FocusAnchor = { href: string; item: string; label: string | null; inPage: boolean }
 interface BrowseCheckpoint {
   page: BrowsePage
@@ -17,10 +17,12 @@ interface BrowseCheckpoint {
   focus?: FocusAnchor
 }
 
-function anchorOf(link: HTMLAnchorElement, root: HTMLElement): FocusAnchor {
+const FOCUSABLE = 'a[href], button[data-browse-item]'
+
+function anchorOf(link: HTMLElement, root: HTMLElement): FocusAnchor {
   return {
     href: link.getAttribute('href') || '',
-    item: link.closest<HTMLElement>('[data-catalog-item]')?.dataset.catalogItem ?? '',
+    item: link.dataset.browseItem || link.closest<HTMLElement>('[data-catalog-item]')?.dataset.catalogItem || '',
     label: link.getAttribute('aria-label'),
     inPage: root.contains(link),
   }
@@ -32,20 +34,25 @@ export function useBrowseHistory(page: BrowsePage) {
   const root = useSignal<HTMLElement>()
 
   useVisibleTask$(
-    ({ cleanup }) => {
-      const element = root.value
+    ({ track, cleanup }) => {
+      const element = track(() => root.value)
       if (!element) return
       const viewports = () => [...element.querySelectorAll<HTMLElement>(VIEWPORTS)]
       const remember = (event: MouseEvent) => {
         if (event.button || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
         const target = event.target instanceof Element ? event.target : undefined
-        const link = target?.closest<HTMLAnchorElement>('a[href]')
+        const link = target?.closest<HTMLElement>(FOCUSABLE)
         const travel = target?.closest('.nav-history button:enabled')
-        if (!travel && (!link || link.origin !== location.origin || link.href === location.href)) return
+        if (
+          !travel &&
+          (!link ||
+            (link instanceof HTMLAnchorElement && (link.origin !== location.origin || link.href === location.href)))
+        )
+          return
         const anchor =
           link ??
           (element.contains(document.activeElement)
-            ? document.activeElement?.closest<HTMLAnchorElement>('a[href]')
+            ? document.activeElement?.closest<HTMLElement>(FOCUSABLE)
             : undefined)
         const scope = musicScope(store.musicSources)
         const checkpoint: BrowseCheckpoint = {
@@ -57,60 +64,72 @@ export function useBrowseHistory(page: BrowsePage) {
         }
         history.replaceState({ ...history.state, [HISTORY_KEY]: checkpoint }, '')
       }
-      document.addEventListener('click', remember, true)
-      cleanup(() => document.removeEventListener('click', remember, true))
+      // Capture the departing entry before the router's document listener can push the next one.
+      window.addEventListener('click', remember, true)
+      cleanup(() => window.removeEventListener('click', remember, true))
 
-      const checkpoint = history.state?.[HISTORY_KEY] as BrowseCheckpoint | undefined
-      if (checkpoint?.page !== page) return
+      let stopRestore = () => {}
+      const restoreVisit = () => {
+        stopRestore()
+        if (location.pathname.replace(/\/$/, '') !== page.replace(/\/$/, '')) return
+        const checkpoint = history.state?.[HISTORY_KEY] as BrowseCheckpoint | undefined
+        if (checkpoint?.page !== page) return
 
-      store.searchTerms[CATALOG_SEARCH_KEY] = checkpoint.search
-      store.catalogSearch = normalizeCatalogSearch(checkpoint.search)
-      if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) {
-        void actions.selectMusicScope(checkpoint.scope)
-      }
-
-      const stop = () => {
-        observer.disconnect()
-        document.removeEventListener('pointerdown', stop, true)
-        document.removeEventListener('keydown', stop, true)
-        document.removeEventListener('wheel', stop, true)
-      }
-      const restore = () => {
-        if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) return
-        const regions = viewports()
-        if (regions.length !== checkpoint.scroll.length) return
-        for (const [index, region] of regions.entries()) {
-          const top = checkpoint.scroll[index]
-          if (top > 0 && region.scrollHeight <= region.clientHeight) return
-          if (region.scrollTop !== top) region.scrollTop = top
+        store.searchTerms[CATALOG_SEARCH_KEY] = checkpoint.search
+        store.catalogSearch = normalizeCatalogSearch(checkpoint.search)
+        if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) {
+          void actions.selectMusicScope(checkpoint.scope)
         }
 
-        const target = checkpoint.focus
-        if (!target) {
+        const stop = () => {
+          observer.disconnect()
+          document.removeEventListener('pointerdown', stop, true)
+          document.removeEventListener('keydown', stop, true)
+          document.removeEventListener('wheel', stop, true)
+        }
+        const restore = () => {
+          if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) return
+          const regions = viewports()
+          if (regions.length !== checkpoint.scroll.length) return
+          for (const [index, region] of regions.entries()) {
+            const top = checkpoint.scroll[index]
+            if (top > 0 && region.scrollHeight <= region.clientHeight) return
+            if (region.scrollTop !== top) region.scrollTop = top
+          }
+
+          const target = checkpoint.focus
+          if (!target) {
+            stop()
+            return
+          }
+          const linkRoot = target.inPage ? element : document
+          const anchor = [...linkRoot.querySelectorAll<HTMLElement>(FOCUSABLE)].find((link) => {
+            const candidate = anchorOf(link, element)
+            return (
+              candidate.inPage === target.inPage &&
+              candidate.href === target.href &&
+              candidate.item === target.item &&
+              (Boolean(target.item) || candidate.label === target.label)
+            )
+          })
+          if (!anchor) return
+          anchor.focus({ preventScroll: true })
           stop()
-          return
         }
-        const linkRoot = target.inPage ? element : document
-        const anchor = [...linkRoot.querySelectorAll<HTMLAnchorElement>('a[href]')].find((link) => {
-          const candidate = anchorOf(link, element)
-          return (
-            candidate.inPage === target.inPage &&
-            candidate.href === target.href &&
-            candidate.item === target.item &&
-            candidate.label === target.label
-          )
-        })
-        if (!anchor) return
-        anchor.focus({ preventScroll: true })
-        stop()
+        const observer = new MutationObserver(restore)
+        observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
+        document.addEventListener('pointerdown', stop, true)
+        document.addEventListener('keydown', stop, true)
+        document.addEventListener('wheel', stop, true)
+        restore()
+        stopRestore = stop
       }
-      const observer = new MutationObserver(restore)
-      observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
-      document.addEventListener('pointerdown', stop, true)
-      document.addEventListener('keydown', stop, true)
-      document.addEventListener('wheel', stop, true)
-      restore()
-      cleanup(stop)
+      restoreVisit()
+      window.addEventListener('popstate', restoreVisit)
+      cleanup(() => {
+        stopRestore()
+        window.removeEventListener('popstate', restoreVisit)
+      })
     },
     { strategy: 'document-ready' }
   )

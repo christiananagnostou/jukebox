@@ -203,6 +203,7 @@ pub struct SmartPlaylist {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SmartPlaylistQuery {
+    pub q: String,
     pub limit: u32,
     pub offset: u32,
 }
@@ -210,6 +211,7 @@ pub struct SmartPlaylistQuery {
 impl Default for SmartPlaylistQuery {
     fn default() -> Self {
         Self {
+            q: String::new(),
             limit: 50,
             offset: 0,
         }
@@ -234,12 +236,16 @@ pub struct SmartPlaylistPage {
 
 #[derive(Debug)]
 struct NormalizedPage {
+    q: String,
     limit: u32,
     offset: u32,
 }
 
 impl SmartPlaylistQuery {
     fn normalize(self) -> Result<NormalizedPage, LibraryError> {
+        if self.q.chars().count() > 256 {
+            return Err(LibraryError::invalid_query("The search term is too long."));
+        }
         if self.limit == 0 {
             return Err(LibraryError::invalid_query(
                 "Smart playlist page size must be at least one.",
@@ -251,6 +257,7 @@ impl SmartPlaylistQuery {
             ));
         }
         Ok(NormalizedPage {
+            q: self.q.trim().to_owned(),
             limit: self.limit.min(MAX_PAGE_SIZE),
             offset: self.offset,
         })
@@ -368,7 +375,7 @@ fn validate_rule(rule: &SmartRule) -> Result<(), LibraryError> {
     match rule {
         SmartRule::Text { value } => {
             validate_text(value)?;
-            if fts_expression(value).is_none() {
+            if !value.chars().any(char::is_alphanumeric) {
                 return Err(LibraryError::invalid_query(
                     "Smart playlist search text must contain a searchable character.",
                 ));
@@ -613,13 +620,19 @@ async fn evaluate_rules(
     .await
     .map_err(|_| LibraryError::database())?;
 
-    let mut count = QueryBuilder::<Sqlite>::new(HISTORY_CTE);
-    count.push("SELECT COUNT(*) FROM (SELECT 1 FROM songs LEFT JOIN history_metrics ON history_metrics.track_id = songs.id");
-    push_rules(&mut count, definition);
-    count
-        .push(" LIMIT ")
-        .push_bind(i64::from(definition.result_limit))
-        .push(") AS smart_matches");
+    let search = (!query.q.is_empty()).then(|| track_expression(&query.q));
+    let mut count = if let Some(expr) = &search {
+        smart_search(definition, expr, false)
+    } else {
+        let mut count = QueryBuilder::<Sqlite>::new(HISTORY_CTE);
+        count.push("SELECT COUNT(*) FROM (SELECT 1 FROM songs LEFT JOIN history_metrics ON history_metrics.track_id = songs.id");
+        push_rules(&mut count, definition);
+        count
+            .push(" LIMIT ")
+            .push_bind(i64::from(definition.result_limit))
+            .push(") AS smart_matches");
+        count
+    };
     let total: i64 = count
         .build_query_scalar()
         .fetch_one(&mut *transaction)
@@ -631,10 +644,15 @@ async fn evaluate_rules(
     let rows = if page_limit == 0 {
         Vec::new()
     } else {
-        let mut page = QueryBuilder::<Sqlite>::new(HISTORY_CTE);
-        page.push(TRACK_SELECT);
-        push_rules(&mut page, definition);
-        push_order(&mut page, definition.sort, definition.direction);
+        let mut page = if let Some(expr) = &search {
+            smart_search(definition, expr, true)
+        } else {
+            let mut page = QueryBuilder::<Sqlite>::new(HISTORY_CTE);
+            page.push(TRACK_SELECT);
+            push_rules(&mut page, definition);
+            push_order(&mut page, definition.sort, definition.direction);
+            page
+        };
         page.push(" LIMIT ")
             .push_bind(i64::from(page_limit))
             .push(" OFFSET ")
@@ -660,6 +678,64 @@ async fn evaluate_rules(
         ),
         total,
     })
+}
+
+fn track_expression(q: &str) -> String {
+    format!(
+        "{{title artist album}} : ({})",
+        fts_expression(q).unwrap_or_else(|| "\"\"".into())
+    )
+}
+
+// Apply the rule's limit and ordering before finding tracks inside the resulting playlist.
+fn smart_search(
+    definition: &SmartPlaylistDefinition,
+    expression: &str,
+    rows: bool,
+) -> QueryBuilder<'static, Sqlite> {
+    let mut sql = QueryBuilder::new(HISTORY_CTE);
+    sql.push(", membership AS (SELECT songs.id FROM songs LEFT JOIN history_metrics ON history_metrics.track_id = songs.id");
+    push_rules(&mut sql, definition);
+    push_order(&mut sql, definition.sort, definition.direction);
+    sql.push(" LIMIT ").push_bind(i64::from(definition.result_limit)).push("), matching AS (
+        SELECT id FROM membership WHERE id IN (SELECT song_id FROM songs_fts WHERE songs_fts MATCH ")
+        .push_bind(expression.to_owned()).push(")) ");
+    if rows {
+        sql.push(TRACK_SELECT)
+            .push(" WHERE songs.id IN (SELECT id FROM matching)");
+        push_order(&mut sql, definition.sort, definition.direction);
+    } else {
+        sql.push("SELECT COUNT(*) FROM matching");
+    }
+    sql
+}
+
+pub(super) async fn smart_search_counts(
+    connection: &mut sqlx::SqliteConnection,
+    q: &str,
+) -> Result<std::collections::HashMap<String, i64>, LibraryError> {
+    let expression = track_expression(q);
+    let mut hits = std::collections::HashMap::new();
+    let rules: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT playlist_id, version, rule_json FROM smart_playlist_rules
+        WHERE EXISTS (SELECT 1 FROM songs_fts WHERE songs_fts MATCH ?)",
+    )
+    .bind(&expression)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|_| LibraryError::database())?;
+    for (id, version, json) in rules {
+        let definition = stored_definition(version, &json)?;
+        let count: i64 = smart_search(&definition, &expression, false)
+            .build_query_scalar()
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|_| LibraryError::database())?;
+        if count > 0 {
+            hits.insert(id, count);
+        }
+    }
+    Ok(hits)
 }
 
 fn smart_item_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<SmartPlaylistItem, LibraryError> {
@@ -1080,6 +1156,7 @@ mod tests {
             pool,
             playlist_id.to_owned(),
             SmartPlaylistQuery {
+                q: String::new(),
                 limit: 100,
                 offset: 0,
             },
@@ -1111,6 +1188,7 @@ mod tests {
             definition.sort = SmartPlaylistSort::Title;
             definition.direction = SmartSortDirection::Desc;
             let query = SmartPlaylistQuery {
+                q: String::new(),
                 limit: 1,
                 offset: 0,
             };
@@ -1129,7 +1207,11 @@ mod tests {
 
             let saved = create_for_rules(&pool, "Rotation", definition.clone()).await;
             for offset in 0..=2 {
-                let query = SmartPlaylistQuery { limit: 1, offset };
+                let query = SmartPlaylistQuery {
+                    q: String::new(),
+                    limit: 1,
+                    offset,
+                };
                 assert_eq!(
                     preview_smart_playlist(&pool, definition.clone(), query.clone())
                         .await
@@ -1165,6 +1247,7 @@ mod tests {
                 &pool,
                 definition,
                 SmartPlaylistQuery {
+                    q: String::new(),
                     limit: 0,
                     offset: 0
                 }
@@ -1551,6 +1634,7 @@ mod tests {
         }
         assert_eq!(
             SmartPlaylistQuery {
+                q: String::new(),
                 limit: 0,
                 offset: 0
             }
@@ -1561,6 +1645,7 @@ mod tests {
         );
         assert_eq!(
             SmartPlaylistQuery {
+                q: String::new(),
                 limit: 1,
                 offset: MAX_PAGE_OFFSET + 1
             }
@@ -1623,6 +1708,7 @@ mod tests {
                 &pool,
                 smart.summary.id.clone(),
                 SmartPlaylistQuery {
+                    q: String::new(),
                     limit: 100,
                     offset: 0,
                 },
@@ -1632,10 +1718,25 @@ mod tests {
             assert_eq!(first.total, 1);
             assert_eq!(first.items.len(), 1);
             assert_eq!(first.items[0].collection.track.id, "alpha");
+            for (term, expected) in [("aur", 1), ("bore", 0)] {
+                let page = query_smart_playlist(
+                    &pool,
+                    smart.summary.id.clone(),
+                    SmartPlaylistQuery {
+                        q: term.into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("search the capped collection");
+                assert_eq!(page.total, expected);
+                assert_eq!(page.items.len(), expected as usize);
+            }
             assert!(query_smart_playlist(
                 &pool,
                 smart.summary.id.clone(),
                 SmartPlaylistQuery {
+                    q: String::new(),
                     limit: 100,
                     offset: 1,
                 },

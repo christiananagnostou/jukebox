@@ -39,6 +39,7 @@ export default component$(() => {
       sorting: 'default',
       catalogSearch: '',
       searchTerms: {},
+      pendingSearches: {},
       settings: {
         closeOnX: false,
         musicFolder: '',

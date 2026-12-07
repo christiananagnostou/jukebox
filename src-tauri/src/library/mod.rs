@@ -32,7 +32,8 @@ pub use reconciliation::LibraryReconciliation;
 pub use refresh::{
     cancel_library_refresh, get_library_refresh, list_library_refreshes, start_library_refresh,
 };
-pub(crate) use repository::fts_expression;
+pub(crate) use repository::{fts_expression, search_terms};
+mod track_search;
 pub use repository::{LibraryRepository, TrackPage, TrackSummary};
 pub use roots::LibraryRoot;
 pub use scanner::LibraryScan;
@@ -410,8 +411,24 @@ pub async fn query_facets(
 #[tauri::command]
 pub async fn query_built_in_collection(
     library: tauri::State<'_, LibraryState>,
-    query: BuiltInCollectionQuery,
+    jellyfin: tauri::State<'_, JellyfinState>,
+    mut query: BuiltInCollectionQuery,
 ) -> Result<BuiltInCollectionPage, LibraryError> {
+    if !query.q.trim().is_empty() {
+        let mut sources = query
+            .source_ids
+            .take()
+            .unwrap_or_else(|| vec!["local".into()]);
+        let local = sources.iter().any(|s| s == "local");
+        sources.retain(|s| s != "local");
+        jellyfin
+            .retain_connected_playlist_sources(&mut sources)
+            .await;
+        if local {
+            sources.push("local".into());
+        }
+        query.source_ids = Some(sources);
+    }
     library.query_built_in_collection(query).await
 }
 
@@ -426,8 +443,12 @@ pub async fn create_playlist(
 #[tauri::command]
 pub async fn list_playlists(
     library: tauri::State<'_, LibraryState>,
-    query: PlaylistQuery,
+    jellyfin: tauri::State<'_, JellyfinState>,
+    mut query: PlaylistQuery,
 ) -> Result<PlaylistPage, LibraryError> {
+    jellyfin
+        .retain_connected_playlist_sources(&mut query.jellyfin_sources)
+        .await;
     library.list_playlists(query).await
 }
 

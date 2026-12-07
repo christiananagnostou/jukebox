@@ -260,6 +260,7 @@ impl JellyfinState {
             _ = session.cancel.cancelled() => return Err(JellyfinError::disconnected()),
             result = request.timeout(Duration::from_secs(20)).send() => checked(result).await.map(|_| ()),
         };
+        session.catalog_access.playlists.invalidate(id).await;
         self.finish(
             &session,
             result.map_err(|error| {

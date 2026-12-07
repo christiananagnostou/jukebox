@@ -1,4 +1,4 @@
-pub(crate) const LATEST_SCHEMA_VERSION: i64 = 20;
+pub(crate) const LATEST_SCHEMA_VERSION: i64 = 21;
 
 #[cfg(test)]
 pub(crate) const INITIAL_SCHEMA: &str = include_str!("../migrations/0001_initial.sql");
@@ -159,6 +159,44 @@ mod tests {
             .await;
 
             assert!(result.is_err());
+        });
+    }
+
+    #[test]
+    fn playlist_search_upgrades_existing_entries_and_tracks_their_edits_and_removal() {
+        run_async(async {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            sqlx::raw_sql(include_str!("../migrations/0011_playlists.sql"))
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::raw_sql("INSERT INTO playlists(id,name,name_key) VALUES ('p','Mix','mix');
+                INSERT INTO playlist_entries(id,playlist_id,song_id,position,title_snapshot,artist_snapshot,album_snapshot)
+                VALUES ('e','p','gone',0,'Old title','Artist','Album');").execute(&pool).await.unwrap();
+            sqlx::raw_sql(include_str!("../migrations/0021_playlist_search.sql"))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let count = |term: &'static str| {
+                sqlx::query_scalar::<_,i64>(
+                "SELECT COUNT(*) FROM playlist_snapshot_fts WHERE playlist_snapshot_fts MATCH ?").bind(term).fetch_one(&pool)
+            };
+            assert_eq!(count("old").await.unwrap(), 1);
+            sqlx::query("UPDATE playlist_entries SET title_snapshot='New title' WHERE id='e'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count("old").await.unwrap(), 0);
+            assert_eq!(count("new").await.unwrap(), 1);
+            sqlx::query("DELETE FROM playlist_entries WHERE id='e'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(count("new").await.unwrap(), 0);
         });
     }
 

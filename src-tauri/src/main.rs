@@ -227,6 +227,7 @@ fn main() {
             jellyfin::jellyfin_collection,
             jellyfin::jellyfin_resolve_tracks,
             jellyfin::playlists::list_jellyfin_playlists,
+            jellyfin::playlists::search_jellyfin_playlist_contents,
             jellyfin::playlists::get_jellyfin_playlist,
             jellyfin::playlists::get_jellyfin_playlist_page,
             jellyfin::playlists::get_jellyfin_playlist_tracks,

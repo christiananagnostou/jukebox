@@ -16,7 +16,7 @@ import { convertFileSrc } from '@tauri-apps/api/core'
 import type { LibraryCatalogState, ListItemStyle } from '~/App'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { MusicNote } from '~/components/svg/MusicNote'
-import { useLibrarySearch } from '~/hooks/useLibrarySearch'
+import { useLibrarySearch, useSearchActivity } from '~/hooks/useLibrarySearch'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { captureCatalogContinuation } from '~/services/catalog-continuation'
 import {
@@ -61,6 +61,7 @@ export default component$<FocusedCollectionViewProps>((props) => {
   const storeActions = useContext(StoreActionsContext)
   const { term, setTerm } = useLibrarySearch()
   const catalog = useStore(collectionState())
+  useSearchActivity(useComputed$(() => catalog.status === 'loading'))
   const pager = useSignal<NoSerialize<LibraryPager>>()
   const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
   const actionError = useSignal('')
@@ -231,7 +232,9 @@ export default component$<FocusedCollectionViewProps>((props) => {
             ))}
           <p class="focused-collection-count" aria-live="polite">
             {catalog.status === 'loading' && !catalog.total
-              ? 'Loading tracks…'
+              ? term.value
+                ? ''
+                : 'Loading tracks…'
               : `${catalog.total.toLocaleString()} ${catalog.total === 1 ? 'track' : 'tracks'}`}
             <MusicSourceIcon kind="local" />
           </p>

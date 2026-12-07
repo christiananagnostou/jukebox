@@ -62,6 +62,7 @@ export interface SmartPlaylist {
 }
 
 export interface SmartPlaylistQuery {
+  q?: string
   limit: number
   offset: number
 }
@@ -126,6 +127,7 @@ function fetchSmartPage(source: SmartPlaylistSource, query: SmartPlaylistQuery):
 }
 
 export class SmartPlaylistPager {
+  private q = ''
   private generation = 0
   private lastEndPage = 0
   private lastStartPage = 0
@@ -139,11 +141,12 @@ export class SmartPlaylistPager {
     private readonly fetchPage: SmartPlaylistPageFetcher = fetchSmartPage
   ) {}
 
-  reset(source: SmartPlaylistSource, delay = 0): Promise<void> {
-    const key = JSON.stringify(source)
+  reset(source: SmartPlaylistSource, delay = 0, q = ''): Promise<void> {
+    const key = JSON.stringify([source, q])
     if (key === this.sourceKey && this.state.status !== 'error') return this.queue
     if (this.sourceKey !== key) this.sourceVersion++
     this.source = source
+    this.q = q
     this.sourceKey = key
     this.lastStartPage = 0
     this.lastEndPage = 0
@@ -194,6 +197,7 @@ export class SmartPlaylistPager {
         if (generation !== this.generation || !this.source) return
         if (!replace && this.state.pages[String(pageIndex)]) continue
         const page = await this.fetchPage(this.source, {
+          ...(this.q && { q: this.q }),
           limit: SMART_PLAYLIST_PAGE_SIZE,
           offset: pageIndex * SMART_PLAYLIST_PAGE_SIZE,
         })

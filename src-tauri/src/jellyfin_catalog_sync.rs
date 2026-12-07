@@ -37,6 +37,7 @@ enum CatalogEvent {
 
 #[derive(Default)]
 pub(super) struct SessionAccess {
+    pub(super) playlists: super::playlists::search::PlaylistIndex,
     roots: RwLock<Option<RootLease>>,
     root_request: Mutex<()>,
     worker_started: AtomicBool,

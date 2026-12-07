@@ -1,4 +1,5 @@
 use super::query::{LibraryError, MAX_PAGE_SIZE};
+use super::{fts_expression, track_search::TRACK_HITS};
 use crate::jellyfin::{JellyfinState, MusicItem};
 use crate::music_source::JellyfinItemRef;
 use crate::playback::MAX_CONTEXT_TRACKS;
@@ -28,6 +29,7 @@ pub struct PlaylistQuery {
     pub offset: u32,
     pub q: String,
     pub source_ids: Option<Vec<String>>,
+    pub jellyfin_sources: Vec<String>,
 }
 
 impl Default for PlaylistQuery {
@@ -37,6 +39,7 @@ impl Default for PlaylistQuery {
             offset: 0,
             q: String::new(),
             source_ids: None,
+            jellyfin_sources: Vec::new(),
         }
     }
 }
@@ -64,6 +67,8 @@ impl Default for PlaylistEntryQuery {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matching_tracks: Option<i64>,
     pub created_at: String,
     pub entry_count: i64,
     pub id: String,
@@ -103,6 +108,8 @@ pub struct PlaylistEntry {
 pub struct PlaylistPage {
     pub items: Vec<PlaylistSummary>,
     pub total: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<super::collections::BuiltInMatches>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -290,6 +297,7 @@ pub(crate) fn playlist_conflict(error: sqlx::Error) -> LibraryError {
 
 fn summary_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistSummary, LibraryError> {
     Ok(PlaylistSummary {
+        matching_tracks: row.try_get("matching_tracks").unwrap_or(None),
         created_at: row
             .try_get("created_at")
             .map_err(|_| LibraryError::database())?,
@@ -386,13 +394,43 @@ pub(crate) async fn create_playlist(
     summary_by_id(pool, &id).await
 }
 
+fn playlist_search(q: &str, sources: &[String]) -> QueryBuilder<'static, Sqlite> {
+    let mut sql = QueryBuilder::new("");
+    if q.is_empty() {
+        return sql;
+    }
+    sql.push("WITH search_term(expr) AS (VALUES (")
+        .push_bind(fts_expression(q).unwrap_or_else(|| "\"\"".into()))
+        .push(")), ").push(TRACK_HITS).push(", matching_entries AS (
+          SELECT e.rowid AS entry_row, e.playlist_id FROM playlist_entries e
+          WHERE e.source_id IN (SELECT value FROM json_each(")
+        .push_bind(serde_json::json!(sources).to_string())
+        .push(")) AND (e.song_id IN (SELECT id FROM track_hits) OR (
+              e.rowid IN (SELECT rowid FROM playlist_snapshot_fts
+                          WHERE playlist_snapshot_fts MATCH (SELECT expr FROM search_term))
+              AND NOT EXISTS (SELECT 1 FROM songs WHERE id = e.song_id)
+              AND NOT EXISTS (SELECT 1 FROM jellyfin_catalog_snapshots s JOIN jellyfin_catalog_items i
+                              ON i.snapshot_id = s.id AND i.item_id = e.song_id
+                              WHERE s.source_id = e.source_id AND s.active = 1)))) ");
+    sql
+}
+
+fn playlist_discovery(q: &str, sources: &[String], smart: &str) -> QueryBuilder<'static, Sqlite> {
+    let mut sql = playlist_search(q, sources);
+    if !q.is_empty() {
+        sql.push(", matching_playlists AS (SELECT playlist_id, COUNT(*) AS n FROM matching_entries GROUP BY playlist_id
+            UNION ALL SELECT key, value FROM json_each(").push_bind(smart.to_owned()).push(")) ");
+    }
+    sql
+}
+
 fn playlist_filter(builder: &mut QueryBuilder<'_, Sqlite>, q: &str, sources: Option<&[String]>) {
     builder.push(" WHERE 1 = 1");
     if !q.is_empty() {
         builder
-            .push(" AND instr(playlists.name_key, ")
+            .push(" AND (instr(playlists.name_key, ")
             .push_bind(q.to_owned())
-            .push(") > 0");
+            .push(") > 0 OR playlists.id IN (SELECT playlist_id FROM matching_playlists))");
     }
     if let Some(sources) = sources {
         builder.push(
@@ -432,6 +470,8 @@ pub(crate) async fn list_playlists(
         .collect::<String>();
     let sources = query.source_ids.as_deref();
     if q.chars().count() > MAX_SEARCH_CHARACTERS
+        || query.jellyfin_sources.len() > MAX_SOURCE_SELECTION
+        || query.jellyfin_sources.iter().any(|id| id.len() > 100)
         || sources.is_some_and(|ids| {
             ids.len() > MAX_SOURCE_SELECTION || ids.iter().any(|id| id.len() > 100)
         })
@@ -441,7 +481,19 @@ pub(crate) async fn list_playlists(
         ));
     }
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
-    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM playlists");
+    let mut search_sources = query.jellyfin_sources;
+    search_sources.push(LOCAL_SOURCE.into());
+    if let Some(selected) = sources {
+        search_sources.retain(|id| selected.contains(id));
+    }
+    let smart = if !q.is_empty() && search_sources.iter().any(|s| s == LOCAL_SOURCE) {
+        serde_json::json!(super::smart_playlists::smart_search_counts(&mut transaction, &q).await?)
+            .to_string()
+    } else {
+        "{}".into()
+    };
+    let mut count = playlist_discovery(&q, &search_sources, &smart);
+    count.push("SELECT COUNT(*) FROM playlists");
     playlist_filter(&mut count, &q, sources);
     let total = count
         .build_query_scalar()
@@ -449,8 +501,13 @@ pub(crate) async fn list_playlists(
         .await
         .map_err(|_| LibraryError::database())?;
 
-    let mut rows = QueryBuilder::<Sqlite>::new(
-        "SELECT playlists.id, playlists.name, playlists.kind, playlists.created_at,
+    let mut rows = playlist_discovery(&q, &search_sources, &smart);
+    rows.push("SELECT ");
+    if !q.is_empty() {
+        rows.push("(SELECT n FROM matching_playlists WHERE playlist_id = playlists.id) AS matching_tracks, ");
+    }
+    rows.push(
+        "playlists.id, playlists.name, playlists.kind, playlists.created_at,
                 playlists.updated_at, (SELECT COUNT(*) FROM playlist_entries
                   WHERE playlist_id = playlists.id) AS entry_count
          FROM playlists",
@@ -468,11 +525,17 @@ pub(crate) async fn list_playlists(
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
+    let metadata = if offset == 0 && !q.is_empty() {
+        Some(super::collections::built_in_matches(&mut transaction, &q, &search_sources).await?)
+    } else {
+        None
+    };
     transaction
         .commit()
         .await
         .map_err(|_| LibraryError::database())?;
     Ok(PlaylistPage {
+        metadata,
         items: rows
             .iter()
             .map(summary_from_row)
@@ -885,41 +948,18 @@ async fn create_playlist_from_snapshots(
 fn playlist_entry_filter(
     builder: &mut QueryBuilder<'_, Sqlite>,
     playlist_id: &str,
-    q: &str,
-    jellyfin_sources: &[String],
+    searching: bool,
 ) {
     builder
         .push(
             " FROM playlist_entries AS entries
-          LEFT JOIN songs ON entries.source_id = 'local' AND songs.id = entries.song_id
-          WHERE entries.playlist_id = ",
+                  LEFT JOIN songs ON entries.source_id = 'local' AND songs.id = entries.song_id
+                  WHERE entries.playlist_id = ",
         )
         .push_bind(playlist_id.to_owned());
-    if q.is_empty() {
-        return;
+    if searching {
+        builder.push(" AND entries.rowid IN (SELECT entry_row FROM matching_entries)");
     }
-    builder.push(" AND (entries.source_id = 'local'");
-    if !jellyfin_sources.is_empty() {
-        builder.push(" OR entries.source_id IN (");
-        let mut ids = builder.separated(", ");
-        for source in jellyfin_sources {
-            ids.push_bind(source.to_owned());
-        }
-        ids.push_unseparated(")");
-    }
-    builder.push(") AND (");
-    for (index, column) in ["title", "artist", "album"].into_iter().enumerate() {
-        if index > 0 {
-            builder.push(" OR ");
-        }
-        builder
-            .push(format!(
-                "instr(LOWER(COALESCE(songs.{column}, entries.{column}_snapshot)), "
-            ))
-            .push_bind(q.to_owned())
-            .push(") > 0");
-    }
-    builder.push(")");
 }
 
 pub(crate) async fn list_playlist_entries(
@@ -940,14 +980,18 @@ pub(crate) async fn list_playlist_entries(
     }
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
     ensure_playlist(&mut *transaction, &playlist_id).await?;
-    let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*)");
-    playlist_entry_filter(&mut count, &playlist_id, &q, &query.jellyfin_sources);
+    let mut sources = query.jellyfin_sources;
+    sources.push(LOCAL_SOURCE.into());
+    let mut count = playlist_search(&q, &sources);
+    count.push("SELECT COUNT(*)");
+    playlist_entry_filter(&mut count, &playlist_id, !q.is_empty());
     let total = count
         .build_query_scalar()
         .fetch_one(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-    let mut rows = QueryBuilder::<Sqlite>::new(
+    let mut rows = playlist_search(&q, &sources);
+    rows.push(
         "SELECT entries.id, entries.playlist_id, entries.song_id, entries.position,
                 entries.added_at, entries.source_id, songs.trackNumber, songs.date, songs.dateAdded, songs.sampleRate, songs.favorRating,
                 CASE WHEN entries.source_id = 'local' THEN COALESCE(songs.duration, '') ELSE '' END AS duration,
@@ -957,7 +1001,7 @@ pub(crate) async fn list_playlist_entries(
                 CASE WHEN entries.source_id <> 'local' THEN 'unverified'
                      WHEN songs.id IS NULL THEN 'missing' ELSE songs.availability END AS availability"
     );
-    playlist_entry_filter(&mut rows, &playlist_id, &q, &query.jellyfin_sources);
+    playlist_entry_filter(&mut rows, &playlist_id, !q.is_empty());
     rows.push(" ORDER BY entries.position, entries.id LIMIT ")
         .push_bind(i64::from(limit))
         .push(" OFFSET ")
@@ -1217,6 +1261,88 @@ mod tests {
             .await
             .expect("insert playlist fixture song");
         }
+    }
+
+    #[test]
+    fn playlist_discovery_and_entries_use_the_same_cross_field_prefixes_and_positions() {
+        tauri::async_runtime::block_on(async {
+            let pool = fixture().await;
+            sqlx::query(
+                "UPDATE songs SET artist='Zoë Field', album='Northern Lights' WHERE id='one'",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            let list = create_playlist(&pool, "Evening mix".into()).await.unwrap();
+            add_playlist_entries(
+                &pool,
+                list.id.clone(),
+                vec!["one".into(), "two".into(), "one".into()],
+                &JellyfinState::default(),
+            )
+            .await
+            .unwrap();
+            for q in ["zoe nor", "zoe—nor", "NOR  ZoË", "no-match", "!!!"] {
+                let found = list_playlists(
+                    &pool,
+                    PlaylistQuery {
+                        q: q.into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                let entries = list_playlist_entries(
+                    &pool,
+                    list.id.clone(),
+                    PlaylistEntryQuery {
+                        q: q.into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+                let expected = if q.starts_with("zoe") || q.starts_with("NOR") {
+                    vec![0, 2]
+                } else {
+                    vec![]
+                };
+                assert_eq!(
+                    entries.items.iter().map(|e| e.position).collect::<Vec<_>>(),
+                    expected
+                );
+                assert_eq!(
+                    found.items.first().and_then(|p| p.matching_tracks),
+                    (!expected.is_empty()).then_some(expected.len() as i64)
+                );
+                if let Some(second) = entries.items.get(1) {
+                    assert_eq!(
+                        playlist_playback(&pool, list.id.clone(), second.id.clone())
+                            .await
+                            .unwrap()
+                            .index,
+                        2
+                    );
+                }
+            }
+            sqlx::query("UPDATE songs SET artist='New credit' WHERE id='one'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            let old = list_playlists(
+                &pool,
+                PlaylistQuery {
+                    q: "zoe nor".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                old.total, 0,
+                "current tags take precedence over old playlist snapshots"
+            );
+        });
     }
 
     #[test]

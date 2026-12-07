@@ -17,7 +17,7 @@ export default component$(() => {
       (store.musicSources.preference.state === 'ready' && scopeIncludesLocal(store.musicSources))
   )
 
-  if (!scope.value || !canSearch.value) return null
+  if (!scope.value || !canSearch.value || location.url.pathname.replace(/\/$/, '') === '/playlists') return null
   return (
     <footer class="library-search-footer">
       <SearchField
@@ -25,6 +25,7 @@ export default component$(() => {
         placeholder={scope.value.placeholder}
         label="Search your music library"
         clearLabel="Clear library search"
+        pending={Object.values(store.pendingSearches).includes(location.url.pathname)}
         onChange$={setTerm}
       />
     </footer>

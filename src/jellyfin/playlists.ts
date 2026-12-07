@@ -43,9 +43,19 @@ function searchWords(text: string): string[] {
   )
 }
 
-export function jellyfinPlaylistMatches(detail: JellyfinPlaylistDetail, q: string): number[] {
+export function jellyfinPlaylistMatches(
+  detail: Pick<JellyfinPlaylistDetail, 'entries' | 'tracks'>,
+  q: string
+): number[] {
   if (!q.trim()) return detail.entries.map((_, index) => index)
-  const terms = searchWords(q)
+  const terms = q
+    .normalize('NFKC')
+    .split(/\s+/u)
+    .flatMap((part) => {
+      const words = searchWords(part)
+      const endsInWord = /[\p{L}\p{N}\p{M}]$/u.test(part.replace(/^"+|"+$/gu, ''))
+      return words.map((word, index) => ({ word, prefix: endsInWord || index < words.length - 1 }))
+    })
   if (!terms.length) return []
   const matches = new Map<string, boolean>()
   const positions: number[] = []
@@ -58,7 +68,9 @@ export function jellyfinPlaylistMatches(detail: JellyfinPlaylistDetail, q: strin
       const words = track
         ? searchWords([track.name, track.album, track.artist, ...(track.artists ?? []).map((a) => a.name)].join(' '))
         : []
-      found = terms.every((term) => words.some((word) => word.startsWith(term)))
+      found = terms.every((term) =>
+        words.some((word) => (term.prefix ? word.startsWith(term.word) : word === term.word))
+      )
       matches.set(trackId, found)
     }
     if (found) positions.push(index)

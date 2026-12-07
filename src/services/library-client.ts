@@ -109,6 +109,7 @@ export interface TrackPage {
 export type BuiltInCollectionKind = 'recently_played' | 'most_played' | 'never_played' | 'favorites'
 
 export interface BuiltInCollectionQuery {
+  q?: string
   kind: BuiltInCollectionKind
   limit: number
   offset: number
@@ -171,6 +172,7 @@ export class BuiltInCollectionPager {
   private generation = 0
   private kind: BuiltInCollectionKind = 'recently_played'
   private sourceIds?: string[]
+  private q = ''
   private scopeKey = ''
   private refreshKey = ''
   private visiblePages = { start: 0, end: 0 }
@@ -181,12 +183,13 @@ export class BuiltInCollectionPager {
     private readonly fetchPage: BuiltInCollectionPageFetcher = queryBuiltInCollection
   ) {}
 
-  reset(kind: BuiltInCollectionKind, sourceIds?: string[], refreshKey = ''): Promise<void> {
+  reset(kind: BuiltInCollectionKind, sourceIds?: string[], refreshKey = '', q = ''): Promise<void> {
     const sources = sourceIds && [...new Set(sourceIds)].sort()
-    const scopeKey = JSON.stringify([kind, sources])
+    const scopeKey = JSON.stringify([kind, sources, q])
     const sameScope = scopeKey === this.scopeKey
     if (sameScope && refreshKey === this.refreshKey && this.state.status !== 'error') return this.queue
     this.kind = kind
+    this.q = q
     this.sourceIds = sources
     this.scopeKey = scopeKey
     this.refreshKey = refreshKey
@@ -198,7 +201,7 @@ export class BuiltInCollectionPager {
 
   reload(): Promise<void> {
     this.scopeKey = ''
-    return this.reset(this.kind, this.sourceIds, this.refreshKey)
+    return this.reset(this.kind, this.sourceIds, this.refreshKey, this.q)
   }
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
@@ -227,6 +230,7 @@ export class BuiltInCollectionPager {
         if (pageIndex > startPage && pageIndex * BUILT_IN_COLLECTION_PAGE_SIZE >= this.state.total) break
         const page = await this.fetchPage({
           kind: this.kind,
+          ...(this.q && { q: this.q }),
           limit: BUILT_IN_COLLECTION_PAGE_SIZE,
           offset: pageIndex * BUILT_IN_COLLECTION_PAGE_SIZE,
           sourceIds: this.sourceIds,
@@ -343,6 +347,7 @@ type OffsetPageFetcher<Item, Query extends OffsetQuery, Metadata> = (
 ) => Promise<AggregatePage<Item, Metadata> | LiveOffsetPage<Item, Metadata>>
 
 export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
+  private previewGeneration?: number
   private readonly liveIdsByPage = new Map<string, string[]>()
   private generation = 0
   private query?: Omit<Query, 'limit' | 'offset'>
@@ -360,6 +365,21 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
     this.query = query
     this.queryKey = queryKey
     return this.enqueueRange(0, 0, this.beginQuery())
+  }
+
+  async previewFirstPage(query: Omit<Query, 'limit' | 'offset'>): Promise<void> {
+    if (this.state.status !== 'loading') return
+    const generation = this.generation
+    const page = await this.fetchPage({ ...query, limit: AGGREGATE_PAGE_SIZE, offset: 0 } as Query)
+    if (generation !== this.generation || this.state.status !== 'loading' || !page.items.length) return
+    this.previewGeneration = generation
+    this.replaceSnapshot({
+      pages: { 0: page.items },
+      total: page.total,
+      metadata: page.metadata,
+      revision: 'revision' in page ? page.revision : 0,
+    })
+    this.state.status = 'refreshing'
   }
 
   restore(query: Omit<Query, 'limit' | 'offset'>, snapshot: AggregateCatalogSnapshot<Item, Metadata>): void {
@@ -469,6 +489,10 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
         } as Query)
         if (generation !== this.generation) return
         const pageKey = String(pageIndex)
+        if (this.previewGeneration === generation) {
+          this.previewGeneration = undefined
+          this.replaceSnapshot({ pages: {}, total: 0, revision: 0 })
+        }
         if ('kind' in page) {
           if (this.state.revision) return this.enqueueRange(0, 0, this.beginQuery())
           this.validateLivePage(pageKey, page)

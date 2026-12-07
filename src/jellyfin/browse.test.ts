@@ -75,6 +75,19 @@ describe('Jellyfin virtual browsing', () => {
     await Promise.all([first, search])
     expect(await cache.playlistPage({ ...query, offset: 1 }, read)).toMatchObject({ itemIds: ['b'], total: 2 })
     expect(await cache.playlistPage({ ...query, q: 'QUIET   night' }, read)).toMatchObject({ itemIds: ['b'], total: 1 })
+    const partial = await cache.playlistPage({ ...query, q: 'night' }, read, async () => {
+      throw { code: 'unavailable' }
+    })
+    expect(partial).toMatchObject({
+      itemIds: ['b'],
+      total: 1,
+      metadata: 'Some Jellyfin playlist contents could not be searched.',
+    })
+    await expect(
+      cache.playlistPage({ ...query, q: 'night' }, read, async () => {
+        throw { code: 'expired' }
+      })
+    ).rejects.toMatchObject({ code: 'expired' })
     expect(read).toHaveBeenCalledTimes(1)
     cache.clearPlaylists()
     await expect(

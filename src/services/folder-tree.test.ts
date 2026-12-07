@@ -76,12 +76,36 @@ describe('lazy folder tree', () => {
     await tree.reset({ ...scope, q: 'current' })
     await tree.expand(ROOT)
     revision = 2
-    await tree.expand(ALBUMS)
+    await tree.load(ALBUMS)
     release()
     await oldSearch
     expect(tree.state.revision).toBe(2)
     expect(visibleFolderRows(tree.state).map(({ type }) => type)).toEqual(['node', 'more'])
     expect(tree.state.expanded[folderKey(ROOT)]).toBe(true)
+  })
+
+  it('restores the unfiltered tree and keeps search-only collapses out of the saved folder choices', async () => {
+    let revision = 1
+    const fetch = vi.fn(async (query: StorageQuery) => fixture(query, revision))
+    const remember = vi.fn()
+    const tree = new FolderTree(createFolderTree(), fetch, remember)
+    await tree.reset(scope)
+    tree.collapse(ROOT)
+    await tree.reset({ ...scope, q: 'artist' })
+    expect(tree.state.expanded[folderKey(ROOT)]).toBe(true)
+    tree.collapse(ALBUMS)
+    const beforeClear = fetch.mock.calls.length
+    await tree.reset(scope)
+    expect(tree.state.collapsed).toEqual({ [folderKey(ROOT)]: true })
+    expect(visibleFolderRows(tree.state)).toHaveLength(1)
+    expect(fetch).toHaveBeenCalledTimes(beforeClear)
+    expect(remember).toHaveBeenCalledTimes(1)
+
+    revision++
+    await tree.reset({ ...scope, q: 'artist' })
+    await tree.reset(scope)
+    expect(tree.state.revision).toBe(2)
+    expect(visibleFolderRows(tree.state)).toHaveLength(1)
   })
 
   it('keeps the parent and siblings visible after a child error, with keyboard recovery', async () => {
