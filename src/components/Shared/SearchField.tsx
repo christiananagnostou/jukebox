@@ -1,5 +1,6 @@
 import { $, component$, useContext, useOnWindow, useSignal, useTask$, type QRL } from '@builder.io/qwik'
 
+import { SearchGlyph } from '~/components/svg/SearchGlyph'
 import { StoreContext } from '~/routes/layout'
 import { LIBRARY_SEARCH_MAX_LENGTH } from '~/services/library-search'
 import { shouldFocusLibrarySearch } from '~/services/search-shortcut'
@@ -11,7 +12,7 @@ export const SearchField = component$<{
   clearLabel: string
   pending?: boolean
   secondary?: boolean
-  onChange$: QRL<(text: string) => void>
+  onChange$: QRL<(text: string, commit?: boolean) => void>
 }>((props) => {
   const store = useContext(StoreContext)
   const searchInput = useSignal<HTMLInputElement>()
@@ -39,14 +40,7 @@ export const SearchField = component$<{
   return (
     <div class="library-search-field">
       <svg viewBox="0 0 24 24" aria-hidden="true" class={{ 'search-spinner': spinning.value }}>
-        {spinning.value ? (
-          <circle cx="12" cy="12" r="8" stroke-dasharray="35 16" />
-        ) : (
-          <>
-            <circle cx="11" cy="11" r="6.5" />
-            <path d="m16 16 4 4" />
-          </>
-        )}
+        {spinning.value ? <circle cx="12" cy="12" r="8" stroke-dasharray="35 16" /> : <SearchGlyph />}
       </svg>
       <input
         ref={searchInput}
@@ -61,12 +55,21 @@ export const SearchField = component$<{
         aria-autocomplete="none"
         aria-label={props.label}
         aria-busy={Boolean(props.pending)}
-        onInput$={(_, input) => props.onChange$(input.value)}
+        onInput$={(event, input) => {
+          const edit = event as InputEvent
+          const complete =
+            !edit.isComposing &&
+            (edit.inputType === 'insertFromPaste' ||
+              edit.inputType === 'insertReplacementText' ||
+              (edit.data?.length ?? 0) > 1)
+          return props.onChange$(input.value, complete)
+        }}
         onKeyDown$={(event, input) => {
+          if (event.isComposing) return
           if (event.key === 'Escape' || event.key === 'Enter') {
             event.preventDefault()
             event.stopPropagation()
-            if (event.key === 'Escape') void props.onChange$('')
+            void props.onChange$(event.key === 'Escape' ? '' : input.value, true)
             input.blur()
           }
         }}

@@ -106,10 +106,14 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
 
   useVisibleTask$(
     ({ track, cleanup }) => {
-      track(() => store.musicSources.jellyfin.generation)
+      const generation = track(() => store.musicSources.jellyfin.generation)
       const reader = new OffsetPager<GroupItem, GroupWindow, PageMetadata>(state, async (request) => {
         const { offset, limit, ...query } = request
-        const { collection, sourceUnavailable, ...page } = await queryGroupedCatalog({ ...query, offset, limit })
+        const version = `${generation}:${store.libraryCatalog.refreshKey}:${store.jellyfinCatalogRefreshKey}`
+        const { collection, sourceUnavailable, ...page } = await queryGroupedCatalog(
+          { ...query, offset, limit },
+          version
+        )
         return { ...page, metadata: { collection, sourceUnavailable, query } }
       })
       pager.value = noSerialize(reader)

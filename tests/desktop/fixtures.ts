@@ -544,6 +544,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 ;(window as FixtureWindow).finishSourceQuery = resolve
               })
             }
+            const revision = catalogRevision * 8 + sourceIds.length * 2 + Number(collapse)
+            if (args.knownRevision === revision && (includesRemote || !sourceIds.includes(fixtureSourceId))) return null
             const localPage = localEnabled
               ? ((await reply(`query_${view}`, {
                   query: {
@@ -632,7 +634,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             return {
               items: items.slice(offset, offset + limit),
               total: items.length,
-              revision: sourceIds.length * 2 + Number(collapse),
+              revision,
               indexing: false,
               collection: heading,
               collapse,

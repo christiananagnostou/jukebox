@@ -535,6 +535,55 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
 }
 
 #[test]
+fn cached_grouped_search_requires_current_sources_and_revision() {
+    use crate::library::{
+        catalog_groups::{BrowseKind, GroupedQuery},
+        LibraryState,
+    };
+    tauri::async_runtime::block_on(async {
+        let (mut state, fixture, upstream) = fixture(false).await;
+        fixture.index_fixture.store(1, Ordering::SeqCst);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let library = LibraryState::from_pool(pool);
+        state.catalog = Some(catalog::Catalog::new(library.clone()));
+        let session = state.session(false).await.unwrap();
+        let mut query = GroupedQuery {
+            source_ids: vec![session.source_id("a1")],
+            view: BrowseKind::Tracks,
+            q: "alina".into(),
+            ..Default::default()
+        };
+        let read = |query: GroupedQuery| async {
+            serde_json::to_value(library.grouped_catalog(&state, query, false).await.unwrap())
+                .unwrap()
+        };
+        let indexing = read(query.clone()).await;
+        assert_eq!(indexing["indexing"], true);
+        query.known_revision = indexing["revision"].as_i64();
+        assert_eq!(read(query.clone()).await["indexing"], true);
+        state.refresh_catalog().await.unwrap();
+        let page = read(query.clone()).await;
+        assert!(page["total"].as_u64().unwrap() > 0);
+        query.known_revision = page["revision"].as_i64();
+        assert!(read(query.clone()).await.is_null());
+        state.refresh_catalog().await.unwrap();
+        let refreshed = read(query.clone()).await;
+        assert_ne!(refreshed["revision"], page["revision"]);
+        query.known_revision = refreshed["revision"].as_i64();
+        fixture.index_revoked.store(true, Ordering::SeqCst);
+        state.catalog_libraries(&session, true).await.unwrap();
+        let denied = read(query).await;
+        assert_eq!(denied["sourceUnavailable"], true);
+        assert_eq!(denied["items"], serde_json::json!([]));
+        upstream.abort();
+    });
+}
+
+#[test]
 fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
     tauri::async_runtime::block_on(async {
         use crate::library::LibraryState;

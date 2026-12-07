@@ -92,7 +92,8 @@ export function searchJellyfinPlaylistContents(q: string, playlistId?: string, s
 }
 
 export function listJellyfinPlaylists(
-  query: PlaylistPageQuery & { q: string; sourceIds?: string[]; revision?: number }
+  query: PlaylistPageQuery & { q: string; sourceIds?: string[]; revision?: number },
+  refresh = false
 ): Promise<LiveOffsetPage<JellyfinPlaylistSummary, string>> {
   return readSession(() =>
     jellyfinBrowseCache.playlistPage(
@@ -101,7 +102,7 @@ export function listJellyfinPlaylists(
         const page = await invoke<PlaylistPage<Omit<JellyfinPlaylistSummary, 'kind'>> & { warning?: string }>(
           'list_jellyfin_playlists',
           {
-            query: {},
+            query: refresh ? { refresh: true } : {},
           }
         )
         return { items: page.items.map((item) => ({ ...item, kind: 'jellyfin' })), warning: page.warning }

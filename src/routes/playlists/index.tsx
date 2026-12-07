@@ -23,6 +23,7 @@ import BuiltInCollectionView from '~/components/playlists/BuiltInCollectionView'
 import JellyfinPlaylistView from '~/components/playlists/JellyfinPlaylistView'
 import M3uImportView from '~/components/playlists/M3uImportView'
 import NewPlaylistView from '~/components/playlists/NewPlaylistView'
+import { playlistRowLabel } from '~/components/playlists/playlist-row-label'
 import PlaylistEntryActions from '~/components/playlists/PlaylistEntryActions'
 import PlaylistIndex from '~/components/playlists/PlaylistIndex'
 import PlaylistTrackSearch, { FindLibraryTerm } from '~/components/playlists/PlaylistTrackSearch'
@@ -664,12 +665,7 @@ export default component$(() => {
                     onClick$={() => selectBuiltIn(collection.kind)}
                     aria-current={selected ? 'page' : undefined}
                   >
-                    <span>{collection.label}</span>
-                    {Boolean(count) && (
-                      <span class="playlist-row-meta">
-                        {count} matching {count === 1 ? 'track' : 'tracks'}
-                      </span>
-                    )}
+                    {playlistRowLabel({ name: collection.label, matches: count })}
                   </button>
                 )
               })}

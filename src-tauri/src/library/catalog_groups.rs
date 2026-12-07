@@ -84,6 +84,8 @@ pub(crate) struct GroupedQuery {
     pub sort: TrackSort,
     pub offset: u32,
     pub limit: u32,
+    #[serde(skip)]
+    pub(crate) known_revision: Option<i64>,
 }
 
 impl Default for GroupedQuery {
@@ -98,6 +100,7 @@ impl Default for GroupedQuery {
             sort: TrackSort::Default,
             offset: 0,
             limit: 50,
+            known_revision: None,
         }
     }
 }
@@ -282,6 +285,24 @@ async fn source_revision(
             .map_err(|_| LibraryError::database())?;
     }
     Ok(Revision { local, remote })
+}
+
+async fn finish_group_read(
+    connection: sqlx::Transaction<'_, Sqlite>,
+    jellyfin: &JellyfinState,
+    access: Option<&GroupCatalogAccess>,
+) -> Result<(), LibraryError> {
+    connection
+        .commit()
+        .await
+        .map_err(|_| LibraryError::database())?;
+    if let Some(access) = access {
+        jellyfin
+            .check_group_catalog_access(access)
+            .await
+            .map_err(|_| LibraryError::stale_cursor())?;
+    }
+    Ok(())
 }
 
 async fn search_hits(
@@ -721,7 +742,7 @@ impl LibraryState {
         jellyfin: &JellyfinState,
         mut query: GroupedQuery,
         mobile: bool,
-    ) -> Result<GroupedPage, LibraryError> {
+    ) -> Result<Option<GroupedPage>, LibraryError> {
         if query.source_ids.len() > MAX_SOURCES
             || query.q.chars().count() > 256
             || query.source_ids.iter().any(|id| id.len() > 104)
@@ -757,6 +778,16 @@ impl LibraryState {
             .await
             .map_err(|_| LibraryError::database())?;
         let revision = source_revision(&mut connection, local, access.as_ref()).await?;
+        let page_revision = revision.key() * 2 + i64::from(query.collapse);
+        let indexing = access
+            .as_ref()
+            .is_some_and(|a| a.sources.len() > revision.remote.len());
+        let source_unavailable =
+            !remote.is_empty() && access.as_ref().is_none_or(|a| a.unavailable);
+        if query.known_revision == Some(page_revision) && !indexing && !source_unavailable {
+            finish_group_read(connection, jellyfin, access.as_ref()).await?;
+            return Ok(None);
+        }
         let index = {
             let mut catalog = self.catalog_groups.0.lock().await;
             match catalog.iter().find(|(key, _)| &revision == key) {
@@ -866,27 +897,16 @@ impl LibraryState {
                 }
             });
         }
-        connection
-            .commit()
-            .await
-            .map_err(|_| LibraryError::database())?;
-        if let Some(access) = &access {
-            jellyfin
-                .check_group_catalog_access(access)
-                .await
-                .map_err(|_| LibraryError::stale_cursor())?;
-        }
-        let groups = access.as_ref().map(|access| access.sources.len());
-        Ok(GroupedPage {
+        finish_group_read(connection, jellyfin, access.as_ref()).await?;
+        Ok(Some(GroupedPage {
             items,
             total,
-            revision: revision.key() * 2 + i64::from(query.collapse),
-            indexing: groups.is_some_and(|count| count > revision.remote.len()),
-            source_unavailable: !remote.is_empty()
-                && access.as_ref().is_none_or(|access| access.unavailable),
+            revision: page_revision,
+            indexing,
+            source_unavailable,
             collapse: query.collapse,
             collection: ordered.heading.clone(),
-        })
+        }))
     }
 }
 
@@ -895,9 +915,13 @@ pub(crate) async fn query_grouped_catalog(
     library: tauri::State<'_, LibraryState>,
     jellyfin: tauri::State<'_, JellyfinState>,
     assets: tauri::State<'_, PlaybackAssetServer>,
-    query: GroupedQuery,
-) -> Result<GroupedPage, LibraryError> {
-    let mut page = library.grouped_catalog(&jellyfin, query, false).await?;
+    mut query: GroupedQuery,
+    known_revision: Option<i64>,
+) -> Result<Option<GroupedPage>, LibraryError> {
+    query.known_revision = known_revision;
+    let Some(mut page) = library.grouped_catalog(&jellyfin, query, false).await? else {
+        return Ok(None);
+    };
     for item in &mut page.items {
         match item {
             GroupedItem::Tracks {
@@ -914,7 +938,7 @@ pub(crate) async fn query_grouped_catalog(
             _ => {}
         }
     }
-    Ok(page)
+    Ok(Some(page))
 }
 
 #[cfg(test)]

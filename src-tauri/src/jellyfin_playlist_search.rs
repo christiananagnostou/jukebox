@@ -1,7 +1,9 @@
 use super::{
     index, playlist_id, JellyfinError, JellyfinPlaylistSummary, JellyfinState, Session, TrackRead,
 };
-use crate::jellyfin::{valid_id, MusicLibrary, MAX_CONCURRENT_LOOKUPS, MAX_TRACK_LOOKUP};
+use crate::jellyfin::{
+    catalog::PlaylistSearch, valid_id, MusicLibrary, MAX_CONCURRENT_LOOKUPS, MAX_TRACK_LOOKUP,
+};
 use crate::playback::MAX_CONTEXT_TRACKS;
 use futures_util::{stream, StreamExt};
 use serde::Serialize;
@@ -178,20 +180,16 @@ impl JellyfinState {
             .filter(|id| valid_id(id))
             .collect();
         let sources: Vec<_> = roots.iter().map(|r| r.source_id.as_str()).collect();
-        let indexed = match &self.catalog {
+        let PlaylistSearch {
+            mut matches,
+            mut missing,
+        } = match &self.catalog {
             Some(catalog) => catalog.playlist_search(&sources, &wanted, q).await?,
-            None => HashMap::new(),
+            None => PlaylistSearch {
+                missing: wanted.iter().map(|id| (*id).to_owned()).collect(),
+                ..Default::default()
+            },
         };
-        let mut matches: HashMap<&str, String> = indexed
-            .iter()
-            .filter(|(_, (_, hit))| *hit)
-            .map(|(raw, (id, _))| (raw.as_str(), id.clone()))
-            .collect();
-        let mut unknown: HashSet<_> = wanted
-            .iter()
-            .copied()
-            .filter(|id| !indexed.contains_key(*id))
-            .collect();
         let search = &session.catalog_access.playlists;
         let terms: Vec<_> = crate::library::search_terms(q)
             .into_iter()
@@ -211,12 +209,12 @@ impl JellyfinState {
         };
         {
             let known = search.supplemental.read().await;
-            unknown.retain(|raw| {
+            missing.retain(|raw| {
                 for root in &roots {
                     let id = session.identity(&root.id, raw);
                     if let Some(tags) = known.get(&id) {
                         if accepts(tags) {
-                            matches.insert(raw, id);
+                            matches.insert(raw.clone(), id);
                         }
                         return false;
                     }
@@ -227,13 +225,12 @@ impl JellyfinState {
         let mut incomplete = orders.values().any(Option::is_none);
         // A cold search can report partial results until the background catalog publishes.
         // Typing in a large playlist must never schedule a metadata read for every member.
-        if unknown.len() > MAX_TRACK_LOOKUP * MAX_CONCURRENT_LOOKUPS {
+        if missing.len() > MAX_TRACK_LOOKUP * MAX_CONCURRENT_LOOKUPS {
             incomplete = true;
         } else {
-            let missing: Vec<_> = unknown.into_iter().collect();
-            let batches: Vec<Vec<String>> = missing
+            let batches: Vec<_> = missing
                 .chunks(MAX_TRACK_LOOKUP)
-                .map(|batch| batch.iter().map(|id| (*id).to_owned()).collect())
+                .map(<[String]>::to_vec)
                 .collect();
             let mut reads = stream::iter(batches)
                 .map(|batch| {
@@ -266,10 +263,8 @@ impl JellyfinState {
                         let mut tags =
                             words(&format!("{} {} {}", song.name, song.artist, song.album));
                         tags.extend(song.artists.iter().flat_map(|credit| words(&credit.name)));
-                        if accepts(&tags) {
-                            if let Some(&key) = wanted.get(raw.as_str()) {
-                                matches.insert(key, entry.id.clone());
-                            }
+                        if accepts(&tags) && wanted.contains(raw.as_str()) {
+                            matches.insert(raw, entry.id.clone());
                         }
                         if known.len() < MAX_CONTEXT_TRACKS {
                             known.insert(entry.id, tags);
