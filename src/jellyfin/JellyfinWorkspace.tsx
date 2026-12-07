@@ -13,7 +13,7 @@ import { Link, useLocation, useNavigate } from '@builder.io/qwik-city'
 import { AlbumCard, AlbumCardPlaceholder } from '~/components/library/AlbumCard'
 import { AlbumGrid } from '~/components/library/AlbumGrid'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
-import { BrowseRow, BROWSE_ROW_HEIGHT } from '~/components/library/BrowseRow'
+import { ArtistRow, ARTIST_ROW_HEIGHT } from '~/components/library/ArtistRow'
 import { ArtistViewToggle, CollectionPlay } from '~/components/library/CollectionControls'
 import { JellyfinSongTable } from '~/components/library/JellyfinSongTable'
 import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
@@ -28,7 +28,6 @@ import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { captureCatalogContinuation } from '~/services/catalog-continuation'
 import {
   jellyfinError,
-  jellyfinItemId,
   jellyfinBrowseCache,
   jellyfinLibraries,
   jellyfinSong,
@@ -334,9 +333,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           $(async (signal: AbortSignal) => {
             const cancelled = () => signal.aborted || playbackGeneration.value !== request
             const seed = await loadJellyfinAlbum(
-              library,
-              album,
-              collection?.artwork || '',
+              { id: albumId, artwork: collection?.artwork },
               queryPlaybackPage,
               cancelled,
               item.id
@@ -354,7 +351,14 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
           jellyfinSong(song)
         )
         if (songs[slot]?.id !== item.id) return
-        const query = { library, kind: 'tracks' as const, album: '', artist: state.artist, search: state.search }
+        const query = {
+          library,
+          sourceId: parseJellyfinId(state.destination?.id)?.sourceId,
+          kind: 'tracks' as const,
+          album: '',
+          artist: state.artist,
+          search: state.search,
+        }
         const continuation = captureCatalogContinuation(
           { kind: 'jellyfin', query, revision: catalog.revision || undefined },
           catalog.total,
@@ -375,7 +379,14 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     if (artist?.kind !== 'artists') return
     const request = ++playbackGeneration.value
     state.playbackError = ''
-    const query = { library: state.library, kind: 'tracks' as const, album: '', artist: state.artist, search: '' }
+    const query = {
+      library: state.library,
+      sourceId: parseJellyfinId(artist.id)?.sourceId,
+      kind: 'tracks' as const,
+      album: '',
+      artist: state.artist,
+      search: '',
+    }
     try {
       await actions.playSelection(
         $(async (signal: AbortSignal) => {
@@ -402,20 +413,13 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
   })
   const playAlbum = $(async (item: JellyfinItem) => {
     const request = ++playbackGeneration.value
-    const library = state.library
     state.pendingAlbum = item.id
     state.playbackError = ''
     try {
       await actions.playSelection(
         $(async (signal: AbortSignal) => {
           const cancelled = () => signal.aborted || playbackGeneration.value !== request
-          const seed = await loadJellyfinAlbum(
-            library,
-            jellyfinItemId(item.id),
-            item.artwork || '',
-            queryPlaybackPage,
-            cancelled
-          )
+          const seed = await loadJellyfinAlbum(item, queryPlaybackPage, cancelled)
           if (cancelled() || !seed) return
           return { ...seed, source: { kind: 'album', label: item.name, jellyfinCollectionId: item.id } }
         })
@@ -698,7 +702,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                 <VirtualList
                   key={state.viewKey}
                   numItems={catalog.total}
-                  itemHeight={BROWSE_ROW_HEIGHT}
+                  itemHeight={ARTIST_ROW_HEIGHT}
                   initialScrollTop={state.restoreTop}
                   onScrollPositionChange={rememberScroll}
                   onRangeChange={loadRange}
@@ -707,11 +711,10 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                     const destination = jellyfinDestination('artist', artist?.id)
                     if (!artist || !destination) return <div style={style} />
                     return (
-                      <BrowseRow
+                      <ArtistRow
                         key={artist.id}
                         style={style}
                         label={artist.name}
-                        ariaLabel={`Open artist ${artist.name}`}
                         source="jellyfin"
                         href={libraryDestinationHref(destination)}
                       />

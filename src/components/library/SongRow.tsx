@@ -2,9 +2,7 @@ import { component$, Slot, useComputed$, useContext, type QRL } from '@builder.i
 
 import type { ListItemStyle, Song } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/identity.js'
-import type { CatalogCopy } from '~/services/catalog-groups'
 import { artistCredits, trackMetadataDestinations, type GroupDestination } from '~/services/library-destination'
-import type { MusicSource } from '~/services/music-sources'
 
 import { PlaybackIndicator } from '../Shared/PlaybackIndicator'
 import { Star0 } from '../svg/Star0'
@@ -13,7 +11,6 @@ import { Star2 } from '../svg/Star2'
 import { ArtistCredits } from './ArtistCredits'
 import { VisibleSongColumns } from './column-settings'
 import { songDuration } from './columns'
-import { CopyChoices } from './CopyChoices'
 import MetadataLink from './MetadataLink'
 import { TrackSourceIcon } from './MusicSourceIcon'
 import { SONG_ROW_HEIGHT } from './SongTable'
@@ -42,10 +39,8 @@ interface SongRowProps {
   onRate$?: QRL<(rating: Song['favorRating']) => void>
   onQueue$?: QRL<() => void>
   playingSourceId?: string
-  copies?: { origins: CatalogCopy[]; sources: MusicSource[] }
   artistDestination?: GroupDestination
   albumDestination?: GroupDestination
-  onPlayCopy$?: QRL<(copy: CatalogCopy) => void>
 }
 
 export const SongRow = component$<SongRowProps>(
@@ -60,10 +55,8 @@ export const SongRow = component$<SongRowProps>(
     onRate$,
     onQueue$,
     playingSourceId,
-    copies,
     artistDestination,
     albumDestination,
-    onPlayCopy$,
   }) => {
     const columns = useContext(VisibleSongColumns)
     const openMenu = useContext(TrackMenu)
@@ -148,9 +141,7 @@ export const SongRow = component$<SongRowProps>(
                 '–'
               ))}
             {(column === 'history' || column === 'manage') && <Slot />}
-            {column === 'title' && copies && copies.origins.length > 1 && (
-              <CopyChoices name={song.title} copies={copies.origins} sources={copies.sources} onPlay$={onPlayCopy$} />
-            )}
+            {column === 'title' && <Slot name="copies" />}
           </span>
         ))}
       </div>

@@ -629,10 +629,6 @@ body {
 }
 
 .library-browse-row[data-selected='true'] {
-  background: color-mix(in srgb, var(--app-accent) 8%, transparent);
-}
-
-.library-browse-row[data-cursor='true'] {
   background: var(--app-row-selected);
 }
 

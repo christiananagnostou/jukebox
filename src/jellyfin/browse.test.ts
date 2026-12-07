@@ -5,6 +5,7 @@ import type { JellyfinDestination } from '~/services/library-destination'
 
 import { applyBrowseSearch, JellyfinBrowseCache, jellyfinPageFetcher } from './browse'
 import type { JellyfinItem, JellyfinQuery } from './model'
+import { loadJellyfinAlbum } from './playback'
 
 const context = () => ({
   library: 'music',
@@ -178,6 +179,31 @@ describe('Jellyfin browse cache', () => {
     const { library, kind, search, album, artist } = scope
     return { library, kind, search, album, artist, offset: 0, limit: 100 }
   }
+
+  it('shares the prefetched page with browsing and playback within each account', async () => {
+    for (const revision of [undefined, 3]) {
+      const accounts = ['a'.repeat(32), 'b'.repeat(32)]
+      const fetch = vi.fn(async (q: JellyfinQuery) => ({
+        items: [{ ...(await fixtureCollection(album)), kind: 'tracks' as const, id: q.sourceId + '_cc' }],
+        total: 1,
+        revision,
+      }))
+      const cache = new JellyfinBrowseCache(fetch, fixtureCollection)
+      for (const account of accounts) {
+        const sourceId = `jf_${account}_a1`
+        const destination = { ...album, id: sourceId + '_ab01' }
+        await cache.prefetch(destination)
+        const scope = { library: 'a1', kind: 'tracks' as const, search: '', album: 'ab01', artist: '', destination }
+        const fetchPage = (query: JellyfinQuery) => cache.load(query)
+        const visible = await jellyfinPageFetcher(scope, fetchPage)({ direction: 'asc', offset: 0, limit: 100, q: '' })
+        const seed = await loadJellyfinAlbum(destination, fetchPage)
+        expect(seed?.songs[0].id).toBe(sourceId + '_cc')
+        expect(visible.items).toBe(cache.snapshot(scope)?.pages['0'])
+        expect(fetch).toHaveBeenLastCalledWith(expect.objectContaining({ sourceId }))
+      }
+      expect(fetch).toHaveBeenCalledTimes(accounts.length)
+    }
+  })
 
   it('coalesces concurrent reads and restores tabs without crossing search or library scope', async () => {
     const fetch = vi.fn(fixturePage)

@@ -14,6 +14,7 @@ import { AGGREGATE_PAGE_SIZE, aggregateItemAt } from '~/services/library-client'
 import { updateFavoriteRating } from '~/services/library-db'
 
 import type { ArtistView } from './CollectionControls'
+import { CopyChoices } from './CopyChoices'
 import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
@@ -102,13 +103,10 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
         {props.collection ? (
           <GroupedCollectionHeader
             collection={props.collection}
-            revision={state.revision}
-            heading={state.metadata?.collection}
+            state={state}
             query={query.value}
             sources={sources.value}
-            count={count.value}
             artwork={headingArtwork.value}
-            loading={state.status === 'loading'}
             onPlayFromStart$={
               state.status === 'ready' && !state.metadata?.query.q && aggregateItemAt(state, 0)
                 ? $(() => play(0))
@@ -120,16 +118,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
           <PageToolbar title="Songs" items={state.metadata ? { count: count.value, unit: 'song' } : undefined} />
         )}
         {!props.collection && <LibraryScopeNotice />}
-        <GroupedCatalogFeedback
-          error={state.error}
-          onRetry$={refresh}
-          pending={state.status === 'loading'}
-          indexing={state.indexing}
-          unavailable={state.metadata?.sourceUnavailable}
-          count={count.value}
-          noun="songs"
-          search={query.value.q}
-        />
+        <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
         {actionError.value && (
           <p role="status" class="songs-preference-error">
             {actionError.value}
@@ -149,7 +138,6 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             return (
               <SongRow
                 key={song.id}
-                copies={{ origins: row.copies, sources: sources.value }}
                 artistDestination={row.artistId ? { kind: 'artist', group: row.artistId } : undefined}
                 albumDestination={
                   row.albumId ? { kind: 'album', group: row.albumId, copyId: row.albumCopyId ?? undefined } : undefined
@@ -160,17 +148,26 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
                 selected={cursor.value === index}
                 playing={playing}
                 playingSourceId={playing ? store.playback.current?.id : undefined}
-                onPlayCopy$={$(async (copy: CatalogCopy) => {
-                  await select(index)
-                  await play(index, song.id, copy)
-                })}
                 onPlay$={$(async () => {
                   await select(index)
                   await play(index, song.id)
                 })}
                 onQueue$={$(() => enqueue(index, song.id))}
                 onRate$={parseJellyfinId(song.id) ? undefined : $((rating) => rate(song, rating))}
-              />
+              >
+                {row.copies.length > 1 && (
+                  <CopyChoices
+                    q:slot="copies"
+                    name={song.title}
+                    copies={row.copies}
+                    sources={sources.value}
+                    onPlay$={$(async (copy) => {
+                      await select(index)
+                      await play(index, song.id, copy)
+                    })}
+                  />
+                )}
+              </SongRow>
             )
           })}
         />

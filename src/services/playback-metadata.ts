@@ -1,8 +1,10 @@
 import type { PlaybackTrackView, Song, TrackUnavailableReason } from '~/App'
-import { parseJellyfinId } from '~/jellyfin/model'
+import { jellyfinSong, parseJellyfinId } from '~/jellyfin/model'
+import { jellyfinResolveTracks } from '~/services/jellyfin'
+import { resolvePlaybackTracks } from '~/services/library-client'
 import { readyPlaybackTrack } from '~/services/playback-view'
 
-export type ResolvePlaybackTracks = (trackIds: string[]) => Promise<Song[]>
+type ResolvePlaybackTracks = (trackIds: string[]) => Promise<Song[]>
 
 // Matches the native Jellyfin lookup limit. Local lookup applies its own SQL batch limit.
 export const REMOTE_PLAYBACK_BATCH_SIZE = 32
@@ -30,8 +32,9 @@ export class PlaybackMetadata {
   private readonly inFlight = new Map<string, Promise<void>>()
 
   constructor(
-    private readonly lookupLocal: ResolvePlaybackTracks,
-    private readonly lookupRemote: ResolvePlaybackTracks
+    private readonly lookupLocal: ResolvePlaybackTracks = resolvePlaybackTracks,
+    private readonly lookupRemote: ResolvePlaybackTracks = async (ids) =>
+      (await jellyfinResolveTracks(ids)).map((item) => jellyfinSong(item))
   ) {}
 
   get(id: string): PlaybackTrackView {

@@ -16,7 +16,6 @@ import type { ListItemStyle } from '~/App'
 import { computeVirtualRange, scrollTopForVirtualRow } from './virtual-range'
 
 type Props = {
-  listWrapClass?: string
   numItems: number
   stickyHeaderHeight?: number
   itemHeight: number
@@ -104,7 +103,7 @@ export default component$((props: Props) => {
           <Slot name="header" />
         </div>
       )}
-      <div class={['inner relative', props.listWrapClass]} style={{ height: `${innerHeight.value}px` }}>
+      <div class="inner relative" style={{ height: `${innerHeight.value}px` }}>
         {visibleIndexes.value.map((index) =>
           props.renderItem(
             {

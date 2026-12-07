@@ -28,6 +28,7 @@ enum ReferenceAlbums {
 #[test]
 #[ignore = "opt-in 100k-track grouped catalog benchmark; run with --release --ignored --nocapture"]
 fn grouped_100k_library_performance() {
+    const PAGE_SAMPLES: usize = 200;
     tauri::async_runtime::block_on(async {
         for layout in [ReferenceAlbums::MixedTrackYears, ReferenceAlbums::Complete] {
             let (_directory, pool, _) = reference_fixture(layout).await;
@@ -64,10 +65,10 @@ fn grouped_100k_library_performance() {
                     _ => REFERENCE_TRACKS as u32,
                 };
                 assert_eq!(first["total"], total);
-                let mut samples = Vec::with_capacity(QUERY_SAMPLES);
-                for position in 0..QUERY_SAMPLES {
+                let mut samples = Vec::with_capacity(PAGE_SAMPLES);
+                for position in 0..PAGE_SAMPLES {
                     let offset =
-                        (total - query.limit) * position as u32 / (QUERY_SAMPLES as u32 - 1);
+                        (total - query.limit) * position as u32 / (PAGE_SAMPLES as u32 - 1);
                     let start = Instant::now();
                     let page = library
                         .grouped_catalog(
@@ -93,7 +94,7 @@ fn grouped_100k_library_performance() {
                     }
                 }
                 samples.sort_unstable();
-                let p95 = samples[QUERY_SAMPLES * 95 / 100 - 1];
+                let p95 = samples[PAGE_SAMPLES * 95 / 100 - 1];
                 println!("grouped_100k layout={layout:?} view={view:?} search={search:?} cold_scope={scope_cold} first={first_page:?} warm_page_p95={p95:?}");
                 if scope_cold {
                     assert!(

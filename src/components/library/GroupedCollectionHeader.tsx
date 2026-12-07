@@ -3,8 +3,9 @@ import { Link } from '@builder.io/qwik-city'
 
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { MusicNote } from '~/components/svg/MusicNote'
+import type { GroupedCatalogState } from '~/hooks/useGroupedCatalog'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import type { GroupCollection, GroupHeading, GroupQuery } from '~/services/catalog-groups'
+import type { GroupCollection, GroupQuery } from '~/services/catalog-groups'
 import { firstGroupedPlaybackWindow, prepareGroupedPlayback } from '~/services/grouped-playback'
 import { libraryDestinationHref } from '~/services/library-destination'
 import type { MusicSource } from '~/services/music-sources'
@@ -15,13 +16,10 @@ import { MusicSourceIcon } from './MusicSourceIcon'
 
 export const GroupedCollectionHeader = component$<{
   collection: GroupCollection
-  heading?: GroupHeading | null
+  state: Pick<GroupedCatalogState, 'revision' | 'status' | 'total' | 'metadata'>
   query: GroupQuery
-  count: number
-  revision: number
   sources: MusicSource[]
   artwork?: string
-  loading: boolean
   onPlayFromStart$?: QRL<() => void>
   onView$?: QRL<(view: ArtistView) => void>
 }>((props) => {
@@ -31,7 +29,7 @@ export const GroupedCollectionHeader = component$<{
   const prepareFirst = $(() => {
     const key = JSON.stringify([
       props.query,
-      props.revision,
+      props.state.revision,
       store.musicSources.jellyfin.generation,
       store.libraryCatalog.refreshKey,
     ])
@@ -45,13 +43,14 @@ export const GroupedCollectionHeader = component$<{
     return page
   })
   const playbackError = useSignal('')
+  const heading = props.state.metadata?.collection
   const album = props.collection.kind === 'album'
-  const name = props.heading?.name || (album ? 'Album' : 'Artist')
-  const artistId = props.heading?.artistId
+  const name = heading?.name || (album ? 'Album' : 'Artist')
+  const artistId = heading?.artistId
   const artistHref = artistId ? libraryDestinationHref({ kind: 'artist', group: artistId }) : undefined
   const browseHref = album ? '/albums/' : '/artists/'
   const copyId = props.collection.kind === 'album' ? props.collection.copyId : undefined
-  const exactCopy = props.heading?.copies.find((copy) => copy.id === copyId)
+  const exactCopy = heading?.copies.find((copy) => copy.id === copyId)
   const play = $(async () => {
     playbackError.value = ''
     try {
@@ -86,18 +85,18 @@ export const GroupedCollectionHeader = component$<{
             <span aria-current="page">{name}</span>
           </nav>
           {album &&
-            props.heading?.artist &&
+            heading?.artist &&
             (artistHref ? (
               <Link class="focused-collection-artist" href={artistHref}>
-                {props.heading.artist}
+                {heading.artist}
               </Link>
             ) : (
-              <span class="focused-collection-artist">{props.heading.artist}</span>
+              <span class="focused-collection-artist">{heading.artist}</span>
             ))}
           <p class="focused-collection-count">
-            {props.loading
+            {props.state.status === 'loading'
               ? ''
-              : `${props.count.toLocaleString()} ${props.query.view === 'albums' ? 'albums' : props.count === 1 ? 'track' : 'tracks'}`}
+              : `${props.state.total.toLocaleString()} ${props.query.view === 'albums' ? 'albums' : props.state.total === 1 ? 'track' : 'tracks'}`}
             {exactCopy && <MusicSourceIcon kind={exactCopy.sourceId === 'local' ? 'local' : 'jellyfin'} />}
           </p>
         </div>
@@ -105,17 +104,17 @@ export const GroupedCollectionHeader = component$<{
           {!album && props.onView$ && (
             <ArtistViewToggle view={props.query.view === 'albums' ? 'albums' : 'tracks'} onView$={props.onView$} />
           )}
-          {album && props.heading && props.heading.copies.length > 1 && (
+          {album && heading && heading.copies.length > 1 && (
             <CopyChoices
               name={name}
-              copies={props.heading.copies}
+              copies={heading.copies}
               sources={props.sources}
               album={{ kind: 'album', group: props.collection.id }}
             />
           )}
           <CollectionPlay
             label={album ? 'Play album' : 'Play all tracks'}
-            disabled={!props.heading}
+            disabled={!heading}
             onPlay$={play}
             onPrepare$={
               props.onPlayFromStart$

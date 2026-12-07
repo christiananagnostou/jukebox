@@ -33,11 +33,13 @@ interface PageMetadata {
   query: GroupQuery
 }
 
+export type GroupedCatalogState = AggregateCatalogState<GroupItem, PageMetadata>
+
 export function useGroupedCatalog(options: { view: GroupView; collection?: GroupCollection }) {
   const store = useContext(StoreContext)
   const { term } = useLibrarySearch()
   const detailSearch = useSignal('')
-  const state = useStore<AggregateCatalogState<GroupItem, PageMetadata>>({
+  const state = useStore<GroupedCatalogState>({
     pages: {},
     error: '',
     total: 0,
