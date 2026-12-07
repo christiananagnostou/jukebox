@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { readCatalogContinuation } from '~/services/catalog-continuation'
+
 import type { JellyfinItem, JellyfinQuery } from './model'
 import { loadJellyfinAlbum } from './playback'
 
@@ -12,71 +14,90 @@ const track = (index: number): JellyfinItem => ({
   duration: '2:00',
   trackNumber: index + 1,
 })
+const reader = (total: number) =>
+  vi.fn(async ({ offset, limit }: JellyfinQuery) => ({
+    total,
+    revision: 3,
+    items: Array.from({ length: Math.min(limit, total - offset) }, (_, i) => track(offset + i)),
+  }))
 
-describe('complete Jellyfin album playback', () => {
-  it('loads every track across windows in server order with the shared album artwork', async () => {
-    const fetch = vi.fn(async ({ offset, limit }: JellyfinQuery) => ({
-      total: 205,
-      items: Array.from({ length: Math.min(limit, 205 - offset) }, (_, i) => track(offset + i)),
-    }))
-    const songs = await loadJellyfinAlbum('a1', 'ab', 'synthetic-cover', fetch)
-    expect(songs).toHaveLength(205)
-    expect(songs.map((song) => song.title)).toEqual(Array.from({ length: 205 }, (_, i) => `Track ${i}`))
-    expect(songs.every((song) => song.visualsPath === 'synthetic-cover')).toBe(true)
-    expect(fetch.mock.calls.map(([query]) => query.offset)).toEqual([0, 100, 200])
-    // Compilation albums must include every artist, and ignore browse search filters.
-    for (const [query] of fetch.mock.calls)
-      expect(query).toMatchObject({ library: 'a1', album: 'ab', kind: 'tracks', search: '', artist: '', limit: 100 })
+describe('Jellyfin album playback', () => {
+  it('reads only through the selected track and continues the exact unfiltered order, including compilation artists', async () => {
+    for (const total of [1, 31, 99, 100, 101, 199, 200, 205, 305])
+      for (const index of new Set([0, Math.floor(total / 2), total - 1])) {
+        const fetch = reader(total)
+        const seed = (await loadJellyfinAlbum('a1', 'ab', 'cover', fetch, () => false, track(index).id, 'source'))!
+        expect(seed.index).toBe(index)
+        expect(fetch).toHaveBeenCalledTimes(1 + Math.floor(index / 100))
+        expect(seed.songs.every((song) => song.visualsPath === 'cover')).toBe(true)
+        const order = seed.songs.map((song) => song.id)
+        let next = seed.continuation
+        while (next) {
+          const page = await readCatalogContinuation(next, order.length, { readJellyfin: fetch })
+          if (page.state !== 'page') throw new Error('Missing album page')
+          order.push(...page.songs.map((song) => song.id))
+          next = page.next
+        }
+        expect(order).toEqual(Array.from({ length: total }, (_, i) => track(i).id))
+        for (const [query] of fetch.mock.calls)
+          expect(query).toMatchObject({
+            library: 'a1',
+            sourceId: 'source',
+            album: 'ab',
+            artist: '',
+            search: '',
+            kind: 'tracks',
+          })
+      }
   })
-
-  it('handles empty albums and refuses incomplete or repeating results', async () => {
-    expect(await loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [], total: 0 }))).toEqual([])
-    await expect(loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [], total: 1 }))).rejects.toThrow(
-      'complete album'
+  it('starts Play album with one page, uses a track cover when needed, and rejects a missing selection', async () => {
+    const fetch = reader(305)
+    const seed = await loadJellyfinAlbum('a1', 'ab', 'cover', fetch)
+    expect(seed).toMatchObject({ index: 0, continuation: { offset: 100, total: 305 } })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    const item = { ...track(0), artwork: 'track-cover' }
+    expect(
+      (await loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [item], total: 1 })))?.songs[0].visualsPath
+    ).toBe(item.artwork)
+    await expect(loadJellyfinAlbum('a1', 'ab', '', reader(3), () => false, 'missing')).rejects.toThrow(
+      'no longer in the album'
     )
-    await expect(loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [track(0)], total: 2 }))).rejects.toThrow(
-      'changed'
-    )
   })
-
-  it('uses a track cover when the album has no artwork', async () => {
-    const item = { ...track(0), artwork: 'synthetic-track-cover' }
-    const songs = await loadJellyfinAlbum('a1', 'ab', '', async () => ({ items: [item], total: 1 }))
-    expect(songs[0].visualsPath).toBe(item.artwork)
-  })
-
-  it('refuses a changed total, an overfilled page, or an album beyond the native context bound', async () => {
-    for (const total of [1, 3]) {
-      const read = vi
-        .fn()
-        .mockResolvedValueOnce({ items: [track(0)], total: 2, revision: 5 })
-        .mockResolvedValueOnce({ items: [track(1)], total, revision: 5 })
-      await expect(loadJellyfinAlbum('a1', 'ab', '', read)).rejects.toThrow('changed')
-      expect(read).toHaveBeenCalledTimes(2)
+  it('rejects empty, incomplete, duplicate, oversized and changing album orders', async () => {
+    await expect(loadJellyfinAlbum('a1', 'ab', '', reader(0))).rejects.toThrow('no playable')
+    await expect(loadJellyfinAlbum('a1', 'ab', '', reader(10001))).rejects.toThrow('10,000')
+    for (const page of [
+      { items: [track(0)], total: 2 },
+      { items: [track(0), track(0)], total: 2 },
+      { items: [track(0)], total: 0 },
+    ])
+      await expect(loadJellyfinAlbum('a1', 'ab', '', async () => page)).rejects.toThrow('changed')
+    for (const patch of [{ total: 103 }, { revision: 4 }]) {
+      const fetch = reader(102)
+      await expect(
+        loadJellyfinAlbum(
+          'a1',
+          'ab',
+          '',
+          async (q) => ({ ...(await fetch(q)), ...(q.offset && patch) }),
+          () => false,
+          track(101).id
+        )
+      ).rejects.toThrow('changed')
     }
-    const impossible = vi.fn(async () => ({ items: [track(0), track(1)], total: 1 }))
-    await expect(loadJellyfinAlbum('a1', 'ab', '', impossible)).rejects.toThrow('changed')
-    const oversized = vi.fn(async () => ({ items: [track(0)], total: 10_001 }))
-    await expect(loadJellyfinAlbum('a1', 'ab', '', oversized)).rejects.toThrow('10,000')
-    expect(oversized).toHaveBeenCalledTimes(1)
   })
-
-  it('does not start stale playback when another selection supersedes an in-flight request', async () => {
+  it('cancels superseded reads and reports invalid context and server errors', async () => {
     let cancelled = false
     const fetch = vi.fn(async () => {
       cancelled = true
       return { items: [track(0)], total: 1 }
     })
-    expect(await loadJellyfinAlbum('a1', 'ab', '', fetch, () => cancelled)).toEqual([])
-    expect(fetch).toHaveBeenCalledTimes(1)
-  })
-
-  it('rejects invalid context before any requests and propagates recoverable errors', async () => {
-    const fetch = vi.fn(async () => {
-      throw new Error('Connection ended. Sign in again.')
+    expect(await loadJellyfinAlbum('a1', 'ab', '', fetch, () => cancelled)).toBeUndefined()
+    const failed = vi.fn(async () => {
+      throw new Error('Sign in again.')
     })
-    await expect(loadJellyfinAlbum('', 'ab', '', fetch)).rejects.toThrow('no longer available')
-    expect(fetch).not.toHaveBeenCalled()
-    await expect(loadJellyfinAlbum('a1', 'ab', '', fetch)).rejects.toThrow('Sign in again')
+    await expect(loadJellyfinAlbum('', 'ab', '', failed)).rejects.toThrow('no longer available')
+    expect(failed).not.toHaveBeenCalled()
+    await expect(loadJellyfinAlbum('a1', 'ab', '', failed)).rejects.toThrow('Sign in again')
   })
 })

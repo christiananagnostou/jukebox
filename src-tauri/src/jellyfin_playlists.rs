@@ -61,7 +61,7 @@ struct ServerPlaylistEntry {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-enum PlaylistEntry {
+pub enum PlaylistEntry {
     Playable {
         track_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +78,19 @@ pub struct JellyfinPlaylistDetail {
     entries: Vec<PlaylistEntry>,
     revision: String,
     tracks: HashMap<String, MusicItem>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PlaylistRead {
+    Complete {
+        detail: JellyfinPlaylistDetail,
+    },
+    Page {
+        total: usize,
+        entries: Vec<PlaylistEntry>,
+        tracks: HashMap<String, MusicItem>,
+    },
 }
 
 fn playlist_id<'a>(session: &Session, id: &'a str) -> Result<&'a str, JellyfinError> {
@@ -125,13 +138,15 @@ impl JellyfinState {
         &self,
         session: &Session,
         item: &str,
+        offset: usize,
+        limit: usize,
     ) -> Result<ServerPlaylistItems, JellyfinError> {
         let request = session
             .request(&format!("Playlists/{item}/Items"))?
             .query(&[
                 ("UserId", session.user.as_str()),
-                ("StartIndex", "0"),
-                ("Limit", &(MAX_CONTEXT_TRACKS + 1).to_string()),
+                ("StartIndex", &offset.to_string()),
+                ("Limit", &limit.to_string()),
                 ("EnableImages", "false"),
                 ("EnableUserData", "false"),
             ]);
@@ -146,10 +161,10 @@ impl JellyfinState {
                 "This Jellyfin playlist exceeds Jukebox’s 10,000-item playback limit.",
             ));
         }
-        if page.items.len() != page.total_record_count {
+        if page.items.len() != limit.min(page.total_record_count.saturating_sub(offset)) {
             return Err(JellyfinError::new(
                 "playlist_changed",
-                "Jellyfin did not return the complete playlist. Reload it and try again.",
+                "Jellyfin did not return the requested entries. Reload the playlist and try again.",
             ));
         }
         Ok(page)
@@ -160,9 +175,25 @@ impl JellyfinState {
         session: &Session,
         id: &str,
     ) -> Result<JellyfinPlaylistDetail, JellyfinError> {
+        match self
+            .playlist_window(session, id, 0, MAX_CONTEXT_TRACKS + 1)
+            .await?
+        {
+            PlaylistRead::Complete { detail } => Ok(detail),
+            PlaylistRead::Page { .. } => Err(JellyfinError::invalid()),
+        }
+    }
+
+    pub(super) async fn playlist_window(
+        &self,
+        session: &Session,
+        id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<PlaylistRead, JellyfinError> {
         let item = playlist_id(session, id)?;
-        let mut page = self.playlist_entries(session, item).await?;
-        if page.items.is_empty() {
+        let mut page = self.playlist_entries(session, item, offset, limit).await?;
+        if page.total_record_count == 0 {
             // Some file playlists expose their order only through the compact manifest.
             // Those IDs identify media, so they must never become editable occurrence IDs.
             let result = tokio::select! {
@@ -176,8 +207,11 @@ impl JellyfinState {
                         "This Jellyfin playlist exceeds Jukebox’s 10,000-item playback limit.",
                     ));
                 }
+                page.total_record_count = ids.len();
                 page.items = ids
                     .into_iter()
+                    .skip(offset)
+                    .take(limit)
                     .map(|id| ServerPlaylistEntry {
                         id,
                         kind: "Audio".into(),
@@ -227,25 +261,30 @@ impl JellyfinState {
             })
             .collect::<Vec<_>>();
 
-        // Positions are distinct even when a file-backed playlist omits occurrence IDs.
-        // The revision binds those positions to the exact server order and authorized track IDs.
-        let fingerprint = serde_json::to_vec(&(id, &page.items, &entries))
-            .map_err(|_| JellyfinError::invalid())?;
-        let revision = format!("{:x}", Sha256::digest(fingerprint));
         let tracks = authorized
             .into_values()
             .map(|track| (track.id.clone(), track))
             .collect();
-        self.finish(
-            session,
-            Ok(JellyfinPlaylistDetail {
-                can_reorder,
+        let result = if offset == 0 && entries.len() == page.total_record_count {
+            // Only a complete order can identify duplicate occurrences and authorize edits.
+            let fingerprint = serde_json::to_vec(&(id, &page.items, &entries))
+                .map_err(|_| JellyfinError::invalid())?;
+            PlaylistRead::Complete {
+                detail: JellyfinPlaylistDetail {
+                    can_reorder,
+                    entries,
+                    revision: format!("{:x}", Sha256::digest(fingerprint)),
+                    tracks,
+                },
+            }
+        } else {
+            PlaylistRead::Page {
+                total: page.total_record_count,
                 entries,
-                revision,
                 tracks,
-            }),
-        )
-        .await
+            }
+        };
+        self.finish(session, Ok(result)).await
     }
 
     pub(super) async fn copy_playlist(
@@ -305,6 +344,12 @@ pub async fn list_jellyfin_playlists(
     state.visible_playlists(query).await
 }
 
+fn set_playlist_artwork(tracks: &mut HashMap<String, MusicItem>, assets: &PlaybackAssetServer) {
+    for track in tracks.values_mut() {
+        track.artwork = Some(assets.artwork_url(&track.id, None));
+    }
+}
+
 #[tauri::command]
 pub async fn get_jellyfin_playlist(
     state: tauri::State<'_, JellyfinState>,
@@ -313,10 +358,29 @@ pub async fn get_jellyfin_playlist(
 ) -> Result<JellyfinPlaylistDetail, JellyfinError> {
     let session = state.session(false).await?;
     let mut detail = state.playlist_detail(&session, &id).await?;
-    for track in detail.tracks.values_mut() {
-        track.artwork = Some(assets.artwork_url(&track.id, None));
-    }
+    set_playlist_artwork(&mut detail.tracks, &assets);
     Ok(detail)
+}
+
+#[tauri::command]
+pub async fn get_jellyfin_playlist_page(
+    state: tauri::State<'_, JellyfinState>,
+    assets: tauri::State<'_, PlaybackAssetServer>,
+    id: String,
+    offset: usize,
+    limit: usize,
+) -> Result<PlaylistRead, JellyfinError> {
+    if offset > MAX_CONTEXT_TRACKS || !(1..=MAX_LIST_PAGE as usize).contains(&limit) {
+        return Err(JellyfinError::invalid());
+    }
+    let session = state.session(false).await?;
+    let mut page = state.playlist_window(&session, &id, offset, limit).await?;
+    let tracks = match &mut page {
+        PlaylistRead::Complete { detail } => &mut detail.tracks,
+        PlaylistRead::Page { tracks, .. } => tracks,
+    };
+    set_playlist_artwork(tracks, &assets);
+    Ok(page)
 }
 
 #[tauri::command]

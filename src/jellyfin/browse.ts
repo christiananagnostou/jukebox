@@ -15,6 +15,8 @@ import {
   type JellyfinQuery,
   type JellyfinPage,
   type JellyfinPlaylistSummary,
+  type JellyfinPlaylistRead,
+  type JellyfinPlaylistDetail,
 } from './model'
 
 type BrowseScope = Omit<JellyfinQuery, 'offset' | 'limit'>
@@ -138,6 +140,8 @@ export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
   private readonly playlists: RecentReads<JellyfinPlaylistSummary[]>
+  private readonly playlistDetails: RecentReads<JellyfinPlaylistDetail>
+  private readonly playlistRows: RecentReads<JellyfinPlaylistRead>
   private readonly prefetching = new Map<string, symbol>()
 
   constructor(
@@ -148,6 +152,8 @@ export class JellyfinBrowseCache {
     this.pages = new RecentReads(MAX_CACHED_PAGES, now)
     this.collections = new RecentReads(MAX_CACHED_COLLECTIONS, now)
     this.playlists = new RecentReads(1, now)
+    this.playlistRows = new RecentReads(MAX_CACHED_PAGES, now)
+    this.playlistDetails = new RecentReads(1, now)
   }
 
   async playlistPage(
@@ -161,7 +167,29 @@ export class JellyfinBrowseCache {
     return { kind: 'live', items, itemIds: items.map(({ id }) => id), total: matches.length }
   }
 
+  playlistWindow(id: string, offset: number, limit: number, read: () => Promise<JellyfinPlaylistRead>) {
+    const detail = offset === 0 ? this.playlistDetails.get(id) : undefined
+    return detail
+      ? Promise.resolve({ kind: 'complete' as const, detail })
+      : this.playlistRows.load(`${id}:${offset}:${limit}`, read)
+  }
+
+  playlistDetail(id: string, read: () => Promise<JellyfinPlaylistDetail>) {
+    return this.playlistDetails.load(id, read)
+  }
+
+  clearPlaylistRows(id?: string): void {
+    if (id) {
+      this.playlistRows.clearMatching((key) => key.startsWith(id + ':'))
+      this.playlistDetails.clearMatching((key) => key === id)
+    } else {
+      this.playlistRows.clear()
+      this.playlistDetails.clear()
+    }
+  }
+
   clearPlaylists(): void {
+    this.clearPlaylistRows()
     this.playlists.clear()
   }
 

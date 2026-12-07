@@ -77,7 +77,10 @@ impl JellyfinState {
             }
             return Ok(ids);
         }
-        match self.playlist_entries(session, item).await {
+        match self
+            .playlist_entries(session, item, 0, MAX_CONTEXT_TRACKS + 1)
+            .await
+        {
             Ok(page)
                 if page
                     .items

@@ -227,6 +227,35 @@ describe('Jellyfin browse cache', () => {
     expect(cache.snapshot(request)).toBeUndefined()
   })
 
+  it('scopes cached playlist windows and ordered snapshots to the playlist and active session', async () => {
+    const cache = new JellyfinBrowseCache(fixturePage, fixtureCollection)
+    const slice = { kind: 'page' as const, entries: [], tracks: {}, total: 1024 }
+    const read = vi.fn(async () => slice)
+    await Promise.all([cache.playlistWindow('one', 0, 32, read), cache.playlistWindow('one', 0, 32, read)])
+    await cache.playlistWindow('two', 0, 32, read)
+    expect(read).toHaveBeenCalledTimes(2)
+    const detail = { entries: [], tracks: {}, canReorder: false, revision: 'a' }
+    await cache.playlistDetail('one', async () => detail)
+    expect(await cache.playlistWindow('one', 0, 32, read)).toEqual({ kind: 'complete', detail })
+    cache.clearPlaylistRows('one')
+    expect(await cache.playlistWindow('two', 0, 32, read)).toBe(slice)
+    expect(await cache.playlistWindow('one', 0, 32, read)).toBe(slice)
+    expect(read).toHaveBeenCalledTimes(3)
+    let resolve!: (value: typeof detail) => void
+    const pending = cache.playlistDetail(
+      'one',
+      () =>
+        new Promise((done) => {
+          resolve = done
+        })
+    )
+    cache.clear()
+    resolve(detail)
+    await pending
+    expect(await cache.playlistWindow('one', 0, 32, read)).toBe(slice)
+    expect(read).toHaveBeenCalledTimes(4)
+  })
+
   it('invalidates only the refreshed root and keeps old requests from warming it', async () => {
     for (const refreshLibrary of ['music', 'other']) {
       const request = firstPage()

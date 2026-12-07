@@ -30,6 +30,8 @@ type DesktopFixtureOptions = {
   holdPlaylistTracks?: boolean
   mixedCollections?: boolean
   holdFavoriteRating?: boolean
+  providerPlaylistSize?: number
+  albumSize?: number
   providerPlaylists?: boolean
   editableProviderPlaylist?: boolean
   loseProviderEditResponseOnce?: boolean
@@ -163,7 +165,13 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       id,
       ...audioTimeline,
       kind: 'tracks',
-      name: id === firstTrackId ? (options.groupedCopies ? 'Local Song 1' : 'Track 1') : 'Track 2',
+      name: options.providerPlaylistSize
+        ? `Entry ${parseInt(id.split('_').pop()!, 16) + 1}`
+        : id === firstTrackId
+          ? options.groupedCopies
+            ? 'Local Song 1'
+            : 'Track 1'
+          : 'Track 2',
       album: 'Album 1',
       artist: 'Artist 1',
       albumId: firstAlbumId,
@@ -175,13 +183,19 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     let copiedPlaylistName = ''
     let providerName = 'Evening mix'
     let providerRevision = 0
-    const providerEntries = [
-      { state: 'playable', trackId: firstTrackId, entryId: '100' },
-      { state: 'unsupported_media' },
-      { state: 'unavailable_track' },
-      { state: 'playable', trackId: secondTrackId, entryId: '103' },
-      { state: 'playable', trackId: firstTrackId, entryId: '104' },
-    ]
+    const providerEntries = options.providerPlaylistSize
+      ? Array.from({ length: options.providerPlaylistSize }, (_, position) => ({
+          state: 'playable',
+          trackId: jellyfinId(position.toString(16)),
+          entryId: position.toString(16),
+        }))
+      : [
+          { state: 'playable', trackId: firstTrackId, entryId: '100' },
+          { state: 'unsupported_media' },
+          { state: 'unavailable_track' },
+          { state: 'playable', trackId: secondTrackId, entryId: '103' },
+          { state: 'playable', trackId: firstTrackId, entryId: '104' },
+        ]
     const providerRevisionId = () =>
       providerRevision ? `fixture-revision-${providerRevision}` : 'fixture-playlist-revision'
     const providerTrackIds = [firstTrackId, secondTrackId, firstTrackId]
@@ -647,18 +661,22 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             ]
             return { total: list.length, items: list }
           }
-          case 'get_jellyfin_playlist':
+          case 'get_jellyfin_playlist_page':
+          case 'get_jellyfin_playlist': {
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
             if (args.id === deniedProviderPlaylistId)
               throw { code: 'access_denied', message: 'Your Jellyfin account cannot access this playlist.' }
-            return {
-              canReorder: true,
-              entries: structuredClone(providerEntries),
-              revision: providerRevisionId(),
-              tracks: Object.fromEntries(
-                providerEntries.flatMap(({ trackId }) => (trackId ? [[trackId, providerTrack(trackId)]] : []))
-              ),
-            }
+            const offset = Number(args.offset ?? 0)
+            const limit = Number(args.limit ?? providerEntries.length)
+            const entries = structuredClone(providerEntries.slice(offset, offset + limit))
+            const tracks = Object.fromEntries(
+              entries.flatMap(({ trackId }) => (trackId ? [[trackId, providerTrack(trackId)]] : []))
+            )
+            if (offset || entries.length !== providerEntries.length)
+              return { kind: 'page', total: providerEntries.length, entries, tracks }
+            const detail = { canReorder: true, entries, revision: providerRevisionId(), tracks }
+            return command === 'get_jellyfin_playlist_page' ? { kind: 'complete', detail } : detail
+          }
           case 'get_jellyfin_playlist_edit_access':
             if (args.id !== providerPlaylistId) throw { code: 'access_denied' }
             return { name: providerName, canEdit: Boolean(options.editableProviderPlaylist) }
@@ -1026,7 +1044,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               )
             }
             const label = kind === 'albums' ? 'Album' : kind === 'artists' ? 'Artist' : 'Track'
-            const total = search === 'no result' ? 0 : search ? 3 : album ? 12 : 8000
+            const total = search === 'no result' ? 0 : search ? 3 : album ? (options.albumSize ?? 12) : 8000
             return {
               total,
               items: Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, index) => {

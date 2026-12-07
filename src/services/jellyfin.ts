@@ -10,6 +10,7 @@ import type {
   JellyfinQuery,
   JellyfinPage,
   JellyfinPlaylistDetail,
+  JellyfinPlaylistRead,
   JellyfinPlaylistEdit,
   JellyfinPlaylistSummary,
 } from '~/jellyfin/model'
@@ -91,8 +92,18 @@ export function listJellyfinPlaylists(
     })
   )
 }
+export const JELLYFIN_PLAYLIST_PAGE_SIZE = 32
+
+export const getJellyfinPlaylistPage = (id: string, offset: number) =>
+  readSession(() =>
+    jellyfinBrowseCache.playlistWindow(id, offset, JELLYFIN_PLAYLIST_PAGE_SIZE, () =>
+      invoke<JellyfinPlaylistRead>('get_jellyfin_playlist_page', { id, offset, limit: JELLYFIN_PLAYLIST_PAGE_SIZE })
+    )
+  )
 export const getJellyfinPlaylist = (id: string) =>
-  readSession(() => invoke<JellyfinPlaylistDetail>('get_jellyfin_playlist', { id }))
+  readSession(() =>
+    jellyfinBrowseCache.playlistDetail(id, () => invoke<JellyfinPlaylistDetail>('get_jellyfin_playlist', { id }))
+  )
 export const getJellyfinPlaylistEditAccess = (id: string) =>
   readSession(() => invoke<{ name: string; canEdit: boolean }>('get_jellyfin_playlist_edit_access', { id }))
 export async function editJellyfinPlaylist(id: string, revision: string, edit: JellyfinPlaylistEdit): Promise<void> {
@@ -101,6 +112,7 @@ export async function editJellyfinPlaylist(id: string, revision: string, edit: J
   } finally {
     // A rename can reach the server even if its acknowledgement never reaches the page.
     if (edit.kind === 'rename') jellyfinBrowseCache.clearPlaylists()
+    else jellyfinBrowseCache.clearPlaylistRows(id)
   }
 }
 export const copyJellyfinPlaylist = (id: string, revision: string, name: string) =>
