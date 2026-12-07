@@ -109,11 +109,16 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     state.loading = !keepVisible && !(cached && (!destination || known))
     state.error = ''
     const previousPager = pager.value
-    previousPager?.dispose()
-    pager.value = undefined
+    const clearPager = () => {
+      pager.value?.dispose()
+      pager.value = undefined
+    }
+    clearPager()
+    let active = true
     try {
+      if (destination && !discover && store.musicSources.jellyfin.state === 'ready') connection.connected = true
       const checkRoots = !destination && (discover || !connection.checked)
-      if (discover || checkRoots || !connection.connected || (destination && !state.collection)) {
+      if (discover || checkRoots || !connection.connected) {
         const status = await jellyfinStatus()
         if (request !== generation.value) return
         connection.connected = status.connected
@@ -157,18 +162,31 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
         if (next.error) throw new Error(next.error)
         return loader.snapshot()
       }
-      const [collection, snapshot] = await Promise.all([
-        destination && (!known || refresh) ? cache.loadCollection(destination) : known,
-        rows(),
+      const currentPager = new AggregatePager(catalog, fetch)
+      const header =
+        destination && (!known || refresh)
+          ? cache.loadCollection(destination).then((collection) => {
+              if (active && request === generation.value) state.collection = collection
+            })
+          : undefined
+      await Promise.all([
+        header,
+        rows().then((snapshot) => {
+          if (!active || request !== generation.value) return
+          currentPager.restore(query, snapshot)
+          state.viewKey = key
+          pager.value = noSerialize(currentPager)
+          state.loading = false
+        }),
       ])
-      if (request !== generation.value) return
-      const controller = new AggregatePager(catalog, fetch)
-      controller.restore(query, snapshot)
-      state.collection = collection
-      state.viewKey = key
-      pager.value = noSerialize(controller)
     } catch (error) {
+      active = false
       if (request !== generation.value) return
+      if (destination && !state.collection) {
+        state.viewKey = ''
+        clearPager()
+        Object.assign(catalog, emptyCatalog())
+      }
       state.error = jellyfinError(error)
       const status = await jellyfinStatus().catch(() => undefined)
       if (request !== generation.value) return
@@ -310,24 +328,23 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     state.playbackError = ''
     const { collection, album, library } = state
     try {
-      if (album && collection) {
+      if (album && state.destination?.kind === 'album') {
+        const albumId = state.destination.id
         await actions.playSelection(
           $(async (signal: AbortSignal) => {
             const cancelled = () => signal.aborted || playbackGeneration.value !== request
-            const songs = await loadJellyfinAlbum(
+            const seed = await loadJellyfinAlbum(
               library,
               album,
-              collection.artwork || '',
+              collection?.artwork || '',
               queryPlaybackPage,
-              cancelled
+              cancelled,
+              item.id
             )
-            if (cancelled()) return
-            const selected = songs.findIndex((song) => song.id === item.id)
-            if (selected < 0) throw new Error('This song is no longer in the album. Refresh the album.')
+            if (!seed || cancelled()) return
             return {
-              songs,
-              index: selected,
-              source: { kind: 'album', label: collection.name, jellyfinCollectionId: collection.id },
+              ...seed,
+              source: { kind: 'album', label: collection?.name || item.album, jellyfinCollectionId: albumId },
             }
           })
         )
@@ -392,16 +409,15 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
       await actions.playSelection(
         $(async (signal: AbortSignal) => {
           const cancelled = () => signal.aborted || playbackGeneration.value !== request
-          const songs = await loadJellyfinAlbum(
+          const seed = await loadJellyfinAlbum(
             library,
             jellyfinItemId(item.id),
             item.artwork || '',
             queryPlaybackPage,
             cancelled
           )
-          if (cancelled()) return
-          if (!songs.length) throw new Error('This album has no playable songs.')
-          return { songs, index: 0, source: { kind: 'album', label: item.name, jellyfinCollectionId: item.id } }
+          if (cancelled() || !seed) return
+          return { ...seed, source: { kind: 'album', label: item.name, jellyfinCollectionId: item.id } }
         })
       )
     } catch (error) {

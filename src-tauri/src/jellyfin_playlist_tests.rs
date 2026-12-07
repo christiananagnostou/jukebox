@@ -142,7 +142,11 @@ async fn endpoint(
         }
         "/Playlists/e2/Items" => return StatusCode::FORBIDDEN.into_response(),
         "/Playlists/e3/Items" => {
+            let offset = query["StartIndex"].parse::<usize>().unwrap();
+            let limit = query["Limit"].parse::<usize>().unwrap();
             let items = (0..1024)
+                .skip(offset)
+                .take(limit)
                 .map(|index| {
                     json!({
                         "Id": format!("{:04x}", index % 96),
@@ -625,6 +629,21 @@ fn account_playlist_index_pages_only_verified_music_even_without_a_playlists_vie
                 session.identity("a1", "aa")
             ]
         );
+        for offset in 0..4 {
+            let window = serde_json::to_value(
+                jellyfin
+                    .playlist_window(&session, &manifest_playlist, offset, 1)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(window["total"], 3);
+            assert_eq!(
+                window["entries"].as_array().unwrap(),
+                &detail["entries"].as_array().unwrap()[offset..(offset + 1).min(3)]
+            );
+            assert!(window.get("revision").is_none());
+        }
         assert_eq!(detail["canReorder"], false);
         assert!(detail["entries"]
             .as_array()
@@ -772,9 +791,9 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
         let snapshot: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(snapshot["entries"].as_array().unwrap().len(), 1024);
         assert_eq!(snapshot["tracks"].as_object().unwrap().len(), 96);
-        let calls = fixture.requests.lock().unwrap();
+        let calls = std::mem::take(&mut *fixture.requests.lock().unwrap());
         assert_eq!(
-            *calls,
+            calls,
             [
                 "/Playlists/e3/Items",
                 "/UserViews",
@@ -785,6 +804,30 @@ fn playlist_snapshots_check_bounds_and_batch_unique_tracks() {
             ]
         );
         eprintln!("jellyfin_playlist_occurrences=1024 unique_tracks=96 upstream_reads={} payload_bytes={} elapsed={elapsed:?}", calls.len(), payload.len());
+        for offset in [0, 32, 1000, 1024] {
+            let started = std::time::Instant::now();
+            let page = jellyfin
+                .playlist_window(&session, &id(&session, "e3"), offset, 32)
+                .await
+                .unwrap();
+            let bytes = serde_json::to_vec(&page).unwrap();
+            let window: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(window["kind"], "page");
+            assert_eq!(window["total"], 1024);
+            let end = (offset + 32).min(1024);
+            assert_eq!(
+                window["entries"].as_array().unwrap(),
+                &snapshot["entries"].as_array().unwrap()[offset..end]
+            );
+            assert_eq!(window["tracks"].as_object().unwrap().len(), end - offset);
+            assert!(window.get("revision").is_none());
+            assert!(bytes.len() * 5 < payload.len());
+            let calls = std::mem::take(&mut *fixture.requests.lock().unwrap());
+            if offset == 0 {
+                assert_eq!(calls.len(), 4);
+                eprintln!("jellyfin_playlist_first_rows=32 upstream_reads={} payload_bytes={} elapsed={:?}", calls.len(), bytes.len(), started.elapsed());
+            }
+        }
         task.abort();
     });
 }

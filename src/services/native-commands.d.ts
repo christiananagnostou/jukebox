@@ -23,6 +23,7 @@ export type NativeCommand =
   | 'get_jellyfin_favorite_rating'
   | 'get_jellyfin_playlist'
   | 'get_jellyfin_playlist_edit_access'
+  | 'get_jellyfin_playlist_page'
   | 'get_library_refresh'
   | 'get_metadata'
   | 'get_playback_snapshot'

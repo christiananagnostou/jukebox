@@ -47,16 +47,18 @@ export const CatalogAlbums = component$<{ source?: MusicSource; artist?: string;
               source: { kind: 'album', label: album.title },
             }
           }
-          const songs = await loadJellyfinAlbum(
+          const seed = await loadJellyfinAlbum(
             album.source.libraryId,
             jellyfinItemId(album.item.id),
             album.artwork || '',
-            (query) => jellyfinBrowseCache.load({ ...query, sourceId: album.source.id }),
-            () => signal.aborted
+            (query) => jellyfinBrowseCache.load(query),
+            () => signal.aborted,
+            undefined,
+            album.source.id
           )
+          if (!seed) return
           return {
-            songs,
-            index: 0,
+            ...seed,
             source: { kind: 'album', label: album.title, jellyfinCollectionId: album.id },
           }
         })

@@ -92,7 +92,7 @@ test('playlist tools stay in the sidebar, search stays below the rows, and keybo
     }
     const original = runtime.__TAURI_INTERNALS__.invoke
     runtime.__TAURI_INTERNALS__.invoke = async (command, ...args) => {
-      if (command === 'get_jellyfin_playlist')
+      if (command === 'get_jellyfin_playlist_page')
         await new Promise<void>((resolve, reject) => {
           runtime.finishPlaylistRefresh = (ok) => {
             if (ok) resolve()
@@ -117,7 +117,7 @@ test('playlist tools stay in the sidebar, search stays below the rows, and keybo
   await finish(true)
   await expect(page.getByText('Playlists refreshed', { exact: true })).toBeVisible()
   await expect
-    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'get_jellyfin_playlist').length)
+    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'get_jellyfin_playlist_page').length)
     .toBe(2)
   await refresh.click()
   await finish(false)

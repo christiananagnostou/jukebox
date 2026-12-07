@@ -132,15 +132,24 @@ test('opens prefetched Jellyfin album and artist links from Now playing without 
   await loading.dispose()
 })
 
-test('starts a cold Jellyfin album track request while exact metadata is still pending', async ({ page }) => {
-  await mockDesktop(page, { holdFirstCollection: true })
+test('shows and plays cold Jellyfin album rows while exact metadata is still pending', async ({ page }) => {
+  await mockDesktop(page, { holdFirstCollection: true, albumSize: 305 })
   await page.goto('/jellyfin/album/#id=jf_aa10aa10aa10aa10_a1_ab00')
   await expect.poll(async () => {
     const calls = await recordedCalls(page)
     return calls.some((call) => call.command === 'jellyfin_query' && call.done !== undefined) &&
       calls.some((call) => call.command === 'jellyfin_collection' && call.done === undefined)
   }).toBe(true)
-  await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'true')
+  const track = page.getByRole('button', { name: 'Play Track 2 by Fixture artist', exact: true })
+  await expect(track).toBeVisible()
+  await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
+  await track.click()
+  await expect.poll(async () => (await recordedCalls(page)).find(({command, args}) =>
+    command === 'dispatch_playback_command' && (args.request as {command:{type:string}}).command.type === 'replaceContext'
+  )?.args.request).toMatchObject({command:{ startIndex: 1 }})
+  const albumReads = (await recordedCalls(page)).filter(({command,args}) =>
+    command === 'jellyfin_query' && (args.query as {album:string}).album === 'ab00')
+  expect(albumReads.map(({args}) => (args.query as {offset:number}).offset)).toEqual([0])
   await finishCollectionCheck(page)
   await expect(page.getByRole('table', { name: 'Album 1 tracks', exact: true })).toBeVisible()
   await expect(page.locator('.jellyfin-content')).toHaveAttribute('aria-busy', 'false')
