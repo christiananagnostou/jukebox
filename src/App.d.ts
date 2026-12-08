@@ -1,5 +1,6 @@
 import type { JellyfinAudioTimeline } from '~/jellyfin/model'
 import type { CatalogContinuation } from '~/services/catalog-continuation'
+import type { EqualizerPreset } from '~/services/desktop-equalizer'
 import type { TrackQueryScope } from '~/services/library-client'
 import type { LibraryRefresh } from '~/services/library-refresh'
 import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
@@ -9,6 +10,7 @@ export interface Store {
   jellyfinCatalogRefreshKey: number
   libraryCatalog: { refreshKey: number; folderErrors: Record<string, string> }
   playback: PlaybackViewState
+  equalizer: { preset: EqualizerPreset; message: string }
   jellyfinRatingsRevision: number
   listeningHistoryRevision: number
   catalogSearch: string
@@ -257,6 +259,7 @@ export interface StoreActions {
   seekSong: QRL<(positionSeconds: number) => Promise<void> | undefined>
   removeQueuedSong: QRL<(entryId: string) => Promise<void>>
   setMuted: QRL<(muted: boolean) => Promise<void>>
+  setEqualizerPreset: QRL<(preset: EqualizerPreset) => void>
   setRepeatMode: QRL<(repeatMode: 'off' | 'one' | 'all') => Promise<void>>
   setShuffleEnabled: QRL<(enabled: boolean) => Promise<void>>
   setVolumePercent: QRL<(volumePercent: number) => Promise<void>>

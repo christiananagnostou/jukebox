@@ -34,6 +34,7 @@ export default component$(() => {
       musicSources: createMusicSources(),
       jellyfinCatalogRefreshKey: 0,
       playback: createPlaybackViewState(),
+      equalizer: { preset: 'off', message: '' },
       jellyfinRatingsRevision: 0,
       listeningHistoryRevision: 0,
       sorting: 'default',

@@ -46,3 +46,12 @@ export const VolumeMuted = component$(() => (
     <path d="M20 10l-5 5" />
   </svg>
 ))
+
+export const Equalizer = component$(() => (
+  <svg {...ICON_PROPS} aria-hidden="true">
+    <path d="M5 3v8m0 5v5m7-18v3m0 5v10m7-18v11m0 5v2" />
+    <circle cx="5" cy="13.5" r="2.5" />
+    <circle cx="12" cy="8.5" r="2.5" />
+    <circle cx="19" cy="16.5" r="2.5" />
+  </svg>
+))

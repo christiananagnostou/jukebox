@@ -4,6 +4,12 @@ import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/model'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
 import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
+import {
+  EQUALIZER_STORAGE_KEY,
+  equalizerPreset,
+  type DesktopEqualizer,
+  type EqualizerPreset,
+} from '~/services/desktop-equalizer'
 import { subscribeJellyfinSession } from '~/services/jellyfin'
 import { bindPlaybackMediaActions, syncPlaybackMediaSession } from '~/services/media-session'
 import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
@@ -1173,6 +1179,17 @@ export function bindPlaybackEvents(
 
 export function useAudioPlayer(store: Store) {
   const controller = useSignal<NoSerialize<PlaybackController>>()
+  const equalizer = useSignal<NoSerialize<DesktopEqualizer>>()
+  const setEqualizerPreset = $((preset: EqualizerPreset) => {
+    store.equalizer.preset = preset
+    store.equalizer.message = ''
+    try {
+      localStorage.setItem(EQUALIZER_STORAGE_KEY, preset)
+    } catch {
+      store.equalizer.message = 'This preset applies now but could not be saved on this device.'
+    }
+    equalizer.value?.setPreset(preset)
+  })
 
   const playSong = $(async (song: Song, index: number, source?: PlaybackSource) => {
     if (!controller.value) {
@@ -1219,7 +1236,16 @@ export function useAudioPlayer(store: Store) {
     recordPlaybackClientEvent('initializing')
 
     const audioElement = new Audio()
-    const transport = new BrowserAudioTransport(audioElement)
+    const transport = new BrowserAudioTransport(audioElement, (available) => {
+      store.equalizer.message = available ? '' : 'Playing without EQ. Pause and play to try the preset again.'
+    })
+    equalizer.value = noSerialize(transport.equalizer)
+    try {
+      store.equalizer.preset = equalizerPreset(localStorage.getItem(EQUALIZER_STORAGE_KEY))
+    } catch {
+      store.equalizer.preset = 'off'
+    }
+    transport.equalizer.setPreset(store.equalizer.preset)
     const playbackController = createPlaybackController(
       store,
       transport,
@@ -1265,6 +1291,8 @@ export function useAudioPlayer(store: Store) {
       unbindMediaActions()
       unbindJellyfin()
       transport.clear()
+      equalizer.value = undefined
+      transport.equalizer.dispose()
     })
   })
 
@@ -1297,6 +1325,7 @@ export function useAudioPlayer(store: Store) {
     removeQueuedSong,
     retryTrackMetadata,
     seekSong,
+    setEqualizerPreset,
     setMuted,
     setRepeatMode,
     setShuffleEnabled,

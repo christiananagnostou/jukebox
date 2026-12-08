@@ -1,5 +1,8 @@
 import { Buffer } from 'node:buffer'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import type { Page } from '@playwright/test'
+import type { PlaybackCommand } from '../../src/services/playback-client'
 import type { SmartPlaylistDefinition, SmartPlaylistQuery } from '../../src/services/smart-playlist-client'
 
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
@@ -43,6 +46,7 @@ type DesktopFixtureOptions = {
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
+  mediaUrl?: string
   jellyfinDurationMs?: number
   truncatedJellyfinLoads?: number
   searchMetadata?: boolean
@@ -65,7 +69,17 @@ audio.writeUInt16LE(16, 34)
 audio.write('data', 36)
 audio.writeUInt32LE(audio.length - 44, 40)
 
-function audioFrom(startMs: number, endMs: number) {
+function twoToneAudio() {
+  const tone = Buffer.from(audio)
+  for (let offset = 44; offset < tone.length; offset += 2) {
+    const time = (offset - 44) / 16_000
+    const sample = Math.sin(2 * Math.PI * 62.5 * time) + Math.sin(2 * Math.PI * 2000 * time)
+    tone.writeInt16LE(Math.round(4000 * sample), offset)
+  }
+  return tone
+}
+
+function audioFrom(audio: Buffer, startMs: number, endMs: number) {
   if (!startMs && endMs === 30_000) return audio
   const body = Buffer.concat([audio.subarray(0, 44), audio.subarray(44 + startMs * 16, 44 + endMs * 16)])
   body.writeUInt32LE(body.length - 8, 4)
@@ -73,28 +87,57 @@ function audioFrom(startMs: number, endMs: number) {
   return body
 }
 
+function waveResponse(media: Buffer, rangeHeader = '') {
+  const range = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader)
+  const start = range ? Number(range[1]) : 0
+  const end = Math.min(range?.[2] ? Number(range[2]) : media.length - 1, media.length - 1)
+  return {
+    status: range ? 206 : 200,
+    headers: {
+      'Content-Type': 'audio/wav',
+      'Accept-Ranges': 'bytes',
+      ...(range && { 'Content-Range': `bytes ${start}-${end}/${media.length}` }),
+    },
+    body: media.subarray(start, end + 1),
+  }
+}
+
+export async function serveEqualizerTone(origin: string) {
+  const recording = twoToneAudio()
+  const server = createServer((req, res) => {
+    const start = Number(new URL(req.url!, origin).searchParams.get('startMs') || 0)
+    const { status, headers, body } = waveResponse(audioFrom(recording, start, 30_000), req.headers.range)
+    res.writeHead(req.method === 'OPTIONS' ? 204 : status, {
+      ...headers,
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Headers': 'range',
+      'Access-Control-Allow-Methods': 'GET, HEAD',
+      'Content-Length': req.method === 'OPTIONS' ? 0 : body.length,
+    })
+    res.end(req.method === 'GET' ? body : undefined)
+  })
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/equalizer.wav`,
+    close: () => {
+      server.close()
+      server.closeAllConnections()
+    },
+  }
+}
+
 export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {}) {
   const streamIds = new Set<string>()
-  await page.route('**/synthetic-playback.wav*', (route) => {
-    const params = new URL(route.request().url()).searchParams
-    const startMs = Number(params.get('startMs') || 0)
-    const stream = params.get('streamId')
-    if (stream) streamIds.add(stream)
-    const truncated = stream && [...streamIds].indexOf(stream) < (options.truncatedJellyfinLoads ?? 0)
-    const media = audioFrom(startMs, truncated ? startMs + 2_000 : 30_000)
-    const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '')
-    const start = range ? Number(range[1]) : 0
-    const end = Math.min(range?.[2] ? Number(range[2]) : media.length - 1, media.length - 1)
-    return route.fulfill({
-      status: range ? 206 : 200,
-      contentType: 'audio/wav',
-      headers: {
-        'Accept-Ranges': 'bytes',
-        ...(range && { 'Content-Range': `bytes ${start}-${end}/${media.length}` }),
-      },
-      body: media.subarray(start, end + 1),
+  if (!options.mediaUrl)
+    await page.route('**/synthetic-playback.wav*', (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const startMs = Number(params.get('startMs') || 0)
+      const stream = params.get('streamId')
+      if (stream) streamIds.add(stream)
+      const truncated = stream && [...streamIds].indexOf(stream) < (options.truncatedJellyfinLoads ?? 0)
+      const media = audioFrom(audio, startMs, truncated ? startMs + 2_000 : 30_000)
+      return route.fulfill(waveResponse(media, route.request().headers().range))
     })
-  })
   await page.addInitScript((options) => {
     const { pausedJellyfin, exposeSources, mixedPlaylists, mixedCollections, providerPlaylists, transcodedJellyfin } =
       options
@@ -391,7 +434,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               ? (args.trackIds as string[]).map((id) => localTrack(Number(id.split('-').at(-1))))
               : []
           case 'authorize_playback_asset':
-            return new URL('/synthetic-playback.wav', window.location.href).href
+            return options.mediaUrl ?? new URL('/synthetic-playback.wav', window.location.href).href
           case 'get_jellyfin_favorite_rating': {
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
             const rating = ratings[args.id as string] || 0
@@ -425,8 +468,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'get_playback_snapshot':
             return { ...playback }
           case 'dispatch_playback_command': {
-            const { command } = args.request as {
-              command: { type: string; entries?: typeof playback.queue; trackIds?: string[]; startIndex?: number }
+            const { command } = args.request as { command: PlaybackCommand }
+            if (command.type === 'setVolume') {
+              playback.muted = command.muted
+              playback.volumePercent = command.volumePercent
             }
             if (command.type === 'enqueue') playback.queue = [...playback.queue, ...(command.entries || [])]
             if (command.type === 'replaceContext' && command.trackIds && command.startIndex !== undefined) {
