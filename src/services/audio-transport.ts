@@ -1,3 +1,5 @@
+import { DesktopEqualizer } from './desktop-equalizer'
+
 export type AudioTransportEvent = 'durationchange' | 'ended' | 'error' | 'pause' | 'play' | 'timeupdate'
 
 interface AudioTimeline {
@@ -22,8 +24,16 @@ export interface AudioTransport {
 
 export class BrowserAudioTransport implements AudioTransport {
   private timeline: AudioTimeline = {}
+  private playIntent = 0
+  readonly equalizer: DesktopEqualizer
 
-  constructor(private readonly element: HTMLAudioElement) {}
+  constructor(
+    private readonly element: HTMLAudioElement,
+    onEqualizerAvailability?: (available: boolean) => void
+  ) {
+    element.crossOrigin = 'anonymous'
+    this.equalizer = new DesktopEqualizer(element, onEqualizerAvailability)
+  }
 
   private get hasCurrentMetadata(): boolean {
     return !!this.loadedSongId && this.element.currentSrc === this.element.src && this.element.readyState >= 1
@@ -46,22 +56,23 @@ export class BrowserAudioTransport implements AudioTransport {
   }
 
   get muted(): boolean {
-    return this.element.muted
+    return this.equalizer.muted
   }
 
   set muted(value: boolean) {
-    this.element.muted = value
+    this.equalizer.muted = value
   }
 
   get volume(): number {
-    return this.element.volume
+    return this.equalizer.volume
   }
 
   set volume(value: number) {
-    this.element.volume = value
+    this.equalizer.volume = value
   }
 
   load(source: string, songId: string, timeline: AudioTimeline = {}): void {
+    this.playIntent++
     this.timeline = timeline
     this.element.src = source
     this.element.dataset.loadedSongId = songId
@@ -107,11 +118,15 @@ export class BrowserAudioTransport implements AudioTransport {
     })
   }
 
-  play(): Promise<void> {
-    return this.element.play()
+  async play(): Promise<void> {
+    const intent = ++this.playIntent
+    const ready = this.equalizer.prepareForPlayback()
+    if (ready) await ready
+    if (this.playIntent === intent) await this.element.play()
   }
 
   pause(): void {
+    this.playIntent++
     this.element.pause()
   }
 

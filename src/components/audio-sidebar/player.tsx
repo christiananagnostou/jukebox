@@ -7,6 +7,7 @@ import MetadataLink from '~/components/library/MetadataLink'
 import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { usePlaybackFavorite } from '~/hooks/usePlaybackFavorite'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { EQUALIZER_PRESETS, equalizerPreset } from '~/services/desktop-equalizer'
 import { jellyfinBrowseCache } from '~/services/jellyfin'
 import {
   artistCredits,
@@ -26,7 +27,7 @@ import { MusicNote } from '../svg/MusicNote'
 import { NextTrack } from '../svg/NextTrack'
 import { Pause } from '../svg/Pause'
 import { Play } from '../svg/Play'
-import { Repeat, Shuffle, Volume, VolumeMuted } from '../svg/PlaybackModeIcons'
+import { Equalizer, Repeat, Shuffle, Volume, VolumeMuted } from '../svg/PlaybackModeIcons'
 import { PrevTrack } from '../svg/PrevTrack'
 import { Star0 } from '../svg/Star0'
 import { Star1 } from '../svg/Star1'
@@ -308,7 +309,7 @@ export default component$(() => {
             value={store.playback.volumePercent}
             aria-label="Volume"
             aria-valuetext={`${store.playback.volumePercent} percent${store.playback.muted ? ', muted' : ''}`}
-            class="playback-range w-full"
+            class="playback-range min-w-0 flex-1"
             data-muted={store.playback.muted ? 'true' : 'false'}
             style={`--range-progress: ${store.playback.volumePercent}%`}
             onInput$={(_, element) => storeActions.setVolumePercent(Number(element.value))}
@@ -322,7 +323,31 @@ export default component$(() => {
           >
             {store.playback.volumePercent}
           </button>
+          <label
+            class={`${VOLUME_BUTTON_CLASS} playback-mode-button relative text-base`}
+            data-active={store.equalizer.preset !== 'off' ? 'true' : 'false'}
+            title={`Equalizer · ${EQUALIZER_PRESETS[store.equalizer.preset].label}`}
+          >
+            <Equalizer />
+            <select
+              aria-label="Equalizer preset"
+              class="absolute inset-0 h-full w-full cursor-pointer opacity-0 [color-scheme:dark]"
+              value={store.equalizer.preset}
+              onChange$={(_, element) => storeActions.setEqualizerPreset(equalizerPreset(element.value))}
+            >
+              {Object.entries(EQUALIZER_PRESETS).map(([value, preset]) => (
+                <option key={value} value={value}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
+        {store.equalizer.message && (
+          <p role="status" class="mb-2 text-xs text-[var(--app-text-muted)]">
+            {store.equalizer.message}
+          </p>
+        )}
       </div>
 
       {(store.playback.error || favoriteError.value) && (

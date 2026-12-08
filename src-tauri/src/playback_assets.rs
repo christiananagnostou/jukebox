@@ -5,7 +5,7 @@ use crate::remote_access::{stream_file, ApiError};
 use crate::DiagnosticsState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header::RANGE;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderValue, Method};
 use axum::response::Response;
 use axum::routing::get;
 use axum::Router;
@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use tower_http::cors::CorsLayer;
 
 const MAX_TRACK_ID_BYTES: usize = 128;
 const PLAYBACK_ASSET_ERROR: &str = "That track is not available for playback.";
@@ -144,8 +145,23 @@ fn playback_token() -> Result<String, String> {
 }
 
 fn playback_router(state: PlaybackHttpState) -> Router {
+    // The webview reads decoded audio through Web Audio. Keep that permission on
+    // the desktop media route; each request still checks its token and track.
+    let origins = [
+        HeaderValue::from_static("tauri://localhost"),
+        HeaderValue::from_static("http://tauri.localhost"),
+        HeaderValue::from_static("https://tauri.localhost"),
+        #[cfg(debug_assertions)]
+        HeaderValue::from_static("http://localhost:5173"),
+    ];
     Router::new()
         .route("/media/{token}/{track_id}", get(stream_playback_asset))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(origins)
+                .allow_methods([Method::GET, Method::HEAD])
+                .allow_headers([RANGE]),
+        )
         .route("/art/{token}/{track_id}", get(jellyfin_artwork))
         .with_state(state)
 }
@@ -289,6 +305,10 @@ pub async fn authorize_playback_asset(
 mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
+    use axum::http::header::{
+        ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_ORIGIN, ACCESS_CONTROL_REQUEST_HEADERS,
+        ACCESS_CONTROL_REQUEST_METHOD, CONTENT_RANGE, ORIGIN,
+    };
     use axum::http::{Request, StatusCode};
     use sqlx::sqlite::SqlitePoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -530,6 +550,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri("/media/private-token/stream")
+                        .header(ORIGIN, "tauri://localhost")
                         .header(RANGE, "bytes=2-5")
                         .body(Body::empty())
                         .expect("build ranged playback request"),
@@ -538,16 +559,61 @@ mod tests {
                 .expect("stream authorized track");
             assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
             assert_eq!(
+                response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN],
+                "tauri://localhost"
+            );
+            assert_eq!(response.headers()[CONTENT_RANGE], "bytes 2-5/10");
+            assert_eq!(
                 to_bytes(response.into_body(), 16)
                     .await
                     .expect("read ranged playback body"),
                 b"2345".as_slice()
             );
 
+            for origin in ["http://tauri.localhost", "https://tauri.localhost"] {
+                let preflight = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method(Method::OPTIONS)
+                            .uri("/media/private-token/stream")
+                            .header(ORIGIN, origin)
+                            .header(ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                            .header(ACCESS_CONTROL_REQUEST_HEADERS, "range")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(preflight.status().is_success());
+                assert_eq!(preflight.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+                assert_eq!(preflight.headers()[ACCESS_CONTROL_ALLOW_HEADERS], "range");
+            }
+
+            for (route, origin) in [
+                ("/media/private-token/stream", "https://example.com"),
+                ("/media/private-token/stream", "null"),
+                ("/art/private-token/stream", "tauri://localhost"),
+            ] {
+                let response = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(route)
+                            .header(ORIGIN, origin)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert!(!response.headers().contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+            }
+
             let rejected = app
                 .oneshot(
                     Request::builder()
                         .uri("/media/wrong-token/stream")
+                        .header(ORIGIN, "tauri://localhost")
                         .body(Body::empty())
                         .expect("build rejected playback request"),
                 )

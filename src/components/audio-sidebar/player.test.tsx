@@ -54,6 +54,7 @@ const Harness = component$(() => {
   const store = useStore({
     libraryCatalog: { folderErrors: {}, refreshKey: 0 },
     musicSources: createMusicSources(),
+    equalizer: { preset: 'off', message: '' },
     playback: {
       ...createPlaybackViewState(),
       context: [first, firstUpcoming].map(readyPlaybackTrack),

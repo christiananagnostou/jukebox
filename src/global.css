@@ -2520,12 +2520,11 @@ select.app-form-control {
   --playback-row-hover: rgb(124 147 191 / 7%);
   grid-column: 3;
   grid-row: 1;
-  visibility: hidden;
   background: var(--playback-drawer-surface);
 }
 
-.app-audio-sidebar[data-open='true'] {
-  visibility: visible;
+.app-audio-sidebar[data-open='false'] {
+  display: none;
 }
 
 .playback-range {
@@ -2628,6 +2627,7 @@ select.app-form-control {
 }
 
 .playback-interactive:focus-visible,
+.playback-interactive:has(select:focus-visible),
 .playback-link:focus-visible,
 .playback-primary-button:focus-visible,
 .playback-upcoming-row:focus-visible {
