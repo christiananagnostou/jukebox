@@ -2585,7 +2585,7 @@ select.app-form-control {
   background: var(--playback-drawer-surface);
 }
 
-.app-audio-sidebar[data-open='false'] {
+.app-shell[data-player-open='false'] .app-audio-sidebar {
   display: none;
 }
 

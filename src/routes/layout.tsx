@@ -152,7 +152,13 @@ export default component$(() => {
     <div
       class="app-shell"
       data-player-open={
-        store.playback.current || store.playback.queue.length || store.playback.canUndoQueueEdit ? 'true' : 'false'
+        store.playback.current ||
+        store.playback.issue ||
+        store.playback.error ||
+        store.playback.queue.length ||
+        store.playback.canUndoQueueEdit
+          ? 'true'
+          : 'false'
       }
     >
       <Nav />

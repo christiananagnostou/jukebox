@@ -480,6 +480,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (command.type === 'enqueue') playback.queue = [...playback.queue, ...(command.entries || [])]
             if (command.type === 'replaceContext' && command.trackIds && command.startIndex !== undefined) {
               rollback = structuredClone(playback)
+              playback.error = null
               const trackIds = command.trackIds
               const trackId = trackIds[command.startIndex]
               playback.context = {
@@ -505,6 +506,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               const contextIndex = playback.context.order[cursor]
               if (contextIndex !== undefined) {
                 rollback = structuredClone(playback)
+                playback.error = null
                 playback.context.cursor = cursor
                 playback.current = { contextIndex, trackId: playback.context.trackIds[contextIndex] }
                 playback.status = 'playing'
