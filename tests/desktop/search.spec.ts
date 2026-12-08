@@ -14,7 +14,7 @@ test('refreshes the Jellyfin index from Library settings', async ({ page }) => {
   await expect(page.getByText('Jellyfin search index ready.')).toBeVisible()
   await expect(refresh).toBeEnabled()
   expect((await recordedCalls(page)).filter(({ command }) => command === 'jellyfin_refresh_catalog')).toHaveLength(1)
-  await page.getByRole('link', { name: 'Browse albums', exact: true }).click()
+  await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Albums', exact: true }).click()
   await expect(refresh).toHaveCount(0)
 })
 

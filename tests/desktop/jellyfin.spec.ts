@@ -213,7 +213,7 @@ test('recovers a truncated Jellyfin stream at its checkpoint and preserves it if
   await expect(player.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
   await expect(slider).toHaveAttribute('max', '30')
   await expect.poll(async () => (await desktopAudioState(page))?.src).toContain('startMs=2000')
-  await expect(player.getByText('Jellyfin playback was interrupted. Press Play to resume.')).toBeVisible()
+  await expect(player.getByText('Jellyfin playback interrupted')).toBeVisible()
   await expect(play).toBeVisible()
   await expect(slider).toHaveValue('4')
   await expect(slider).toHaveAttribute('max', '30')

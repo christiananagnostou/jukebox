@@ -97,14 +97,13 @@
   min-width: 6rem;
 }
 .jellyfin-connected {
-  padding: 1.25rem;
+  padding: 0.875rem 1rem;
 }
-.jellyfin-connected > p:first-child {
-  color: var(--app-text-muted);
-  font-size: 0.75rem;
+.jellyfin-connected .jellyfin-note {
+  margin-top: 0.625rem;
 }
 .jellyfin-connected .settings-action-row {
-  margin: 1rem 0;
+  margin: 0;
 }
 .jellyfin-connection-state {
   color: var(--app-accent-strong);
@@ -1204,6 +1203,69 @@ select.app-form-control {
 .nav-history button:disabled {
   color: var(--nav-text-muted);
   opacity: 0.45;
+}
+.nav-source-group {
+  position: relative;
+}
+.nav-source-group[data-warning] summary {
+  padding-inline-end: 2.5rem;
+}
+.source-warning-link {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--app-error-text);
+}
+.source-warning-link:hover {
+  background: var(--app-row-hover);
+}
+.source-warning-link:focus-visible,
+.playback-notice :is(a, button):focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: -2px;
+}
+.playback-notice {
+  margin: 0 0.75rem 0.75rem;
+  padding: 0.5rem 0.25rem;
+  border-top: 1px solid var(--app-border);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--app-text);
+}
+.playback-notice-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.playback-notice-row svg {
+  flex: none;
+  width: 14px;
+  color: var(--app-error-text);
+}
+.playback-notice-row :is(a, button) {
+  margin-inline-start: auto;
+  flex: none;
+  padding: 0.25rem;
+  color: var(--app-accent-strong);
+  font-weight: 600;
+}
+.playback-notice-row :is(a, button):hover {
+  text-decoration: underline;
+}
+.playback-failed-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-text-muted);
+}
+.jellyfin-connection-state[data-warning='true'] {
+  color: var(--app-error-text);
 }
 .nav-source-picker {
   padding-bottom: 0.375rem;
@@ -2523,7 +2585,7 @@ select.app-form-control {
   background: var(--playback-drawer-surface);
 }
 
-.app-audio-sidebar[data-open='false'] {
+.app-shell[data-player-open='false'] .app-audio-sidebar {
   display: none;
 }
 

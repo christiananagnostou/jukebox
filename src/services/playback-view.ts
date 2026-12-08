@@ -2,8 +2,9 @@ import type { PlaybackSource, PlaybackTrackView, PlaybackViewState, QueuedSong, 
 import { parseJellyfinId } from '~/jellyfin/model'
 import type { PlaybackSelection, PlaybackSnapshot } from '~/services/playback-client'
 
-export const PLAYBACK_ERROR_MESSAGE = 'This track could not be played'
-export const PLAYBACK_ACCESS_ERROR_MESSAGE = 'Music folder access is required. Reconnect the folder in Settings.'
+import { playbackReasons } from './playback-issue'
+
+export const PLAYBACK_ERROR_MESSAGE = playbackReasons.playback
 export const PLAYBACK_PERSISTENCE_WARNING_MESSAGE = 'Playback progress may not be saved'
 export const DEFAULT_VOLUME_PERCENT = 100
 

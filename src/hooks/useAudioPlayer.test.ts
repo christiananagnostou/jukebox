@@ -3,20 +3,20 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Song, Store } from '~/App'
 import type { AudioTransport, AudioTransportEvent } from '~/services/audio-transport'
 import { captureCatalogContinuation, type readCatalogContinuation } from '~/services/catalog-continuation'
-import { PlaybackSourceAccessError } from '~/services/media-source'
+import { jellyfinHealth } from '~/services/jellyfin'
 import type {
   PlaybackBridge,
   PlaybackCommand,
   PlaybackPositionState,
   PlaybackSnapshot,
 } from '~/services/playback-client'
+import { PlaybackFailure } from '~/services/playback-issue'
 import { PlaybackMetadata } from '~/services/playback-metadata'
 import { createPlaybackViewState, playbackSong, readyPlaybackTrack } from '~/services/playback-view'
 
 import {
   bindPlaybackEvents,
   createPlaybackController,
-  PLAYBACK_ACCESS_ERROR_MESSAGE,
   PLAYBACK_ERROR_MESSAGE,
   PLAYBACK_PERSISTENCE_WARNING_MESSAGE,
   type PlaybackController,
@@ -398,9 +398,7 @@ function setup(store = playbackStore()): {
   return { bridge, controller, store, transport }
 }
 
-const flushPromises = async () => {
-  for (let index = 0; index < 10; index += 1) await Promise.resolve()
-}
+const flushPromises = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 function deferred() {
   let resolve = () => {}
@@ -439,9 +437,15 @@ describe('native-backed playback controller', () => {
           await held.promise
           return { state: 'page', songs: [next] }
         })
-        const controller = createPlaybackController(store, transport, async (track) => track.path, bridge, {
-          readContinuation: read,
-        })
+        const controller = createPlaybackController(
+          store,
+          transport,
+          async (track) => new URL(track.path, 'http://127.0.0.1:49152').href,
+          bridge,
+          {
+            readContinuation: read,
+          }
+        )
         await controller.playSelection(() => ({
           songs: [first],
           index: 0,
@@ -794,9 +798,15 @@ describe('native-backed playback controller', () => {
       })
       .mockRejectedValueOnce({ code: 'disconnected' })
       .mockResolvedValueOnce([remote])
-    const controller = createPlaybackController(store, transport, async (track) => track.path, bridge, {
-      metadata: new PlaybackMetadata(async () => [], resolveRemote),
-    })
+    const controller = createPlaybackController(
+      store,
+      transport,
+      async (track) => new URL(track.path, 'http://127.0.0.1:49152').href,
+      bridge,
+      {
+        metadata: new PlaybackMetadata(async () => [], resolveRemote),
+      }
+    )
 
     await controller.initialize()
     controller.invalidateRemoteMetadata()
@@ -906,6 +916,37 @@ describe('native-backed playback controller', () => {
     expect(transport.volume).toBe(0.25)
   })
 
+  it('retains the failed choice across volume changes and retries that track with its original context', async () => {
+    const current = song('first')
+    const missing = song('missing')
+    const after = song('after')
+    const transport = new FakeAudioTransport()
+    const store = playbackStore()
+    let unavailable = true
+    const controller = createPlaybackController(
+      store,
+      transport,
+      async (track) => {
+        if (track === missing && unavailable) throw new PlaybackFailure('file')
+        return track.path
+      },
+      new FakePlaybackBridge()
+    )
+    await controller.initialize()
+    await controller.playTracks([current], 0)
+    await expect(controller.playTracks([missing, after], 0)).rejects.toThrow()
+    expect(store.playback.current?.id).toBe(current.id)
+    expect(store.playback.isPaused).toBe(false)
+    await controller.setVolumePercent(31)
+    expect(store.playback.issue).toMatchObject({ trackId: missing.id, reason: 'file' })
+    unavailable = false
+    await controller.retryPlayback()
+    expect(store.playback.current?.id).toBe(missing.id)
+    expect(store.playback.issue).toBeUndefined()
+    await controller.nextSong()
+    expect(store.playback.current?.id).toBe(after.id)
+  })
+
   it('reports a generic unavailable error when a restored source cannot be authorized', async () => {
     const snapshot = emptySnapshot()
     snapshot.context = { cursor: 0, order: [0], trackIds: ['missing'] }
@@ -950,7 +991,7 @@ describe('native-backed playback controller', () => {
       store,
       new FakeAudioTransport(),
       async () => {
-        throw new PlaybackSourceAccessError()
+        throw new PlaybackFailure('folder')
       },
       new FakePlaybackBridge(snapshot),
       { metadata: new PlaybackMetadata(async (trackIds) => trackIds.map((trackId) => song(trackId))) }
@@ -959,7 +1000,7 @@ describe('native-backed playback controller', () => {
     await controller.initialize()
     await expect(controller.resumeSong()).rejects.toThrow(PLAYBACK_ERROR_MESSAGE)
 
-    expect(store.playback.error).toBe(PLAYBACK_ACCESS_ERROR_MESSAGE)
+    expect(store.playback.issue?.reason).toBe('folder')
   })
 
   it('surfaces a generic warning when playback durability is degraded', async () => {
@@ -1294,6 +1335,128 @@ describe('Jellyfin playback interruptions', () => {
   })
   const next = song('next')
 
+  it('bounds a hanging first play, retains the failed title, then retries that track after reconnecting', async () => {
+    vi.useFakeTimers()
+    const health = vi.spyOn(jellyfinHealth, 'check').mockResolvedValue('unreachable')
+    try {
+      const { controller, store, transport } = setup()
+      await controller.initialize()
+      transport.queuePlay(new Promise(() => {}))
+      const failure = expect(controller.playTracks([remote, next], 0)).rejects.toThrow()
+      await vi.advanceTimersByTimeAsync(750)
+      await failure
+      expect(store.playback.issue).toMatchObject({ reason: 'unreachable', title: remote.title })
+      expect(store.playback.isPaused).toBe(true)
+      health.mockResolvedValue('reachable')
+      await controller.retryPlayback()
+      expect(store.playback.current?.id).toBe(remote.id)
+      expect(store.playback.isPaused).toBe(false)
+      expect(store.playback.issue).toBeUndefined()
+      expect(health).toHaveBeenCalledTimes(2)
+    } finally {
+      health.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('times out a restored Jellyfin selection even when metadata is still pending', async () => {
+    vi.useFakeTimers()
+    const health = vi.spyOn(jellyfinHealth, 'check').mockResolvedValue('unreachable')
+    try {
+      const checkpoint = 8240
+      const bridge = new FakePlaybackBridge({
+        ...emptySnapshot(),
+        context: { cursor: 0, order: [0], trackIds: [remote.id] },
+        current: { trackId: remote.id, queueEntryId: null, resumeContextIndex: null, contextIndex: 0 },
+        positionMs: checkpoint,
+      })
+      const store = playbackStore()
+      const controller = createPlaybackController(store, new FakeAudioTransport(), async () => remote.path, bridge, {
+        metadata: new PlaybackMetadata(
+          async () => [],
+          async () => new Promise(() => {})
+        ),
+      })
+      await controller.initialize()
+      const failed = expect(controller.resumeSong()).rejects.toThrow()
+      await vi.advanceTimersByTimeAsync(800)
+      await failed
+      expect(store.playback.issue).toMatchObject({ trackId: remote.id, reason: 'unreachable' })
+      expect(store.playback.currentTime).toBe(checkpoint / 1000)
+      expect(store.playback.isPaused).toBe(true)
+    } finally {
+      health.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('identifies a failed Jellyfin choice beside a previously playing local song and retries only the choice', async () => {
+    const { controller, store, transport } = setup()
+    await controller.initialize()
+    await controller.playSong(next, 0)
+    transport.queuePlay(Promise.reject(new PlaybackFailure('missing')))
+    await expect(controller.playTracks([remote, next], 0)).rejects.toThrow()
+    expect(store.playback.current?.id).toBe(next.id)
+    expect(store.playback.issue).toEqual({ reason: 'missing', trackId: remote.id, title: remote.title })
+    await controller.retryPlayback()
+    expect(store.playback.current?.id).toBe(remote.id)
+    expect(store.playback.issue).toBeUndefined()
+  })
+
+  it('ignores an outage reported for an abandoned play attempt', async () => {
+    vi.useFakeTimers()
+    const check = deferred()
+    const health = vi.spyOn(jellyfinHealth, 'check').mockReturnValue(check.promise.then(() => 'unreachable'))
+    try {
+      const { controller, store, transport } = setup()
+      await controller.initialize()
+      transport.queuePlay(new Promise(() => {}))
+      const first = controller.playSong(remote, 0)
+      await vi.advanceTimersByTimeAsync(800)
+      await controller.playSong(next, 0)
+      check.resolve()
+      await first
+      expect(store.playback.current?.id).toBe(next.id)
+      expect(store.playback.isPaused).toBe(false)
+      expect(store.playback.issue).toBeUndefined()
+    } finally {
+      health.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('detects a silent remote stall once, preserves its checkpoint, and ignores buffering that resumes', async () => {
+    vi.useFakeTimers()
+    const health = vi.spyOn(jellyfinHealth, 'check').mockResolvedValue('unreachable')
+    try {
+      const { controller, store, bridge, transport } = setup()
+      await controller.initialize()
+      await controller.playTracks([remote, next], 0)
+      const stop = bindPlaybackEvents(store, transport, controller)
+      transport.currentTime = 12
+      transport.emit('timeupdate')
+      transport.emit('waiting')
+      await vi.advanceTimersByTimeAsync(1000)
+      transport.currentTime = 13
+      transport.emit('timeupdate')
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(transport.loadedSources).toHaveLength(1)
+      transport.queuePlay(new Promise(() => {}))
+      transport.emit('waiting')
+      transport.emit('stalled')
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(store.playback.issue?.reason).toBe('unreachable')
+      expect(store.playback.isPaused).toBe(true)
+      expect((await bridge.getSnapshot()).positionMs).toBe(13_000)
+      expect(bridge.commands.filter(({ type }) => type === 'ended')).toHaveLength(0)
+      expect(transport.loadedSources).toHaveLength(2)
+      stop()
+    } finally {
+      health.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['ended', 'error', 'rewind'] as const)(
     'recovers from %s at the current position without consuming the queue',
     async (event) => {
@@ -1369,7 +1532,7 @@ describe('Jellyfin playback interruptions', () => {
     await controller.handleEnded()
     expect(transport.loadedSources).toHaveLength(2)
     expect(store.playback.isPaused).toBe(true)
-    expect(store.playback.error).toMatch(/Jellyfin playback was interrupted/)
+    expect(store.playback.issue?.reason).toBe('interrupted')
     expect((await bridge.getSnapshot()).positionMs).toBe(16_000)
     await controller.resumeSong()
     expect(new URL(transport.loadedSources.at(-1)!.source).searchParams.get('startMs')).toBe('16000')

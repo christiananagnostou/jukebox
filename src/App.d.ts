@@ -1,11 +1,14 @@
 import type { JellyfinAudioTimeline } from '~/jellyfin/model'
 import type { CatalogContinuation } from '~/services/catalog-continuation'
 import type { EqualizerPreset } from '~/services/desktop-equalizer'
+import type { JellyfinHealth } from '~/services/jellyfin-health'
 import type { TrackQueryScope } from '~/services/library-client'
 import type { LibraryRefresh } from '~/services/library-refresh'
 import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
+import type { PlaybackIssue } from '~/services/playback-issue'
 
 export interface Store {
+  jellyfinHealth: JellyfinHealth
   musicSources: MusicSourcesState
   jellyfinCatalogRefreshKey: number
   libraryCatalog: { refreshKey: number; folderErrors: Record<string, string> }
@@ -46,6 +49,7 @@ export interface PlaybackViewState {
   canUndoQueueEdit: boolean
   context: PlaybackTrackView[]
   current?: PlaybackTrackView
+  issue?: PlaybackIssue
   currentContextIndex: number | null
   currentTime: number
   duration: number
@@ -253,6 +257,7 @@ export interface StoreActions {
   playSelection: QRL<(prepare: QRL<PlaybackPreparation>) => Promise<void>>
   playTracks: QRL<(songs: Song[], index: number, source?: PlaybackSource) => Promise<void> | undefined>
   pauseSong: QRL<() => Promise<void> | undefined>
+  retryPlayback: QRL<() => Promise<void> | undefined>
   resumeSong: QRL<() => Promise<void> | undefined>
   nextSong: QRL<() => Promise<void> | undefined>
   prevSong: QRL<() => Promise<void> | undefined>

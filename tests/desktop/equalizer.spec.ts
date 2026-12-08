@@ -91,6 +91,8 @@ test('changes EQ on local and converted Jellyfin audio without interrupting play
         exact: true,
       })
       .click()
+    await expect(page.getByRole('region', { name: 'Now playing', exact: true })
+      .getByRole('heading', { name: remote ? 'Track 1' : 'Local Song 1', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
     await slider.evaluate((element) => {
       ;(element as HTMLInputElement).value = '10'

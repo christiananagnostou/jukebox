@@ -19,6 +19,7 @@ import type {
 } from '~/jellyfin/model'
 import { invoke } from '~/services/native-command'
 
+import { JellyfinConnectionHealth, jellyfinFailureCode } from './jellyfin-health'
 import type { LiveOffsetPage } from './library-client'
 import type { JellyfinDestination } from './library-destination'
 import type { PlaylistPage, PlaylistPageQuery, PlaylistSummary } from './playlist-client'
@@ -30,6 +31,7 @@ let connection: ConnectionChange = { state: 'idle', revision: 0 }
 const sessionListeners = new Set<(event: SessionEvent) => void>()
 
 function publishSessionEvent(event: SessionEvent): void {
+  if (event !== 'settled') jellyfinHealth.reset(event === 'expired' ? 'expired' : 'unknown')
   jellyfinBrowseCache.clear()
   for (const listener of sessionListeners) listener(event)
 }
@@ -51,6 +53,9 @@ async function readSession<Result>(read: () => Promise<Result>): Promise<Result>
     if (connection.revision !== started.revision) throw disconnected()
     return result
   } catch (error) {
+    if (connection.revision === started.revision && jellyfinFailureCode(error) === 'unavailable') {
+      void jellyfinHealth.check()
+    }
     if (
       connection.revision === started.revision &&
       typeof error === 'object' &&
@@ -160,8 +165,22 @@ export const copyJellyfinPlaylist = (id: string, revision: string, name: string)
   readSession(() => invoke<PlaylistSummary>('copy_jellyfin_playlist', { id, revision, name }))
 export const jellyfinBrowseCache = new JellyfinBrowseCache(jellyfinQuery, jellyfinCollection)
 
+export const jellyfinHealth = new JellyfinConnectionHealth(async () => {
+  await readSession(async () => {
+    try {
+      const status = await invoke<JellyfinStatus>('jellyfin_status', { probe: true })
+      if (!status.connected) throw disconnected()
+    } catch (error) {
+      // A media request can observe an expired token before the webview does.
+      if (jellyfinFailureCode(error) === 'disconnected') throw { code: 'expired' }
+      throw error
+    }
+  })
+})
+
 export async function jellyfinStatus(): Promise<JellyfinStatus> {
-  const status = await invoke<JellyfinStatus>('jellyfin_status')
+  const status = await readSession(() => invoke<JellyfinStatus>('jellyfin_status'))
+  jellyfinHealth.configure(status.connected)
   if (!status.connected) jellyfinBrowseCache.clear()
   return status
 }
