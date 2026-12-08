@@ -34,7 +34,7 @@ test('local and Jellyfin favorites share one collection and survive sign-out and
   await page.getByRole('textbox', { name: 'Username' }).fill('fixture')
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toBeVisible()
-  await expect(page.getByRole('link', { name: 'Browse albums', exact: true })).toHaveAttribute('href', '/albums/')
+  await expect(page.getByRole('button', { name: 'Check connection', exact: true })).toBeEnabled()
   await page.goto('/playlists/')
   await favorites.click()
   await expect(remote).toBeEnabled()

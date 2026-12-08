@@ -1,6 +1,16 @@
 import { DesktopEqualizer } from './desktop-equalizer'
 
-export type AudioTransportEvent = 'durationchange' | 'ended' | 'error' | 'pause' | 'play' | 'timeupdate'
+export type AudioTransportEvent =
+  | 'durationchange'
+  | 'ended'
+  | 'error'
+  | 'pause'
+  | 'play'
+  | 'timeupdate'
+  | 'waiting'
+  | 'stalled'
+  | 'playing'
+  | 'loadstart'
 
 interface AudioTimeline {
   origin?: number

@@ -4,6 +4,7 @@ import type { Store } from '~/App'
 import {
   jellyfinBrowseCache,
   jellyfinError,
+  jellyfinHealth,
   jellyfinLibraries,
   jellyfinStatus,
   subscribeJellyfinCatalog,
@@ -28,6 +29,7 @@ export function useMusicSources(store: Store) {
     try {
       const status = await jellyfinStatus()
       if (store.musicSources.jellyfin.generation !== generation) return
+      if (status.connected) void jellyfinHealth.check()
       const result = status.connected
         ? { state: 'ready' as const, libraries: await jellyfinLibraries() }
         : status.warning
@@ -70,10 +72,36 @@ export function useMusicSources(store: Store) {
           })
         }
       })
+      let previousHealth = store.jellyfinHealth
+      const stopHealth = jellyfinHealth.subscribe((value) => {
+        store.jellyfinHealth = value
+        if (
+          value === 'reachable' &&
+          previousHealth === 'unreachable' &&
+          store.musicSources.jellyfin.state === 'unavailable'
+        ) {
+          void refreshMusicSources()
+        }
+        previousHealth = value
+      })
+      const networkChanged = () => {
+        if (document.visibilityState === 'visible') void jellyfinHealth.check(true)
+      }
+      window.addEventListener('focus', networkChanged)
+      document.addEventListener('visibilitychange', networkChanged)
+      window.addEventListener('online', networkChanged)
+      window.addEventListener('offline', networkChanged)
+      const heartbeat = window.setInterval(() => {
+        if (document.visibilityState === 'visible') void jellyfinHealth.check()
+      }, 30_000)
       let disposed = false
       let stopCatalog: (() => void) | undefined
       void subscribeJellyfinCatalog((event) => {
         if (disposed || event === 'status') return
+        if (event === 'failed') {
+          void jellyfinHealth.check()
+          return
+        }
         jellyfinBrowseCache.clear()
         if (event === 'accessChanged') {
           void refreshMusicSources()
@@ -90,6 +118,12 @@ export function useMusicSources(store: Store) {
         disposed = true
         stopCatalog?.()
         unsubscribe()
+        stopHealth()
+        window.clearInterval(heartbeat)
+        window.removeEventListener('focus', networkChanged)
+        document.removeEventListener('visibilitychange', networkChanged)
+        window.removeEventListener('online', networkChanged)
+        window.removeEventListener('offline', networkChanged)
         store.musicSources = reduceMusicSources(store.musicSources, {
           type: 'checkJellyfin',
           generation: store.musicSources.jellyfin.generation + 1,

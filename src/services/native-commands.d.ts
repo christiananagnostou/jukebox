@@ -76,6 +76,7 @@ export type NativeCommand =
   | 'start_library_refresh'
   | 'start_tailscale_serve'
   | 'stop_tailscale_serve'
+  | 'take_playback_stream_error'
   | 'update_favorite_rating'
   | 'update_jellyfin_favorite_rating'
   | 'update_smart_playlist'

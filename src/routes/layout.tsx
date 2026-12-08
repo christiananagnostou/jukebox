@@ -32,6 +32,7 @@ export default component$(() => {
     {
       libraryCatalog: { folderErrors: {}, refreshKey: 0 },
       musicSources: createMusicSources(),
+      jellyfinHealth: 'unknown',
       jellyfinCatalogRefreshKey: 0,
       playback: createPlaybackViewState(),
       equalizer: { preset: 'off', message: '' },

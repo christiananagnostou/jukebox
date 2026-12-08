@@ -46,6 +46,8 @@ type DesktopFixtureOptions = {
   holdProviderPlaylists?: boolean
   changeProviderPlaylistOnCopy?: boolean
   transcodedJellyfin?: boolean
+  offlineJellyfin?: boolean
+  missingLocalFile?: boolean
   mediaUrl?: string
   jellyfinDurationMs?: number
   truncatedJellyfinLoads?: number
@@ -408,6 +410,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       transitionPending: false,
       volumePercent: 100,
     }
+    let rollback: typeof playback | undefined
     const invoke = async (command: string, args: Record<string, unknown> = {}) => {
       const call: RecordedCall = { command, args, bytes: 0, started: performance.now() }
       calls.push(call)
@@ -434,6 +437,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               ? (args.trackIds as string[]).map((id) => localTrack(Number(id.split('-').at(-1))))
               : []
           case 'authorize_playback_asset':
+            if (options.missingLocalFile && !String(args.trackId).startsWith('jf_')) throw 'file_missing'
             return options.mediaUrl ?? new URL('/synthetic-playback.wav', window.location.href).href
           case 'get_jellyfin_favorite_rating': {
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
@@ -475,6 +479,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
             if (command.type === 'enqueue') playback.queue = [...playback.queue, ...(command.entries || [])]
             if (command.type === 'replaceContext' && command.trackIds && command.startIndex !== undefined) {
+              rollback = structuredClone(playback)
               const trackIds = command.trackIds
               const trackId = trackIds[command.startIndex]
               playback.context = {
@@ -499,6 +504,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               const cursor = (playback.context.cursor ?? -1) + 1
               const contextIndex = playback.context.order[cursor]
               if (contextIndex !== undefined) {
+                rollback = structuredClone(playback)
                 playback.context.cursor = cursor
                 playback.current = { contextIndex, trackId: playback.context.trackIds[contextIndex] }
                 playback.status = 'playing'
@@ -506,7 +512,18 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 playback.positionMs = 0
               }
             }
-            if (command.type === 'commitTransition') playback.transitionPending = false
+            if (command.type === 'commitTransition') {
+              playback.transitionPending = false
+              rollback = undefined
+            }
+            if (rollback && (command.type === 'rejectTransition' || command.type === 'cancelTransition')) {
+              Object.assign(playback, rollback, { revision: playback.revision, transitionPending: false })
+              if (command.type === 'rejectTransition') {
+                playback.status = 'paused'
+                playback.error = { code: command.code, recoverable: command.recoverable }
+              }
+              rollback = undefined
+            }
             if (command.type === 'pause') playback.status = 'paused'
             if (command.type === 'play') {
               playback.status = 'playing'
@@ -1088,7 +1105,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             connected = false
             localStorage.setItem('jukebox.fixture-jellyfin-disconnected', '1')
             return
+          case 'take_playback_stream_error':
+            return null
           case 'jellyfin_status':
+            if (args.probe && options.offlineJellyfin && !sessionStorage.getItem('fixture-server-online')) {
+              throw { code: 'unavailable', message: 'Server unreachable' }
+            }
             return { connected, mobileEnabled: false }
           case 'jellyfin_catalog_status':
             return {

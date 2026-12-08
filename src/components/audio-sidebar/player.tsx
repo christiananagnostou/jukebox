@@ -15,13 +15,8 @@ import {
   libraryDestinationHref,
   trackMetadataDestinations,
 } from '~/services/library-destination'
-import {
-  DEFAULT_VOLUME_PERCENT,
-  PLAYBACK_ACCESS_ERROR_MESSAGE,
-  playbackSong,
-  playbackTrackStatus,
-  playbackTrackTitle,
-} from '~/services/playback-view'
+import { playbackReasons, recoveryLink } from '~/services/playback-issue'
+import { DEFAULT_VOLUME_PERCENT, playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
 
 import { MusicNote } from '../svg/MusicNote'
 import { NextTrack } from '../svg/NextTrack'
@@ -32,6 +27,7 @@ import { PrevTrack } from '../svg/PrevTrack'
 import { Star0 } from '../svg/Star0'
 import { Star1 } from '../svg/Star1'
 import { Star2 } from '../svg/Star2'
+import { WarningIcon } from '../svg/WarningIcon'
 import PlaybackLink from './playback-link'
 
 const MODE_BUTTON_CLASS =
@@ -82,6 +78,8 @@ export default component$(() => {
   const storeActions = useContext(StoreActionsContext)
   const selection = useComputed$(() => store.playback.current)
   const current = useComputed$(() => playbackSong(selection.value))
+  const issue = useComputed$(() => store.playback.issue)
+  const link = useComputed$(() => issue.value && recoveryLink(issue.value.reason))
   const scrub = useSignal<{ id: string; seconds: number }>()
   const position = useComputed$(() =>
     scrub.value && scrub.value.id === current.value?.id ? scrub.value.seconds : store.playback.currentTime
@@ -165,9 +163,9 @@ export default component$(() => {
                 {current.value.title}
               </PlaybackLink>
             ) : selection.value ? (
-              playbackTrackTitle(selection.value)
+              (issue.value?.trackId === selection.value.id && issue.value.title) || playbackTrackTitle(selection.value)
             ) : (
-              'Nothing playing'
+              issue.value?.title || 'Nothing playing'
             )}
           </h2>
           {current.value?.artist ? (
@@ -180,7 +178,11 @@ export default component$(() => {
             </Link>
           ) : (
             <p class="text-xs leading-5 text-slate-400">
-              {selection.value ? playbackTrackStatus(selection.value) : 'Choose a track from your library'}
+              {issue.value && (!selection.value || issue.value.trackId === selection.value.id)
+                ? ''
+                : selection.value
+                  ? playbackTrackStatus(selection.value)
+                  : 'Choose a track from your library'}
             </p>
           )}
           {current.value?.album && (
@@ -250,9 +252,9 @@ export default component$(() => {
           {!selection.value ? (
             <button
               class={PRIMARY_BUTTON_CLASS}
-              onClick$={storeActions.nextSong}
-              aria-label="Play queued track"
-              title="Play queued track"
+              onClick$={issue.value ? storeActions.retryPlayback : storeActions.nextSong}
+              aria-label={issue.value ? 'Retry playback' : 'Play queued track'}
+              title={issue.value ? 'Retry playback' : 'Play queued track'}
             >
               <Play />
             </button>
@@ -350,29 +352,32 @@ export default component$(() => {
         )}
       </div>
 
-      {(store.playback.error || favoriteError.value) && (
-        <div role="alert" class="mx-3 mb-3 border-l-2 border-red-500 bg-red-950/60 px-3 py-2 text-xs text-red-100">
-          <p>{favoriteError.value || store.playback.error}</p>
-          {store.playback.error === PLAYBACK_ACCESS_ERROR_MESSAGE ? (
-            <Link
-              class="mt-2 inline-block font-semibold text-red-200 underline decoration-red-500/60 underline-offset-2 hover:text-white"
-              href="/settings/library/"
-            >
-              Reconnect a music folder
-            </Link>
-          ) : (
-            store.playback.error &&
-            current.value && (
-              <button
-                type="button"
-                class="mt-2 font-semibold text-red-200 underline decoration-red-500/60 underline-offset-2 hover:text-white"
-                onClick$={storeActions.resumeSong}
-              >
-                Try again
-              </button>
-            )
+      {(issue.value || store.playback.error) && (
+        <div class="playback-notice" role="alert">
+          {issue.value?.title && selection.value && issue.value.trackId !== selection.value.id && (
+            <span class="playback-failed-title" title={issue.value.title}>
+              {issue.value.title}
+            </span>
           )}
+          <div class="playback-notice-row">
+            <WarningIcon />
+            <span>{issue.value ? playbackReasons[issue.value.reason] : store.playback.error}</span>
+            {link.value ? (
+              <Link href={link.value.href}>{link.value.label}</Link>
+            ) : (
+              issue.value && (
+                <button type="button" onClick$={storeActions.retryPlayback}>
+                  Try again
+                </button>
+              )
+            )}
+          </div>
         </div>
+      )}
+      {favoriteError.value && (
+        <p class="playback-notice" role="status">
+          {favoriteError.value}
+        </p>
       )}
 
       {current.value && (

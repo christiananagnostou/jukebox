@@ -10,9 +10,9 @@ import {
   type DesktopEqualizer,
   type EqualizerPreset,
 } from '~/services/desktop-equalizer'
-import { subscribeJellyfinSession } from '~/services/jellyfin'
+import { jellyfinHealth, subscribeJellyfinSession } from '~/services/jellyfin'
 import { bindPlaybackMediaActions, syncPlaybackMediaSession } from '~/services/media-session'
-import { authorizePlaybackSource, PlaybackSourceAccessError } from '~/services/media-source'
+import { authorizePlaybackSource, remotePlaybackFailure } from '~/services/media-source'
 import { invoke } from '~/services/native-command'
 import {
   NativePlaybackBridge,
@@ -21,26 +21,16 @@ import {
   type PlaybackSelection,
   type PlaybackSnapshot,
 } from '~/services/playback-client'
+import { healthFailure, metadataFailure, PlaybackFailure, type PlaybackReason } from '~/services/playback-issue'
 import { PlaybackMetadata, REMOTE_PLAYBACK_BATCH_SIZE } from '~/services/playback-metadata'
-import {
-  commitPlaybackView,
-  PLAYBACK_ACCESS_ERROR_MESSAGE,
-  PLAYBACK_ERROR_MESSAGE,
-  playbackSong,
-  projectPlaybackView,
-} from '~/services/playback-view'
+import { commitPlaybackView, PLAYBACK_ERROR_MESSAGE, playbackSong, projectPlaybackView } from '~/services/playback-view'
 
-export {
-  PLAYBACK_ACCESS_ERROR_MESSAGE,
-  PLAYBACK_ERROR_MESSAGE,
-  PLAYBACK_PERSISTENCE_WARNING_MESSAGE,
-} from '~/services/playback-view'
+export { PLAYBACK_ERROR_MESSAGE, PLAYBACK_PERSISTENCE_WARNING_MESSAGE } from '~/services/playback-view'
 
 const POSITION_OBSERVATION_INTERVAL_MS = 250
 const CONTEXT_LOOKAHEAD_TRACKS = 8
 const REMOTE_END_TOLERANCE_SECONDS = 1
 const REMOTE_RECOVERY_TIMEOUT_MS = 8_000
-const REMOTE_INTERRUPTED_MESSAGE = 'Jellyfin playback was interrupted. Press Play to resume.'
 const SEEK_ERROR_MESSAGE = 'Could not seek in this Jellyfin track. Try again.'
 let queueSequence = 0
 let remoteStreamSequence = 0
@@ -76,6 +66,7 @@ interface LoadedMedia {
   url: string
   audio?: Song['jellyfinAudio']
   origin?: number
+  streamId?: string
 }
 
 type TransitionCommand =
@@ -134,6 +125,7 @@ export interface PlaybackController {
   playTracks(songs: Song[], index: number, source?: PlaybackSource): Promise<void>
   prevSong(): Promise<void>
   resumeSong(): Promise<void>
+  retryPlayback(): Promise<void>
   removeQueuedSong(entryId: string): Promise<void>
   refreshVisibleMetadata(): void
   invalidateRemoteMetadata(expired?: boolean): void
@@ -160,6 +152,29 @@ async function waitForIntent<Result>(work: Promise<Result>, signal: AbortSignal)
   }
 }
 
+// A slow transcode is allowed to start while the authenticated server still answers.
+async function waitForJellyfinLoad<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  timeoutMs = 15_000
+): Promise<T | undefined> {
+  let probe: ReturnType<typeof setTimeout> | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    probe = setTimeout(async () => {
+      const reason = healthFailure(await jellyfinHealth.check(true))
+      if (reason) reject(new PlaybackFailure(reason))
+    }, 750)
+    deadline = setTimeout(() => reject(new PlaybackFailure('timeout')), timeoutMs)
+  })
+  try {
+    return await waitForIntent(Promise.race([work, timeout]), signal)
+  } finally {
+    clearTimeout(probe)
+    clearTimeout(deadline)
+  }
+}
+
 function snapshotTrackIds(snapshot: PlaybackSnapshot): Set<string> {
   return new Set([
     ...snapshot.context.trackIds,
@@ -183,14 +198,20 @@ function jellyfinTailStart(durationSeconds: number): number {
   return Math.max(0, durationSeconds - 5)
 }
 
-function recordPlaybackFailure(store: PlaybackStore): void {
-  store.playback.error = PLAYBACK_ERROR_MESSAGE
-  store.playback.isPaused = true
+class ReportedPlaybackFailure extends Error {
+  constructor(cause?: unknown) {
+    super(PLAYBACK_ERROR_MESSAGE, { cause })
+  }
 }
 
-function recordSourceFailure(store: PlaybackStore, error: unknown): void {
-  store.playback.error =
-    error instanceof PlaybackSourceAccessError ? PLAYBACK_ACCESS_ERROR_MESSAGE : PLAYBACK_ERROR_MESSAGE
+// The player owns failures for a specific track. Pages still handle failures
+// preparing a collection, including a playlist that changed before selection.
+function propagatePreparationError(error: unknown): void {
+  if (!(error instanceof ReportedPlaybackFailure)) throw error
+}
+
+function recordPlaybackFailure(store: PlaybackStore): void {
+  store.playback.error = PLAYBACK_ERROR_MESSAGE
   store.playback.isPaused = true
 }
 
@@ -229,21 +250,36 @@ export function createPlaybackController(
   let seekRequest = 0
   let attemptedRecovery = false
 
+  let failedCommand: PlaybackCommand['type'] | undefined
+  let retryFailed: (() => Promise<void>) | undefined
+  const clearIssue = () => {
+    failedCommand = undefined
+    retryFailed = undefined
+    store.playback.issue = undefined
+  }
+  const failTrack = (id: string, reason: PlaybackReason, retry: () => Promise<void>, title?: string) => {
+    failedCommand = undefined
+    retryFailed = retry
+    store.playback.issue = { trackId: id, reason, title: title || playbackSong(metadata.get(id))?.title }
+  }
+
   const loadMedia = (media: LoadedMedia, position = 0, forceOffset = false) => {
     const duration = (media.audio?.durationMs ?? 0) / 1000
     const origin =
       duration > 0 && (forceOffset || (media.audio?.transcodes && position > 0))
         ? Math.max(0, Math.min(position, jellyfinTailStart(duration)))
         : undefined
-    loadedMedia = { ...media, origin }
+    let streamId: string | undefined
     let url = media.url
-    if (media.audio) {
+    if (parseJellyfinId(media.id)) {
       const stream = new URL(media.url)
       remoteStreamSequence += 1
-      stream.searchParams.set('streamId', `${Date.now().toString(36)}-${remoteStreamSequence.toString(36)}`)
+      streamId = `${Date.now().toString(36)}-${remoteStreamSequence.toString(36)}`
+      stream.searchParams.set('streamId', streamId)
       if (origin !== undefined) stream.searchParams.set('startMs', String(milliseconds(origin)))
       url = stream.href
     }
+    loadedMedia = { ...media, origin, streamId }
     transport.load(url, media.id, { duration, origin })
     transport.currentTime = position
   }
@@ -257,37 +293,47 @@ export function createPlaybackController(
     transition.state === 'idle' &&
     Boolean(transport.loadedSongId && transport.loadedSongId === store.playback.current?.id)
 
-  const playMedia = async (signal?: AbortSignal, timeoutMs?: number): Promise<boolean> => {
-    if (signal?.aborted) return false
-    if (!signal) {
-      await transport.play()
-      return true
-    }
-    let interrupt = () => {}
-    const superseded = new Promise<boolean>((resolve) => {
-      interrupt = () => {
-        transport.pause()
-        resolve(false)
-      }
-      signal.addEventListener('abort', interrupt, { once: true })
-    })
-    const timeout = timeoutMs === undefined ? undefined : setTimeout(interrupt, timeoutMs)
+  const playMedia = async (signal: AbortSignal, timeoutMs?: number): Promise<boolean> => {
+    if (signal.aborted) return false
+    const streamId = loadedMedia?.streamId
+    let active = true
+    const interrupt = () => transport.pause()
+    signal.addEventListener('abort', interrupt, { once: true })
     try {
-      return await Promise.race([transport.play().then(() => !signal.aborted), superseded])
+      const playback = transport.play().then(() => true)
+      if (!streamId) return (await waitForIntent(playback, signal)) ?? false
+      const checked = playback.catch(async (error) => {
+        if (!active || signal.aborted) throw error
+        const reason = await remotePlaybackFailure(streamId)
+        throw reason ? new PlaybackFailure(reason) : error
+      })
+      return (await waitForJellyfinLoad(checked, signal, timeoutMs)) ?? false
+    } catch (error) {
+      if (!signal.aborted) interrupt()
+      throw error
     } finally {
-      clearTimeout(timeout)
+      active = false
       signal.removeEventListener('abort', interrupt)
     }
   }
 
-  const resolveSelectedSong = async (
+  const resolveSelectedTrack = async (
     selection: Pick<PlaybackSelection, 'trackId'> | null | undefined,
     signal: AbortSignal
-  ) => {
-    if (!selection || signal.aborted) return undefined
+  ): Promise<{ song: Song; reason?: never } | { song?: never; reason: PlaybackReason }> => {
+    if (!selection || signal.aborted) return { reason: 'playback' }
     const id = selection.trackId
-    if (metadata.get(id).state !== 'ready') await waitForIntent(metadata.resolve([id], true), signal)
-    return signal.aborted ? undefined : playbackSong(metadata.get(id))
+    if (metadata.get(id).state !== 'ready') {
+      const read = metadata.resolve([id], true)
+      try {
+        if (parseJellyfinId(id)) await waitForJellyfinLoad(read, signal)
+        else await waitForIntent(read, signal)
+      } catch (error) {
+        return { reason: error instanceof PlaybackFailure ? error.reason : 'playback' }
+      }
+    }
+    const track = metadata.get(id)
+    return track.state === 'ready' ? { song: track.song } : { reason: metadataFailure(track) }
   }
 
   const projectMetadata = (snapshot: PlaybackSnapshot) => {
@@ -377,15 +423,29 @@ export function createPlaybackController(
   const playPreparedTransition = async (
     snapshot: PlaybackSnapshot,
     signal: AbortSignal,
+    command: PlaybackCommand,
     selection?: PreparedPlayback
   ): Promise<void> => {
     const previousMedia = loadedMedia
     const previousPosition = transport.currentTime
     let mediaChanged = false
 
+    const id = snapshot.current?.trackId
+    const report = (reason: PlaybackReason) => {
+      if (!id || signal.aborted) return
+      failTrack(
+        id,
+        reason,
+        () => (selection ? startSelection(() => selection) : playByTransport(command)),
+        selection?.song.title
+      )
+      if (!selection) failedCommand = command.type
+    }
+
     const rollback = async (code?: 'decoder' | 'unavailable') => {
       if (!snapshot.transitionPending) {
-        transport.pause()
+        if (mediaChanged) clearMedia()
+        else transport.pause()
         mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: code ?? 'decoder', recoverable: true }))
         return
       }
@@ -404,10 +464,11 @@ export function createPlaybackController(
       mirrorSnapshot(restored)
     }
 
-    const song =
-      selection?.song.id === snapshot.current?.trackId
-        ? selection?.song
-        : await resolveSelectedSong(snapshot.current, signal)
+    const resolved =
+      selection && selection.song.id === snapshot.current?.trackId
+        ? { song: selection.song }
+        : await resolveSelectedTrack(snapshot.current, signal)
+    const { song } = resolved
     if (selection && selection.remoteGeneration !== remoteGeneration && parseJellyfinId(selection.song.id)) {
       await rollback()
       return
@@ -418,7 +479,8 @@ export function createPlaybackController(
     }
     if (!song) {
       await rollback('unavailable')
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+      if (id) report(resolved.reason ?? 'playback')
+      throw new ReportedPlaybackFailure()
     }
 
     let source: string | undefined
@@ -433,8 +495,8 @@ export function createPlaybackController(
       }
       recordPlaybackClientEvent('source_authorization_failed')
       await rollback('unavailable')
-      recordSourceFailure(store, error)
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+      report(error instanceof PlaybackFailure ? error.reason : 'playback')
+      throw new ReportedPlaybackFailure()
     }
 
     if (signal.aborted) {
@@ -460,6 +522,7 @@ export function createPlaybackController(
         const committed = await bridge.dispatch(
           snapshot.transitionPending ? { type: 'commitTransition' } : { type: 'play' }
         )
+        clearIssue()
         mirrorSnapshot(committed, selection)
         attemptedRecovery = false
         return
@@ -468,7 +531,8 @@ export function createPlaybackController(
       if (!signal.aborted) {
         recordPlaybackClientEvent('media_play_failed')
         await rollback('decoder').catch(() => recordPlaybackFailure(store))
-        throw new Error(PLAYBACK_ERROR_MESSAGE, { cause: error })
+        report(error instanceof PlaybackFailure ? error.reason : 'playback')
+        throw new ReportedPlaybackFailure(error)
       }
     }
     await rollback()
@@ -587,13 +651,23 @@ export function createPlaybackController(
       if (playing) {
         if (await playMedia(signal)) return true
       } else {
-        await transport.waitForMetadata?.(signal)
+        await waitForJellyfinLoad(transport.waitForMetadata?.(signal) ?? Promise.resolve(), signal)
         if (!signal.aborted) return true
       }
-    } catch {
-      if (!signal.aborted) store.playback.error = SEEK_ERROR_MESSAGE
+    } catch (error) {
+      if (signal.aborted) return false
+      const reason = error instanceof PlaybackFailure ? error.reason : await remotePlaybackFailure(requested?.streamId)
+      if (signal.aborted || disposed || loadedMedia !== requested) return false
+      if (reason) {
+        clearMedia()
+        await bridge.observePosition(previous.id, milliseconds(previousPosition), milliseconds(duration), true)
+        mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'unavailable', recoverable: true }))
+        if (!signal.aborted) failTrack(previous.id, reason, () => playByTransport({ type: 'play' }))
+        return false
+      }
+      store.playback.error = SEEK_ERROR_MESSAGE
     }
-    if (!disposed && loadedMedia === requested) {
+    if (!disposed && !signal.aborted && loadedMedia === requested) {
       loadMedia(previous, previousPosition, previous.origin !== undefined)
       if (playing) void transport.play().catch(() => recordPlaybackFailure(store))
     }
@@ -602,13 +676,14 @@ export function createPlaybackController(
 
   const recoverRemoteMedia = async (media: LoadedMedia, position: number, duration: number, signal: AbortSignal) => {
     let resumed = false
+    let reason: PlaybackReason = 'interrupted'
     if (!attemptedRecovery) {
       attemptedRecovery = true
       try {
         loadMedia(media, position, true)
         resumed = await playMedia(signal, REMOTE_RECOVERY_TIMEOUT_MS)
-      } catch {
-        // The manual retry can reauthorize the asset after a failed recovery.
+      } catch (error) {
+        if (error instanceof PlaybackFailure) reason = error.reason
       }
     }
     if (signal.aborted) {
@@ -625,7 +700,7 @@ export function createPlaybackController(
         return
       }
       mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
-      store.playback.error = REMOTE_INTERRUPTED_MESSAGE
+      if (!signal.aborted) failTrack(media.id, reason, () => playByTransport({ type: 'play' }))
     } catch {
       if (!signal.aborted) {
         clearMedia()
@@ -684,7 +759,7 @@ export function createPlaybackController(
       snapshot.transitionPending ||
       (snapshot.current && (command.type === 'next' || command.type === 'ended' || command.type === 'replaceContext'))
     ) {
-      await playPreparedTransition(snapshot, signal, selection)
+      await playPreparedTransition(snapshot, signal, command, selection)
     } else {
       mirrorSnapshot(snapshot)
       if (!snapshot.current) transport.pause()
@@ -762,6 +837,11 @@ export function createPlaybackController(
     const previousQueue = mirroredSnapshot?.queue ?? []
     const snapshot = await bridge.dispatch(command)
     if (
+      (failedCommand === 'next' || failedCommand === 'ended') &&
+      snapshot.queue[0]?.entryId !== previousQueue[0]?.entryId
+    )
+      clearIssue()
+    if (
       snapshot.queue.length !== previousQueue.length ||
       snapshot.queue.some((entry, index) => entry.entryId !== previousQueue[index]?.entryId)
     ) {
@@ -798,6 +878,7 @@ export function createPlaybackController(
     prepare: (signal: AbortSignal) => PlaybackInput | undefined | Promise<PlaybackInput | undefined>
   ) =>
     withIntent(async (signal) => {
+      clearIssue()
       const generation = remoteGeneration
       const selection = await prepare(signal)
       if (!selection || signal.aborted) return
@@ -807,13 +888,17 @@ export function createPlaybackController(
       let url: string | undefined
       try {
         url = loadedMedia?.id === song.id ? loadedMedia.url : await waitForIntent(resolveSource(song), signal)
-        if (!url && !signal.aborted) throw new Error(PLAYBACK_ERROR_MESSAGE)
+        if (!url && !signal.aborted) throw new PlaybackFailure('playback')
       } catch (error) {
         if (signal.aborted) return
         recordPlaybackClientEvent('source_authorization_failed')
-        store.playback.error =
-          error instanceof PlaybackSourceAccessError ? PLAYBACK_ACCESS_ERROR_MESSAGE : PLAYBACK_ERROR_MESSAGE
-        throw new Error(PLAYBACK_ERROR_MESSAGE, { cause: error })
+        failTrack(
+          song.id,
+          error instanceof PlaybackFailure ? error.reason : 'playback',
+          () => startSelection(() => selection),
+          song.title
+        )
+        throw new ReportedPlaybackFailure(error)
       }
       if (signal.aborted || !url || lostAuthorization()) return
       await runTransition(
@@ -866,10 +951,13 @@ export function createPlaybackController(
       const track = context[index]
       if (!track) return undefined
       const source = store.playback.source
-      const song = playbackSong(track) ?? (await resolveSelectedSong({ trackId: track.id }, signal))
+      const resolved =
+        track.state === 'ready' ? { song: track.song } : await resolveSelectedTrack({ trackId: track.id }, signal)
+      const { song } = resolved
       if (!song && !signal.aborted) {
         refreshMetadataView()
-        throw new Error(PLAYBACK_ERROR_MESSAGE)
+        failTrack(track.id, resolved.reason ?? 'playback', () => playContextTrack(index))
+        throw new ReportedPlaybackFailure()
       }
       const existingPlan = continuation && continuationAuthorized(continuation) ? continuation.plan : undefined
       return song
@@ -879,11 +967,16 @@ export function createPlaybackController(
 
   const resumeCurrent = async (signal: AbortSignal) => {
     const selection = mirroredSnapshot?.current
-    const current = selection ? await resolveSelectedSong(selection, signal) : playbackSong(store.playback.current)
+    const resolved = selection
+      ? await resolveSelectedTrack(selection, signal)
+      : { song: playbackSong(store.playback.current), reason: 'playback' as const }
+    const current = resolved.song
     if (signal.aborted) return
     if (selection && !current) {
       mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'unavailable', recoverable: true }))
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+      if (!signal.aborted)
+        failTrack(selection.trackId, resolved.reason ?? 'playback', () => playByTransport({ type: 'play' }))
+      throw new ReportedPlaybackFailure()
     }
     if (current && transport.loadedSongId !== current.id) {
       try {
@@ -898,23 +991,32 @@ export function createPlaybackController(
         } catch {
           recordPlaybackFailure(store)
         }
-        recordSourceFailure(store, error)
-        throw new Error(PLAYBACK_ERROR_MESSAGE)
+        if (!signal.aborted)
+          failTrack(current.id, error instanceof PlaybackFailure ? error.reason : 'playback', () =>
+            playByTransport({ type: 'play' })
+          )
+        throw new ReportedPlaybackFailure()
       }
     }
     try {
-      if (await playMedia(signal)) {
+      if (current && (await playMedia(signal))) {
+        clearIssue()
         mirrorSnapshot(await bridge.dispatch({ type: 'play' }))
         attemptedRecovery = false
       }
-    } catch {
+    } catch (error) {
       if (signal.aborted) return
+      clearMedia()
       try {
         mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
       } catch {
         recordPlaybackFailure(store)
       }
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+      if (current && !signal.aborted)
+        failTrack(current.id, error instanceof PlaybackFailure ? error.reason : 'playback', () =>
+          playByTransport({ type: 'play' })
+        )
+      throw new ReportedPlaybackFailure()
     }
   }
 
@@ -933,6 +1035,7 @@ export function createPlaybackController(
       await dispatchQueueEdit({ type: 'clearUpcoming' })
     },
     clearPlayback: async () => {
+      clearIssue()
       intent?.abort()
       continuation = undefined
       await waitForTransition()
@@ -993,11 +1096,27 @@ export function createPlaybackController(
         await recoverRemote(store.playback.currentTime, duration)
         return
       }
-      try {
+      const media = loadedMedia
+      if (!media) return
+      await withIntent(async (signal) => {
+        let reason: PlaybackReason = 'playback'
+        if (media.streamId) {
+          reason = (await remotePlaybackFailure(media.streamId)) ?? reason
+        } else {
+          const song = playbackSong(metadata.get(media.id))
+          if (song) {
+            try {
+              await resolveSource(song)
+            } catch (error) {
+              if (error instanceof PlaybackFailure) reason = error.reason
+            }
+          }
+        }
+        if (signal.aborted || loadedMedia !== media) return
+        clearMedia()
         mirrorSnapshot(await bridge.dispatch({ type: 'reportError', code: 'decoder', recoverable: true }))
-      } catch {
-        recordPlaybackFailure(store)
-      }
+        if (!signal.aborted) failTrack(media.id, reason, () => playByTransport({ type: 'play' }))
+      }).catch(() => recordPlaybackFailure(store))
     },
     initialize,
     isCommittedMedia,
@@ -1043,9 +1162,14 @@ export function createPlaybackController(
         : playByTransport({ type: 'previous' })
     },
     resumeSong: () => playByTransport({ type: 'play' }),
+    retryPlayback: async () => {
+      if (store.playback.issue?.reason === 'unreachable') void jellyfinHealth.check(true)
+      await retryFailed?.().catch(() => undefined)
+    },
     refreshVisibleMetadata,
     invalidateRemoteMetadata: (expired) => {
       remoteGeneration += 1
+      if (store.playback.issue && parseJellyfinId(store.playback.issue.trackId)) clearIssue()
       if (continuation && continuation.plan.order.kind !== 'local') continuation.state = { kind: 'idle' }
       metadata.clearRemote(expired ? 'signIn' : undefined)
       refreshMetadataView()
@@ -1056,6 +1180,9 @@ export function createPlaybackController(
           .then(async () => {
             if (!disposed && mirroredSnapshot?.current?.trackId === trackId) {
               mirrorSnapshot(await bridge.dispatch({ type: 'pause' }))
+              if (expired && mirroredSnapshot?.current?.trackId === trackId) {
+                failTrack(trackId, 'signIn', () => playByTransport({ type: 'play' }))
+              }
             }
           })
           .catch(() => recordPlaybackFailure(store))
@@ -1139,6 +1266,27 @@ export function bindPlaybackEvents(
   controller: PlaybackController
 ): () => void {
   let lastPositionObservation = 0
+  let stallTimer: ReturnType<typeof setTimeout> | undefined
+  const clearStall = () => {
+    clearTimeout(stallTimer)
+    stallTimer = undefined
+  }
+  const watchStall = () => {
+    const id = transport.loadedSongId
+    if (stallTimer || !id || !parseJellyfinId(id) || !controller.isCommittedMedia() || store.playback.isPaused) return
+    const position = transport.currentTime
+    stallTimer = setTimeout(() => {
+      clearStall()
+      if (
+        transport.loadedSongId === id &&
+        controller.isCommittedMedia() &&
+        !store.playback.isPaused &&
+        transport.currentTime === position
+      ) {
+        void controller.handleMediaError()
+      }
+    }, 3_000)
+  }
   const observePosition = (force = false) => {
     const now = Date.now()
     if (!force && now - lastPositionObservation < POSITION_OBSERVATION_INTERVAL_MS) return
@@ -1157,14 +1305,23 @@ export function bindPlaybackEvents(
   }
   const unsubscribe = [
     transport.subscribe('durationchange', () => updateTimeline(true)),
-    transport.subscribe('timeupdate', () => updateTimeline(false)),
+    transport.subscribe('timeupdate', () => {
+      if (transport.currentTime !== store.playback.currentTime) clearStall()
+      updateTimeline(false)
+    }),
+    transport.subscribe('waiting', watchStall),
+    transport.subscribe('stalled', watchStall),
+    transport.subscribe('playing', clearStall),
+    transport.subscribe('loadstart', clearStall),
     transport.subscribe('play', () => {
       if (controller.isCommittedMedia()) store.playback.isPaused = false
     }),
     transport.subscribe('pause', () => {
+      clearStall()
       if (controller.isCommittedMedia()) store.playback.isPaused = true
     }),
     transport.subscribe('ended', () => {
+      clearStall()
       if (controller.isCommittedMedia()) void controller.handleEnded().catch(() => undefined)
     }),
     transport.subscribe('error', () => {
@@ -1173,6 +1330,7 @@ export function bindPlaybackEvents(
   ]
 
   return () => {
+    clearStall()
     for (const removeListener of unsubscribe) removeListener()
   }
 }
@@ -1195,27 +1353,30 @@ export function useAudioPlayer(store: Store) {
     if (!controller.value) {
       recordPlaybackClientEvent('controller_unavailable')
       recordPlaybackFailure(store)
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+      return
     }
-    return controller.value.playSong(song, index, source)
+    return controller.value.playSong(song, index, source).catch(propagatePreparationError)
   })
   const playSelection = $(async (prepare: QRL<PlaybackPreparation>) => {
     if (!controller.value) {
       recordPlaybackClientEvent('controller_unavailable')
       recordPlaybackFailure(store)
-      throw new Error(PLAYBACK_ERROR_MESSAGE)
+      return
     }
-    return controller.value.playSelection(prepare)
+    return controller.value.playSelection(prepare).catch(propagatePreparationError)
   })
   const playTracks = $((songs: Song[], index: number, source?: PlaybackSource) =>
     playSelection($(() => ({ index, songs, source })))
   )
-  const playContextTrack = $(async (index: number) => controller.value?.playContextTrack(index))
+  const playContextTrack = $(async (index: number) =>
+    controller.value?.playContextTrack(index).catch(propagatePreparationError)
+  )
   const retryTrackMetadata = $(async (id: string) => controller.value?.retryTrackMetadata(id))
   const pauseSong = $(async () => controller.value?.pauseSong())
-  const resumeSong = $(async () => controller.value?.resumeSong())
-  const nextSong = $(async () => controller.value?.nextSong())
-  const prevSong = $(async () => controller.value?.prevSong())
+  const resumeSong = $(async () => controller.value?.resumeSong().catch(propagatePreparationError))
+  const retryPlayback = $(async () => controller.value?.retryPlayback())
+  const nextSong = $(async () => controller.value?.nextSong().catch(propagatePreparationError))
+  const prevSong = $(async () => controller.value?.prevSong().catch(propagatePreparationError))
   const enqueueSong = $(async (song: Song) => controller.value?.enqueueSong(song))
   const removeQueuedSong = $(async (entryId: string) => controller.value?.removeQueuedSong(entryId))
   const moveQueuedSong = $(async (entryId: string, beforeEntryId?: string | null) =>
@@ -1322,6 +1483,7 @@ export function useAudioPlayer(store: Store) {
     playTracks,
     prevSong,
     resumeSong,
+    retryPlayback,
     removeQueuedSong,
     retryTrackMetadata,
     seekSong,

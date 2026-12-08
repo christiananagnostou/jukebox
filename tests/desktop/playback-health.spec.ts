@@ -1,0 +1,73 @@
+import { expect, test } from '@playwright/test'
+import { mockDesktop, recordedCalls } from './fixtures'
+
+test('an unreachable Jellyfin server links to settings and retries the original song after reconnecting', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, offlineJellyfin: true, transcodedJellyfin: true })
+  let offline = true
+  await page.route('**/synthetic-playback.wav*', (route) => offline ? route.fulfill({status: 503}) : route.fallback())
+  await page.goto('/songs/')
+  const player = page.getByRole('region', {name: 'Now playing', exact: true})
+  const warning = page.getByRole('link', {name:'Jellyfin unreachable. Open Jellyfin settings', exact:true})
+  const sources = page.locator('details.nav-source-picker')
+  await expect(warning).toBeVisible()
+  await expect(sources).not.toHaveAttribute('open', '')
+  await page.getByRole('button',{name:'Play Track 1 by Fixture artist',exact:true}).click()
+  await expect(player.getByRole('alert')).toContainText('Jellyfin unreachable', {timeout:5000})
+  await expect(player.getByRole('button',{name:'Try again'})).toBeVisible()
+  await expect(player.getByRole('button',{name:'Pause',exact:true})).toHaveCount(0)
+  await expect(page.getByRole('main').getByText('This track could not be played')).toHaveCount(0)
+  await warning.click()
+  await expect(page).toHaveURL(/settings\/library\/#jellyfin-heading$/)
+  const settings = page.getByRole('region', {name:'Jellyfin',exact:true})
+  await expect(settings.getByText('Jellyfin unreachable', {exact:true})).toBeVisible()
+  await expect(settings.getByRole('button',{name:'Refresh Jellyfin index'})).toBeDisabled()
+  await expect(settings.getByRole('button',{name:'Disconnect'})).toBeEnabled()
+  await expect(settings.getByRole('link',{name:'Browse albums'})).toHaveCount(0)
+  await expect(settings.getByText(/refreshing the jellyfin search index/i)).toHaveCount(0)
+  offline = false
+  await page.evaluate(() => sessionStorage.setItem('fixture-server-online','1'))
+  await settings.getByRole('button',{name:'Check connection'}).click()
+  await expect(settings.getByText('Connected',{exact:true})).toBeVisible()
+  await expect(warning).toHaveCount(0)
+  await player.getByRole('button',{name:'Try again'}).click()
+  await expect(player.getByRole('link',{name:'Track 1',exact:true})).toBeVisible()
+  await expect(player.getByRole('button',{name:'Pause',exact:true})).toBeVisible()
+  await expect(player.getByRole('alert')).toHaveCount(0)
+  expect((await recordedCalls(page)).filter(c => c.command === 'jellyfin_connect')).toHaveLength(0)
+})
+
+test('a missing local file opens a useful first-play notice without flagging Jellyfin', async ({ page }) => {
+  await mockDesktop(page, {exposeSources: true, mixedCollections: true, missingLocalFile:true})
+  await page.goto('/playlists/')
+  await page.getByRole('button',{name:'Favorites',exact:true}).click()
+  await page.getByRole('button',{name:'Play Local Song 1 by Local Artist 1',exact:true}).click()
+  const player = page.getByRole('region', {name:'Now playing',exact:true})
+  await expect(player.getByRole('alert')).toContainText('Music file missing')
+  await expect(player.getByRole('alert').getByRole('link',{name:'Music folders'})).toHaveAttribute('href','/settings/library/#music-folders-heading')
+  await expect(page.locator('.source-warning-link')).toHaveCount(0)
+})
+
+test('a failed switch from local music names the Jellyfin track and retries it from the drawer', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, offlineJellyfin: true, transcodedJellyfin: true })
+  let offline = true
+  await page.route('**/synthetic-playback.wav*', route =>
+    offline && new URL(route.request().url()).searchParams.has('streamId') ? route.abort() : route.fallback())
+  await page.goto('/songs/')
+  const player = page.getByRole('region', { name: 'Now playing', exact: true })
+  await page.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true }).click()
+  await expect(player.getByRole('button', {name:'Pause', exact:true})).toBeVisible()
+  await page.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true }).click()
+  const notice = player.getByRole('alert')
+  await expect(notice).toContainText('Jellyfin unreachable')
+  await expect(notice.getByText('Track 1', {exact:true})).toBeVisible()
+  await expect(player.getByRole('heading', {name:'Local Song 1', exact:true})).toBeVisible()
+  await expect(player.getByRole('button', {name:'Play', exact:true})).toBeVisible()
+  await expect(page.getByRole('main').getByText('This track could not be played')).toHaveCount(0)
+  offline = false
+  await page.evaluate(() => sessionStorage.setItem('fixture-server-online', '1'))
+  await notice.getByRole('button', {name:'Try again'}).click()
+  await expect(player.getByRole('heading', {name:'Track 1', exact:true})).toBeVisible()
+  await expect(player.getByRole('button', {name:'Pause', exact:true})).toBeVisible()
+  await expect(notice).toHaveCount(0)
+  await expect(page.locator('.source-warning-link')).toHaveCount(0)
+})

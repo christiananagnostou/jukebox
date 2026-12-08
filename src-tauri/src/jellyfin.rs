@@ -779,10 +779,11 @@ impl JellyfinState {
         result: Result<T, JellyfinError>,
     ) -> Result<T, JellyfinError> {
         let mut inner = self.connection.write().await;
-        if inner
-            .session
-            .as_ref()
-            .is_none_or(|current| current.namespace != session.namespace)
+        if session.cancel.is_cancelled()
+            || inner
+                .session
+                .as_ref()
+                .is_none_or(|current| current.namespace != session.namespace)
         {
             return Err(JellyfinError::disconnected());
         }
@@ -803,6 +804,19 @@ impl JellyfinState {
             mobile_enabled: inner.session.as_ref().is_some_and(|s| s.mobile),
             warning: inner.warning,
         }
+    }
+    async fn check_connection(&self) -> Result<(), JellyfinError> {
+        let session = self
+            .connection
+            .read()
+            .await
+            .session
+            .clone()
+            .ok_or_else(JellyfinError::disconnected)?;
+        let result = tokio::time::timeout(Duration::from_secs(3), Self::user_views(&session))
+            .await
+            .unwrap_or_else(|_| Err(JellyfinError::unavailable()));
+        self.finish(&session, result).await.map(|_| ())
     }
     async fn session(&self, mobile: bool) -> Result<Session, JellyfinError> {
         let mut session = self
@@ -2043,7 +2057,11 @@ pub async fn jellyfin_disconnect(
 #[tauri::command]
 pub async fn jellyfin_status(
     state: tauri::State<'_, JellyfinState>,
+    probe: Option<bool>,
 ) -> Result<ConnectionStatus, JellyfinError> {
+    if probe == Some(true) {
+        state.check_connection().await?;
+    }
     Ok(state.status().await)
 }
 #[tauri::command]

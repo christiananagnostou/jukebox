@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone, Default)]
 struct Fixture {
     expired: Arc<AtomicBool>,
+    stall_views: Arc<AtomicBool>,
     forbidden: Arc<AtomicBool>,
     scope: Arc<AtomicU8>,
     mixed: Arc<AtomicBool>,
@@ -52,6 +53,9 @@ async fn endpoint(
     }
     if f.forbidden.load(Ordering::SeqCst) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if uri.path() == "/UserViews" && f.stall_views.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_secs(30)).await;
     }
     match uri.path() {
         "/UserViews" if f.index_revoked.load(Ordering::SeqCst) => {
@@ -1530,6 +1534,36 @@ fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
         restarted.restore().await.unwrap();
         assert!(!restarted.status().await.connected);
         task.abort();
+    });
+}
+
+#[test]
+fn connection_probe_bypasses_cached_access_and_bounds_an_unresponsive_server() {
+    tauri::async_runtime::block_on(async {
+        let (state, f, server) = fixture(false).await;
+        state.libraries(false).await.unwrap();
+        f.calls.lock().unwrap().clear();
+        state.check_connection().await.unwrap();
+        assert_eq!(*f.calls.lock().unwrap(), vec!["/UserViews"]);
+        f.stall_views.store(true, Ordering::SeqCst);
+        let result = tokio::time::timeout(Duration::from_secs(5), state.check_connection())
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err().code, "unavailable");
+        assert!(state.status().await.connected);
+        assert!(state.credentials.load().unwrap().is_some());
+        f.stall_views.store(false, Ordering::SeqCst);
+        state.check_connection().await.unwrap();
+        f.forbidden.store(true, Ordering::SeqCst);
+        assert_eq!(
+            state.check_connection().await.unwrap_err().code,
+            "access_denied"
+        );
+        assert!(state.status().await.connected);
+        f.expired.store(true, Ordering::SeqCst);
+        assert_eq!(state.check_connection().await.unwrap_err().code, "expired");
+        assert!(!state.status().await.connected);
+        server.abort();
     });
 }
 

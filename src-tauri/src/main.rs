@@ -285,6 +285,7 @@ fn main() {
             open_diagnostics_directory,
             record_playback_client_event,
             authorize_playback_asset,
+            playback_assets::take_playback_stream_error,
             get_playback_snapshot,
             dispatch_playback_command,
             observe_playback_position,

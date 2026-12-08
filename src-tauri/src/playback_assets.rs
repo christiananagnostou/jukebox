@@ -6,14 +6,15 @@ use crate::DiagnosticsState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header::RANGE;
 use axum::http::{HeaderMap, HeaderValue, Method};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use sqlx::{Row, SqlitePool};
+use std::collections::VecDeque;
 use std::fmt::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use tower_http::cors::CorsLayer;
@@ -22,19 +23,47 @@ const MAX_TRACK_ID_BYTES: usize = 128;
 const PLAYBACK_ASSET_ERROR: &str = "That track is not available for playback.";
 const PLAYBACK_ACCESS_ERROR: &str =
     "Music folder access is required. Reconnect the folder in Settings.";
+const PLAYBACK_MISSING_ERROR: &str = "The music file is missing.";
 const PLAYBACK_SERVER_ERROR: &str = "Jukebox could not start its local playback server.";
 const MAX_PLAYBACK_ACCESS_PROBES: usize = 2;
 const PLAYBACK_ACCESS_QUEUE_TIMEOUT: Duration = Duration::from_millis(100);
 const PLAYBACK_ACCESS_TIMEOUT: Duration = Duration::from_secs(2);
 
+// HTMLMediaElement hides HTTP error bodies. Keep only the reason for the specific
+// load that failed, so a late range request cannot label a different load.
+#[derive(Clone, Default)]
+struct StreamFailures(Arc<Mutex<VecDeque<(String, &'static str)>>>);
+
+impl StreamFailures {
+    fn record(&self, id: Option<String>, code: &'static str) {
+        let Some(id) = id.filter(|id| !id.is_empty() && id.len() <= 48) else {
+            return;
+        };
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|(key, _)| key != &id);
+        if entries.len() == 16 {
+            entries.pop_front();
+        }
+        entries.push_back((id, code));
+    }
+
+    fn take(&self, id: &str) -> Option<&'static str> {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let index = entries.iter().position(|(key, _)| key == id)?;
+        entries.remove(index).map(|(_, code)| code)
+    }
+}
+
 #[derive(Clone)]
 struct PlaybackHttpState {
+    failures: StreamFailures,
     pool: SqlitePool,
     token: String,
     jellyfin: crate::jellyfin::JellyfinState,
 }
 
 pub struct PlaybackAssetServer {
+    failures: StreamFailures,
     access_probe_slots: Arc<Semaphore>,
     access_probe_timeout: Duration,
     base_url: String,
@@ -55,7 +84,9 @@ impl PlaybackAssetServer {
             .map_err(|_| PLAYBACK_SERVER_ERROR.to_owned())?
             .port();
         let token = playback_token()?;
+        let failures = StreamFailures::default();
         let router = playback_router(PlaybackHttpState {
+            failures: failures.clone(),
             pool,
             token: token.clone(),
             jellyfin,
@@ -66,6 +97,7 @@ impl PlaybackAssetServer {
             }
         });
         Ok(Self {
+            failures,
             access_probe_slots: Arc::new(Semaphore::new(MAX_PLAYBACK_ACCESS_PROBES)),
             access_probe_timeout: PLAYBACK_ACCESS_TIMEOUT,
             base_url: format!("http://127.0.0.1:{port}"),
@@ -88,6 +120,7 @@ impl PlaybackAssetServer {
     #[cfg(test)]
     pub(crate) fn for_test(access_probe_timeout: Duration) -> Self {
         Self {
+            failures: StreamFailures::default(),
             access_probe_slots: Arc::new(Semaphore::new(MAX_PLAYBACK_ACCESS_PROBES)),
             access_probe_timeout,
             base_url: "http://127.0.0.1:49152".to_owned(),
@@ -128,6 +161,7 @@ impl PlaybackAssetServer {
         }
         match tokio::time::timeout(self.access_probe_timeout, result_receiver).await {
             Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(error))) => Err(local_io_error(error).to_owned()),
             Ok(_) => Err(PLAYBACK_ASSET_ERROR.to_owned()),
             Err(_) => Err(PLAYBACK_ACCESS_ERROR.to_owned()),
         }
@@ -196,11 +230,20 @@ async fn stream_playback_asset(
         return Err(ApiError::not_found());
     }
     if JellyfinItemRef::parse(&track_id).is_some() {
-        return state
-            .jellyfin
-            .desktop_audio(&track_id, request, &headers)
-            .await
-            .map_err(|_| ApiError::not_found());
+        let id = request.stream_id.clone();
+        return Ok(
+            match state
+                .jellyfin
+                .desktop_audio(&track_id, request, &headers)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    state.failures.record(id, error.code);
+                    error.into_response()
+                }
+            },
+        );
     }
     let path = resolve_playback_asset(&state.pool, &track_id)
         .await
@@ -239,10 +282,10 @@ async fn resolve_playback_asset(pool: &SqlitePool, track_id: &str) -> Result<Pat
     let root_id: Option<i64> = row
         .try_get("root_id")
         .map_err(|_| PLAYBACK_ASSET_ERROR.to_owned())?;
-    let track = canonical_file(Path::new(&track_path))?;
+    let track_path = Path::new(&track_path);
 
     if root_id.is_none() {
-        return Ok(track);
+        return canonical_file(track_path).await;
     }
 
     let enabled: Option<i64> = row
@@ -255,7 +298,10 @@ async fn resolve_playback_asset(pool: &SqlitePool, track_id: &str) -> Result<Pat
         .try_get("canonical_path")
         .map_err(|_| PLAYBACK_ASSET_ERROR.to_owned())?;
     let root = root.ok_or_else(|| PLAYBACK_ASSET_ERROR.to_owned())?;
-    let root = std::fs::canonicalize(root).map_err(|_| PLAYBACK_ASSET_ERROR.to_owned())?;
+    let root = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|_| PLAYBACK_ACCESS_ERROR.to_owned())?;
+    let track = canonical_file(track_path).await?;
     if track.starts_with(root) {
         Ok(track)
     } else {
@@ -263,13 +309,35 @@ async fn resolve_playback_asset(pool: &SqlitePool, track_id: &str) -> Result<Pat
     }
 }
 
-fn canonical_file(path: &Path) -> Result<PathBuf, String> {
-    let path = std::fs::canonicalize(path).map_err(|_| PLAYBACK_ASSET_ERROR.to_owned())?;
-    if path.is_file() {
+fn local_io_error(error: std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => PLAYBACK_MISSING_ERROR,
+        std::io::ErrorKind::PermissionDenied => PLAYBACK_ACCESS_ERROR,
+        _ => PLAYBACK_ASSET_ERROR,
+    }
+}
+
+async fn canonical_file(path: &Path) -> Result<PathBuf, String> {
+    let path = tokio::fs::canonicalize(path)
+        .await
+        .map_err(|error| local_io_error(error).to_owned())?;
+    if tokio::fs::metadata(&path)
+        .await
+        .map_err(|error| local_io_error(error).to_owned())?
+        .is_file()
+    {
         Ok(path)
     } else {
         Err(PLAYBACK_ASSET_ERROR.to_owned())
     }
+}
+
+#[tauri::command]
+pub fn take_playback_stream_error(
+    server: tauri::State<'_, PlaybackAssetServer>,
+    stream_id: String,
+) -> Option<&'static str> {
+    server.failures.take(&stream_id)
 }
 
 #[tauri::command]
@@ -278,15 +346,20 @@ pub async fn authorize_playback_asset(
     server: tauri::State<'_, PlaybackAssetServer>,
     diagnostics: tauri::State<'_, DiagnosticsState>,
     track_id: String,
-) -> Result<String, String> {
+) -> Result<String, &'static str> {
     if JellyfinItemRef::parse(&track_id).is_some() {
         return Ok(server.source_url(&track_id));
     }
-    let path = resolve_playback_asset(&library.pool(), &track_id)
-        .await
-        .inspect_err(|_| {
-            diagnostics.record_error("playback_asset", "resolution_failed", "");
-        })?;
+    let path = tokio::time::timeout(
+        PLAYBACK_ACCESS_TIMEOUT,
+        resolve_playback_asset(&library.pool(), &track_id),
+    )
+    .await
+    .map_err(|_| "folder_access")?
+    .inspect_err(|_| {
+        diagnostics.record_error("playback_asset", "resolution_failed", "");
+    })
+    .map_err(asset_failure_code)?;
     server
         .verify_track_access(path)
         .await
@@ -297,8 +370,17 @@ pub async fn authorize_playback_asset(
                 "access_failed"
             };
             diagnostics.record_error("playback_asset", code, "");
-        })?;
+        })
+        .map_err(asset_failure_code)?;
     Ok(server.source_url(&track_id))
+}
+
+fn asset_failure_code(error: String) -> &'static str {
+    match error.as_str() {
+        PLAYBACK_ACCESS_ERROR => "folder_access",
+        PLAYBACK_MISSING_ERROR => "file_missing",
+        _ => "track_unavailable",
+    }
 }
 
 #[cfg(test)]
@@ -356,6 +438,57 @@ mod tests {
         .fetch_one(pool)
         .await
         .expect("insert playback asset root")
+    }
+
+    #[test]
+    fn stream_failures_are_bounded_and_belong_to_one_load() {
+        let failures = StreamFailures::default();
+        for i in 0..20 {
+            failures.record(Some(i.to_string()), "unavailable");
+        }
+        failures.record(None, "expired");
+        failures.record(Some("x".repeat(49)), "expired");
+        failures.record(Some("17".into()), "item_missing");
+        assert_eq!(failures.take("3"), None);
+        assert_eq!(failures.take("4"), Some("unavailable"));
+        assert_eq!(failures.take("17"), Some("item_missing"));
+        assert_eq!(failures.take("17"), None);
+    }
+
+    #[test]
+    fn authenticated_media_error_keeps_its_status_and_its_own_stream_id() {
+        tauri::async_runtime::block_on(async {
+            let failures = StreamFailures::default();
+            let app = playback_router(PlaybackHttpState {
+                pool: repository().await,
+                failures: failures.clone(),
+                token: "fixture".into(),
+                jellyfin: crate::jellyfin::JellyfinState::default(),
+            });
+            for (token, expected) in [
+                ("wrong", StatusCode::NOT_FOUND),
+                ("fixture", StatusCode::UNAUTHORIZED),
+            ] {
+                let result = app
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!(
+                                "/media/{token}/jf_abcdabcdabcdabcd_a1_aa?streamId=first"
+                            ))
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(result.status(), expected);
+                assert_eq!(failures.take("another-load"), None);
+                assert_eq!(
+                    failures.take("first"),
+                    (token == "fixture").then_some("disconnected")
+                );
+            }
+        });
     }
 
     #[test]
@@ -424,8 +557,24 @@ mod tests {
                     .expect("authorize explicit track"),
                 std::fs::canonicalize(&explicit).expect("canonical explicit track")
             );
+            assert_eq!(
+                resolve_playback_asset(&pool, "missing").await.unwrap_err(),
+                PLAYBACK_MISSING_ERROR
+            );
+            let root = directory.path().join("unmounted-drive");
+            let root_id = insert_root(&pool, &root, true).await;
+            insert_track(&pool, "unmounted", &root.join("track.flac"), Some(root_id)).await;
+            assert_eq!(
+                resolve_playback_asset(&pool, "unmounted")
+                    .await
+                    .unwrap_err(),
+                PLAYBACK_ACCESS_ERROR
+            );
+            assert_eq!(
+                local_io_error(std::io::ErrorKind::PermissionDenied.into()),
+                PLAYBACK_ACCESS_ERROR
+            );
             let rejected_ids = vec![
-                "missing".to_owned(),
                 "../missing".to_owned(),
                 String::new(),
                 "x".repeat(MAX_TRACK_ID_BYTES + 1),
@@ -444,6 +593,7 @@ mod tests {
     fn timed_out_probe_does_not_poison_later_access_or_spawn_unbounded_workers() {
         tauri::async_runtime::block_on(async {
             let server = PlaybackAssetServer {
+                failures: StreamFailures::default(),
                 access_probe_slots: Arc::new(Semaphore::new(MAX_PLAYBACK_ACCESS_PROBES)),
                 access_probe_timeout: Duration::from_millis(25),
                 base_url: "http://127.0.0.1:49152".to_owned(),
@@ -530,6 +680,7 @@ mod tests {
             std::fs::write(&track, b"0123456789").expect("write playback stream fixture");
             insert_track(&pool, "stream", &track, None).await;
             let server = PlaybackAssetServer {
+                failures: StreamFailures::default(),
                 access_probe_slots: Arc::new(Semaphore::new(MAX_PLAYBACK_ACCESS_PROBES)),
                 access_probe_timeout: PLAYBACK_ACCESS_TIMEOUT,
                 base_url: "http://127.0.0.1:49152".to_owned(),
@@ -540,6 +691,7 @@ mod tests {
                 .await
                 .expect("probe readable track");
             let app = playback_router(PlaybackHttpState {
+                failures: server.failures.clone(),
                 pool,
                 token: "private-token".to_owned(),
                 jellyfin: crate::jellyfin::JellyfinState::default(),
