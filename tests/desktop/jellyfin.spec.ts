@@ -124,7 +124,7 @@ test('the bottom search shares a browse term and restores it after an exact deta
   await expect(search).toHaveAttribute('placeholder', 'Search this album')
   await search.fill('no result')
   const emptyTable = page.getByRole('table', { name: 'Album 1 tracks' })
-  await expect(emptyTable.getByRole('heading', { name: 'No matching music' })).toBeVisible()
+  await expect(page.getByRole('status').getByText('No matching music', { exact: true })).toBeVisible()
   await expect(emptyTable.getByRole('columnheader', { name: 'Title', exact: true })).toBeVisible()
   await expect(page).toHaveURL(/\/albums\/view\/#id=/)
   await expect.poll(async () => (await recordedCalls(page)).some((call) =>

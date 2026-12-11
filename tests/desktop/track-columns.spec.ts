@@ -10,7 +10,7 @@ async function aligned(table: Locator) {
         const { x, width } = cell.getBoundingClientRect()
         return [cell.getAttribute(attr), x, width]
       })
-    const scroll = element.querySelector('.scroll')!
+    const scroll = element.closest('.scroll')!
     const header = element.querySelector('.songs-header')!
     const tools = header.querySelector('.songs-column-tools')!
     const viewport = scroll.getBoundingClientRect()
@@ -55,7 +55,7 @@ test('one pinned header controls long virtual tables through drag, scroll, searc
   await expect.poll(savedTitle).toBe(322)
   await handle.press('ArrowRight')
   await expect.poll(savedTitle).toBe(332)
-  const scroller = table.locator('.scroll')
+  const scroller = page.locator('.songs-table .scroll')
   const offset = await scroller.evaluate((el) => {
     el.scrollTo({ left: el.scrollWidth, top: 1500 })
     return el.scrollLeft
@@ -100,13 +100,13 @@ test('scrolling a virtual row out of view dismisses its queue action', async ({ 
   const table = page.getByRole('table', { name: 'Music library' })
   const song = table.getByRole('button', { name: /Play Local Song 1 by/ }).first()
   await song.click({ button: 'right' })
-  const action = table.getByRole('menuitem', { name: 'Add to queue' })
+  const action = page.getByRole('menuitem', { name: 'Add to queue' })
   await expect(action).toBeFocused()
   await page.getByRole('heading', { name: 'Songs', exact: true }).click()
   await expect(action).toBeHidden()
   await song.press('Shift+F10')
   await expect(action).toBeFocused()
-  await table.locator('.scroll').evaluate((el) => el.scrollTo(0, 1650))
+  await page.locator('.songs-table .scroll').evaluate((el) => el.scrollTo(0, 1650))
   await expect(action).toBeHidden()
   await expect(table.getByRole('button', { name: /Play Local Song 1 by/ })).toHaveCount(0)
   expect(

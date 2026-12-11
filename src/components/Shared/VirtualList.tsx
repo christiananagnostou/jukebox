@@ -17,7 +17,7 @@ import { computeVirtualRange, scrollTopForVirtualRow } from './virtual-range'
 
 type Props = {
   numItems: number
-  stickyHeaderHeight?: number
+  table?: { headerHeight: number; label: string; columns: number }
   itemHeight: number
   renderItem: Component<{ index: number; style: ListItemStyle }>
   overscan?: number
@@ -47,7 +47,7 @@ export default component$((props: Props) => {
     if (!scrollElement) return
 
     const updateViewportHeight = () => {
-      viewportHeight.value = Math.max(0, scrollElement.clientHeight - (props.stickyHeaderHeight ?? 0))
+      viewportHeight.value = Math.max(0, scrollElement.clientHeight - (props.table?.headerHeight ?? 0))
     }
     const resizeObserver = new ResizeObserver(updateViewportHeight)
 
@@ -96,29 +96,42 @@ export default component$((props: Props) => {
     void props.onScrollPositionChange?.(top)
   })
 
+  const rows = (
+    <div class="inner relative" style={{ height: `${innerHeight.value}px` }}>
+      {visibleIndexes.value.map((index) =>
+        props.renderItem(
+          {
+            index,
+            style: { position: 'absolute', top: `${index * props.itemHeight}px`, width: '100%' },
+          },
+          index.toString(),
+          0
+        )
+      )}
+    </div>
+  )
+
   return (
     <div
       class={['scroll min-h-0 h-full w-full overflow-y-auto overflow-x-hidden', { 'flex flex-col': !props.numItems }]}
       onScroll$={onScroll}
       ref={scrollRef}
     >
-      {props.stickyHeaderHeight && (
-        <div class="virtual-list-header" style={{ height: props.stickyHeaderHeight + 'px' }}>
-          <Slot name="header" />
+      {props.table ? (
+        <div
+          role="table"
+          aria-label={props.table.label}
+          aria-rowcount={props.numItems + 1}
+          aria-colcount={props.table.columns}
+        >
+          <div class="virtual-list-header" style={{ height: props.table.headerHeight + 'px' }}>
+            <Slot name="header" />
+          </div>
+          {rows}
         </div>
+      ) : (
+        rows
       )}
-      <div class="inner relative" style={{ height: `${innerHeight.value}px` }}>
-        {visibleIndexes.value.map((index) =>
-          props.renderItem(
-            {
-              index,
-              style: { position: 'absolute', top: `${index * props.itemHeight}px`, width: '100%' },
-            },
-            index.toString(),
-            0
-          )
-        )}
-      </div>
       {!props.numItems && <Slot />}
     </div>
   )

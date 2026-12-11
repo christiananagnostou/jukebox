@@ -4,7 +4,9 @@ import { finishSourceQuery, mockDesktop } from './fixtures'
 
 async function expectCentered(page: Page, message: string) {
   const panel = page.getByRole('main').locator('.library-empty-content')
-  await expect(panel.getByRole('heading', { name: message, exact: true })).toBeVisible()
+  await expect(panel).toHaveRole('status')
+  await expect(panel.getByText(message, { exact: true })).toBeVisible()
+  await expect(page.getByRole('table').locator('.library-empty')).toHaveCount(0)
   await expect(panel.locator('pre[aria-hidden="true"]')).toBeVisible()
   const offset = await panel.evaluate((content) => {
     const viewport = content.closest('.scroll') ?? content.parentElement!.parentElement!
@@ -33,7 +35,7 @@ test('an empty search stays centered under the same header, even when the column
   await expectCentered(page, 'No songs match your search.')
   await expect(table.getByRole('row')).toHaveCount(1)
   expect(await header.boundingBox()).toEqual(before)
-  const scroller = table.locator('.scroll')
+  const scroller = page.locator('.songs-table .scroll')
   expect(await scroller.evaluate((node) => {
     node.scrollLeft = node.scrollWidth
     return node.scrollLeft
@@ -47,6 +49,35 @@ test('an empty search stays centered under the same header, even when the column
   await expect(page.locator('.library-empty')).toHaveCount(0)
 })
 
+test('the jukebox is mirrored and loops without moving the message', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await mockDesktop(page, { exposeSources: true, searchMetadata: true })
+  await page.goto('/songs/')
+  await page.getByRole('searchbox').fill('no such artist')
+  await expectCentered(page, 'No songs match your search.')
+  const message = page.getByText('No songs match your search.', { exact: true })
+  await expect(message).toHaveCSS('font-weight', '400')
+  const art = page.locator('.library-empty-jukebox')
+  const lines = (await art.innerText()).split('\n')
+  const width = Math.max(...lines.map((line) => line.length))
+  const mirror: Record<string, string> = { '/': '\\', '\\': '/', '(': ')', ')': '(', '[': ']', ']': '[' }
+  for (const line of lines) {
+    const padded = line.padEnd(width)
+    expect([...padded].reverse().map(c => mirror[c] ?? c).join('')).toBe(padded)
+  }
+  const before = await message.boundingBox()
+  const loops = await art.evaluate((node) => node.getAnimations({ subtree: true }).map((animation) => {
+    const timing = animation.effect!.getTiming()
+    animation.pause()
+    animation.currentTime = Number(timing.duration) * 2.25
+    return timing.iterations === Infinity && animation.effect!.getComputedTiming().currentIteration === 2
+  }))
+  expect(loops.length).toBeGreaterThan(1)
+  expect(loops.every(Boolean)).toBe(true)
+  await expectCentered(page, 'No songs match your search.')
+  expect(await message.boundingBox()).toEqual(before)
+})
+
 test('a library search carries one empty state through every browse view and respects reduced motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await mockDesktop(page, { exposeSources: true, searchMetadata: true, providerPlaylists: true, mixedPlaylists: true })
@@ -54,8 +85,8 @@ test('a library search carries one empty state through every browse view and res
   const nav = page.getByRole('navigation', { name: 'Primary navigation' })
   await page.getByRole('searchbox').fill('no such artist')
   await expectCentered(page, 'No albums match your search.')
-  const lights = page.locator('.library-empty-jukebox span')
-  expect(await lights.evaluate((node) => getComputedStyle(node, '::after').animationName)).toBe('none')
+  const art = page.locator('.library-empty-jukebox')
+  expect(await art.evaluate((node) => node.getAnimations({ subtree: true }).length)).toBe(0)
   for (const [name, message] of [
     ['Artists', 'No artists match your search.'],
     ['Songs', 'No songs match your search.'],
@@ -86,13 +117,13 @@ test('playlist filters keep their own header, hints and results across sources',
     await expect(table.getByRole('row')).toHaveCount(1)
     await search.press('Escape')
     await expect(table.locator('.songs-row').first()).toBeVisible()
-    await expect(table.locator('.library-empty')).toHaveCount(0)
+    await expect(page.locator('.library-empty')).toHaveCount(0)
   }
   await index.getByRole('button', { name: 'Empty playlist 0' }).click()
   await expectCentered(page, 'This playlist is empty.')
-  await expect(table.getByText(/Add current track/)).toBeVisible()
+  await expect(page.getByRole('status').getByText(/Add current track/)).toBeVisible()
   await index.getByRole('button', { name: 'Favorites', exact: true }).click()
-  await expect(table.getByText(/Use the star/)).toBeVisible()
+  await expect(page.getByRole('status').getByText(/Use the star/)).toBeVisible()
   await expectCentered(page, 'This playlist is empty.')
 })
 

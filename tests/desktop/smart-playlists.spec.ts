@@ -32,7 +32,7 @@ test('previews new rules in the shared track list and creates only on submit', a
   await expect(rows).toHaveCount(2)
   await expect(matches.getByRole('button', { name: 'Play Night Crossing by Northline' })).toBeVisible()
   await value.fill('Absent')
-  await expect(matches.getByRole('heading', { name: 'No tracks match these rules.' })).toBeVisible()
+  await expect(page.getByRole('status').getByText('No tracks match these rules.')).toBeVisible()
   await expect(matches.getByRole('button', { name: 'Edit columns' })).toBeVisible()
   await page.getByRole('combobox', { name: 'Match rules', exact: true }).selectOption('any')
   await expect(rows).toHaveCount(3)
@@ -100,7 +100,7 @@ test('plays the filtered draft and cancels creation without writing a playlist',
     })
     .toMatchObject({ command: { trackIds: ['local-0', 'local-2'], startIndex: 1 } })
   await selected.press('Shift+F10')
-  await matches.getByRole('menuitem', { name: 'Add to queue' }).click()
+  await page.getByRole('menuitem', { name: 'Add to queue' }).click()
   await expect
     .poll(
       async () =>

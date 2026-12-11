@@ -226,7 +226,7 @@ test('pages remote songs without a hidden local cursor and keeps folders local',
   await expect(table).toHaveAttribute('aria-rowcount', '8001')
   await expect(table.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toBeVisible()
   expect(await table.getByRole('row').count()).toBeLessThan(60)
-  await table.locator('.scroll').evaluate((element) => { element.scrollTop = 540 * 30 })
+  await page.locator('.songs-table .scroll').evaluate((element) => { element.scrollTop = 540 * 30 })
   const song = table.getByRole('button', { name: 'Play Track 541 by Fixture artist', exact: true })
   await expect(song).toBeInViewport()
   await song.click()
@@ -268,7 +268,7 @@ for (const kind of ['local', 'Jellyfin'] as const) {
     await selectOnlySource(page, source)
     const table = page.getByRole('table', { name: 'Music library', exact: true })
     await expect(table).toHaveAttribute('aria-rowcount', remote ? '8001' : '601')
-    await table.locator('.scroll').evaluate((element) => { element.scrollTop = 99 * 30 })
+    await page.locator('.songs-table .scroll').evaluate((element) => { element.scrollTop = 99 * 30 })
     await table.getByRole('button', { name: `Play ${title} 100 by ${artist}`, exact: true }).click()
     const player = page.getByRole('region', { name: 'Now playing' })
     await expect(player.getByRole('link', { name: `${title} 100`, exact: true })).toBeVisible()
@@ -306,7 +306,7 @@ test('combines both song catalogs in one full-height virtual table and plays in 
   await table.getByRole('button', { name: 'Edit columns', exact: true }).click()
   await expect(table).toHaveAttribute('aria-rowcount', '8601')
   await expect(page.getByRole('main').getByRole('table')).toHaveCount(1)
-  const scroller = table.locator('.scroll')
+  const scroller = page.locator('.songs-table .scroll')
   const bottomGap = await scroller.evaluate((element) => {
     const footer = document.querySelector('.library-search-footer')!
     return footer.getBoundingClientRect().top - element.getBoundingClientRect().bottom
