@@ -4,20 +4,21 @@ export const EmptyState = component$<{ message: string }>(({ message }) => (
   <div class="library-empty">
     <div class="library-empty-content" role="status">
       <pre class="library-empty-jukebox" aria-hidden="true">
-        {String.raw`    .-"""-.
-  .' .---. '.
- / .' .-. '. \
-| /  ( o )  \ |
-| '---'-'---' |
+        {String.raw`     .-""-.
+   .' .--. '.
+  / .' __ '. \
+ / /  /  \  \ \
+| |  ( () )  | |
+| '---\__/---' |
 | [`}
-        <span>o o o o o</span>
+        <span>{'o  o  o  o'}</span>
         {String.raw`] |
-| .---------. |
-| |\/\/\/\/\| |
-| |/\/\/\/\/| |
-|_|_________|_|`}
+| .----------. |
+| |/\/\/\/\/\| |
+| |\/\/\/\/\/| |
+|_|__________|_|`}
       </pre>
-      <h2>{message}</h2>
+      <p>{message}</p>
       <Slot />
     </div>
   </div>

@@ -101,6 +101,7 @@ describe('Songs list', () => {
       for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
       expect(screen.querySelector('.songs-header')).toBeTruthy()
       expect(screen.querySelectorAll('.songs-table .library-empty')).toHaveLength(empty ? 1 : 0)
+      expect(screen.querySelectorAll('[role="table"] .library-empty')).toHaveLength(0)
       expect(screen.textContent?.includes('0 songs')).toBe(empty)
     }
   )

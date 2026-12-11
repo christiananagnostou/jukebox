@@ -119,17 +119,9 @@ export const SongTable = component$<SongTableProps>((props) => {
     { strategy: 'document-ready' }
   )
   return (
-    <div
-      class="songs-table"
-      ref={viewport}
-      role="table"
-      aria-label={props.label}
-      aria-rowcount={props.count + 1}
-      aria-colcount={visible.value.length}
-      style={layout.value}
-    >
+    <div class="songs-table" ref={viewport} style={layout.value}>
       <VirtualList
-        stickyHeaderHeight={SONG_HEADER_HEIGHT}
+        table={{ headerHeight: SONG_HEADER_HEIGHT, label: props.label, columns: visible.value.length }}
         numItems={props.count}
         itemHeight={SONG_ROW_HEIGHT}
         onRangeChange={props.onRangeChange}
