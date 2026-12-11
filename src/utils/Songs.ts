@@ -1,20 +1,14 @@
-export interface UpcomingSongSelection<Item> {
-  contextIndex: number
-  song: Item
-}
+import type { PlaybackSnapshot } from '~/services/playback-client'
 
-export function getUpcomingSongSelections<Item>(
-  songs: readonly Item[],
-  currentIndex: number | null,
-  limit = 5
-): UpcomingSongSelection<Item>[] {
-  if (!songs.length || limit <= 0) return []
+const PREVIEW_LENGTH = 10
 
-  const normalizedIndex = currentIndex === null ? null : ((currentIndex % songs.length) + songs.length) % songs.length
-  const start = normalizedIndex === null ? 0 : (normalizedIndex + 1) % songs.length
-  const count = Math.min(limit, normalizedIndex === null ? songs.length : songs.length - 1)
-  return Array.from({ length: count }, (_, offset) => {
-    const contextIndex = (start + offset) % songs.length
-    return { contextIndex, song: songs[contextIndex] }
-  })
+// Keep the original context indices so duplicate tracks remain independently selectable.
+export function upcomingContextIndices({ context, repeatMode }: Pick<PlaybackSnapshot, 'context' | 'repeatMode'>) {
+  const { order, cursor } = context
+  const start = cursor == null ? 0 : cursor + 1
+  const next = order.slice(start, start + PREVIEW_LENGTH)
+  if (repeatMode === 'all' && cursor != null && next.length < PREVIEW_LENGTH) {
+    next.push(...order.slice(0, Math.min(cursor, PREVIEW_LENGTH - next.length)))
+  }
+  return next
 }

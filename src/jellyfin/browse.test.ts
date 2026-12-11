@@ -49,6 +49,39 @@ const fixtureCollection = async (destination: JellyfinDestination): Promise<Jell
 })
 
 describe('Jellyfin virtual browsing', () => {
+  it('shares detail reads only for a matching track, album and current library session', async () => {
+    let time = 0
+    const cache = new JellyfinBrowseCache(fixturePage, fixtureCollection, () => time)
+    const id = 'jf_aa10aa10aa10aa10_a1_dc'
+    const value = {
+      genres: [],
+      composers: [],
+      studios: [],
+      year: 1991,
+      disc: null,
+      albumArtist: null,
+      audio: null,
+      albumNotes: 'First edition',
+      trackNotes: null,
+    }
+    const read = vi.fn(async () => value)
+    const load = () => cache.playerDetails(id, album.id, read)
+    await Promise.all([load(), load(), load()])
+    expect(cache.cachedPlayerDetails(id, album.id)).toEqual(value)
+    expect(cache.cachedPlayerDetails(id)).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(1)
+    cache.clearSource({ libraryId: 'a1' })
+    expect(cache.cachedPlayerDetails(id, album.id)).toBeUndefined()
+    const inFlight = load()
+    cache.clear()
+    await inFlight
+    expect(cache.cachedPlayerDetails(id, album.id)).toBeUndefined()
+    await load()
+    time += 300001
+    expect(cache.cachedPlayerDetails(id, album.id)).toBeUndefined()
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
   it('shares the account index across searches and pages, expires empty results and retires old accounts', async () => {
     let time = 0
     const cache = new JellyfinBrowseCache(fixturePage, fixtureCollection, () => time)

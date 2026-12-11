@@ -25,6 +25,24 @@ export interface JellyfinAudioTimeline {
   durationMs: number
   transcodes: boolean
 }
+export interface JellyfinTrackDetails {
+  year: number | null
+  disc: number | null
+  albumArtist: string | null
+  genres: string[]
+  studios: string[]
+  composers: string[]
+  trackNotes: string | null
+  albumNotes: string | null
+  audio: {
+    codec: string | null
+    sampleRate: number | null
+    bitDepth: number | null
+    bitRate: number | null
+    channels: number | null
+  } | null
+}
+
 export interface JellyfinItem {
   id: string
   name: string
@@ -119,7 +137,7 @@ export function jellyfinSong(item: JellyfinItem, artwork = item.artwork || ''): 
     date: item.year ? String(item.year) : '',
     encoder: '',
     trackTotal: 0,
-    codec: item.codec || 'mp3',
+    codec: item.codec || '',
     sampleRate: '',
     side: 0,
     startTime: 0,

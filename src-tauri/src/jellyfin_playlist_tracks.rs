@@ -67,7 +67,8 @@ impl JellyfinState {
                 .collect();
             if missing.len() <= MAX_TRACK_LOOKUP * MAX_CONCURRENT_LOOKUPS {
                 let items =
-                    Self::library_items_by_id(session, &roots, missing, "Audio", false).await?;
+                    Self::library_items_by_id::<Item>(session, &roots, missing, "Audio", false)
+                        .await?;
                 found.extend(
                     items.into_iter().map(|(root, item)| {
                         ResolvedTrack::from_item(session, &root, item, metadata)

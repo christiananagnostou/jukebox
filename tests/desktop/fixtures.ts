@@ -12,6 +12,7 @@ type FixtureWindow = Window & {
   finishRouteCheck?: () => void
   finishCollectionCheck?: () => void
   finishPlaybackLookup?: () => void
+  finishTrackDetails?: () => void
   finishSourceQuery?: () => void
   finishSourceDiscovery?: () => void
   finishCatalogRefresh?: () => void
@@ -25,6 +26,8 @@ type DesktopFixtureOptions = {
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
   holdPlaybackLookup?: boolean
+  holdTrackDetails?: boolean
+  failTrackDetailsOnce?: boolean
   exposeSources?: boolean
   holdFirstSourceQuery?: boolean
   holdCatalogRefresh?: boolean
@@ -159,6 +162,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       holdFirstRouteCheck,
       holdFirstCollection,
       holdPlaybackLookup,
+      holdTrackDetails,
+      failTrackDetailsOnce,
       holdFirstSourceQuery,
       holdPlaylistTracks,
       holdFavoriteRating,
@@ -456,6 +461,29 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             ratings[args.id as string] = args.rating as number
             localStorage.setItem(ratingsKey, JSON.stringify(ratings))
             return
+          case 'jellyfin_track_details': {
+            if (holdTrackDetails) {
+              holdTrackDetails = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishTrackDetails = resolve
+              })
+            }
+            if (failTrackDetailsOnce) {
+              failTrackDetailsOnce = false
+              throw { code: 'item_missing' }
+            }
+            return {
+              year: 1991,
+              disc: 1,
+              albumArtist: 'Artist 1',
+              genres: ['Jazz', 'Fusion'],
+              studios: ['Studio A'],
+              composers: ['Composer ' + (args.id === firstTrackId ? 1 : 2)],
+              audio: { codec: 'flac', sampleRate: 44100, bitDepth: 16, bitRate: 710000, channels: 2 },
+              albumNotes: 'Recorded in a single session. '.repeat(14) + 'Final note.',
+              trackNotes: null,
+            }
+          }
           case 'jellyfin_resolve_tracks': {
             if (!connected) throw { code: 'disconnected', message: 'Connect to Jellyfin again.' }
             if (holdPlaybackLookup || holdPlaylistTracks) {
@@ -1298,6 +1326,11 @@ export function finishRouteCheck(page: Page) {
 
 export function finishCollectionCheck(page: Page) {
   return page.evaluate(() => (window as FixtureWindow).finishCollectionCheck?.())
+}
+
+export async function finishTrackDetails(page: Page) {
+  await page.waitForFunction(() => Boolean((window as FixtureWindow).finishTrackDetails))
+  await page.evaluate(() => (window as FixtureWindow).finishTrackDetails?.())
 }
 
 export async function finishPlaybackLookup(page: Page) {

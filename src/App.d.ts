@@ -51,6 +51,7 @@ export interface PlaybackViewState {
   current?: PlaybackTrackView
   issue?: PlaybackIssue
   currentContextIndex: number | null
+  upcomingIndices: number[]
   currentTime: number
   duration: number
   error: string

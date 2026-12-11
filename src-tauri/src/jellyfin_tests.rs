@@ -68,6 +68,27 @@ async fn endpoint(
             assert_eq!(q.get("ParentId").unwrap(), "a1");
             assert_eq!(q.get("UserId").unwrap(), user);
             let query_kind = q.get("IncludeItemTypes").unwrap().as_str();
+            if q.get("Fields").is_some_and(|fields| fields.contains("MediaStreams")) {
+                assert_eq!(query_kind, "Audio,MusicAlbum");
+                assert_eq!(q["EnableImages"], "false");
+                assert_eq!(q["EnableUserData"], "false");
+                assert!(q["Fields"].contains("ParentId"));
+                let items: Vec<_> = q["Ids"].split(',').map(|id| match id {
+                    "ab" | "ae" => serde_json::json!({
+                        "Id": id, "Type":"MusicAlbum", "ParentId":"a1", "ProductionYear":1991,
+                        "Genres":["Jazz"], "Studios":[{"Name":"Studio A"}], "Overview":"Album notes",
+                    }),
+                    _ => serde_json::json!({
+                        "Id":id, "Type":"Audio", "AlbumId":"ab", "ParentId":if id == "cc" {"cf"} else {"a1"},
+                        "ParentIndexNumber":2, "Overview":"Track notes", "AlbumArtist":"Quartet",
+                        "People":[{"Name":"J. Doe","Type":"Composer"},{"Name":"Someone","Type":"Artist"}],
+                        "MediaStreams":[{"Type":"Video","Codec":"mjpeg"},{"Type":"Audio","Codec":"flac",
+                            "SampleRate":44100, "BitDepth":16, "Channels":2, "BitRate":720000,
+                            "Path":"/private/server/path"}],
+                    }),
+                }).collect();
+                return Json(serde_json::json!({"Items":items})).into_response();
+            }
             let id = q.get("Ids").map(String::as_str)
                 .unwrap_or(if query_kind == "MusicAlbum" { "ab" } else { "aa" });
             let kind = if uri.path() == "/Artists" {
@@ -394,6 +415,55 @@ fn tracks(library: &str) -> MusicQuery {
         offset: 0,
         limit: 50,
     }
+}
+
+#[test]
+fn player_details_only_expose_verified_music_and_the_matching_album() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, upstream) = fixture(false).await;
+        let session = state.session(false).await.unwrap();
+        let id = |item: &str| session.identity("a1", item);
+        let details = |item: &str, album: Option<&str>| {
+            let track = id(item);
+            let album = album.map(id);
+            let state = &state;
+            async move {
+                state
+                    .track_details(&track, album.as_deref())
+                    .await
+                    .map(|data| serde_json::to_value(data).unwrap())
+            }
+        };
+        let data = details("aa", Some("ab")).await.unwrap();
+        assert_eq!(data["year"], 1991);
+        assert_eq!(data["disc"], 2);
+        assert_eq!(data["composers"], serde_json::json!(["J. Doe"]));
+        assert_eq!(data["studios"][0], "Studio A");
+        assert_eq!(data["genres"][0], "Jazz");
+        assert_eq!(data["albumNotes"], "Album notes");
+        assert_eq!(data["trackNotes"], "Track notes");
+        assert_eq!(data["audio"]["codec"], "flac");
+        assert_eq!(data["audio"]["sampleRate"], 44100);
+        assert!(!data.to_string().contains("/private"));
+        for album in [None, Some("ae")] {
+            let track = details("aa", album).await.unwrap();
+            assert!(track["albumNotes"].is_null());
+            assert!(track["genres"].as_array().unwrap().is_empty());
+        }
+        assert!(details("cc", Some("ab")).await.is_err());
+        assert!(details("ab", None).await.is_err());
+        assert!(state
+            .track_details(&id("aa"), Some(&session.identity("b1", "ab")))
+            .await
+            .is_err());
+        assert!(state
+            .track_details("jf_0000000000000000_a1_aa", None)
+            .await
+            .is_err());
+        fixture.index_revoked.store(true, Ordering::SeqCst);
+        assert!(details("aa", Some("ab")).await.is_err());
+        upstream.abort();
+    })
 }
 
 #[test]

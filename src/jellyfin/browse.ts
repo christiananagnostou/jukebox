@@ -12,6 +12,7 @@ import type { PlaylistPageQuery } from '~/services/playlist-client'
 import {
   parseJellyfinId,
   type JellyfinItem,
+  type JellyfinTrackDetails,
   type JellyfinQuery,
   type JellyfinPage,
   type JellyfinPlaylistSummary,
@@ -78,6 +79,10 @@ export function jellyfinPageFetcher(
       ? { kind: 'live', total, items, itemIds: items.map(({ id }) => id), indexing: page.indexing }
       : { revision, total, items }
   }
+}
+
+function playerDetailsKey(id: string, albumId?: string) {
+  return `${albumId || ''}:${id}`
 }
 
 type CachedPage = {
@@ -156,6 +161,7 @@ type PlaylistIndex = { items: JellyfinPlaylistSummary[]; warning?: string }
 export class JellyfinBrowseCache {
   private readonly pages: RecentReads<CachedPage>
   private readonly collections: RecentReads<JellyfinItem>
+  private readonly trackDetails: RecentReads<JellyfinTrackDetails>
   private readonly playlists: RecentReads<PlaylistIndex>
   private readonly playlistSearch: RecentReads<PlaylistSearchHits>
   private readonly playlistDetails: RecentReads<JellyfinPlaylistDetail>
@@ -170,6 +176,7 @@ export class JellyfinBrowseCache {
   ) {
     this.pages = new RecentReads(MAX_CACHED_PAGES, now)
     this.collections = new RecentReads(MAX_CACHED_COLLECTIONS, now)
+    this.trackDetails = new RecentReads(MAX_CACHED_COLLECTIONS, now)
     this.playlists = new RecentReads(1, now)
     this.playlistSearch = new RecentReads(8, now)
     this.playlistRows = new RecentReads(MAX_CACHED_PAGES, now)
@@ -209,6 +216,14 @@ export class JellyfinBrowseCache {
       itemIds: items.map(({ id }) => id),
       total: matches.length,
     }
+  }
+
+  cachedPlayerDetails(id: string, albumId?: string) {
+    return this.trackDetails.get(playerDetailsKey(id, albumId))
+  }
+
+  playerDetails(id: string, albumId: string | undefined, read: () => Promise<JellyfinTrackDetails>) {
+    return this.trackDetails.load(playerDetailsKey(id, albumId), read)
   }
 
   searchPlaylist(key: string, read: () => Promise<PlaylistSearchHits>) {
@@ -343,6 +358,7 @@ export class JellyfinBrowseCache {
     const sameLibrary = (key: string) => parseJellyfinId(key.split(':')[1])?.library === source.libraryId
     this.pages.clearMatching((key) => JSON.parse(key)[0] === source.libraryId)
     this.collections.clearMatching(sameLibrary)
+    this.trackDetails.clearMatching(sameLibrary)
     for (const key of this.prefetching.keys()) if (sameLibrary(key)) this.prefetching.delete(key)
   }
 
@@ -350,6 +366,7 @@ export class JellyfinBrowseCache {
     this.prefetching.clear()
     this.pages.clear()
     this.collections.clear()
+    this.trackDetails.clear()
     this.clearPlaylists()
   }
 }

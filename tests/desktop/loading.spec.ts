@@ -178,5 +178,8 @@ test('restores duplicate Jellyfin queue entries without blocking the local Album
   await finishPlaybackLookup(page)
   await expect(nowPlaying.getByRole('link', { name: 'Track 1', exact: true })).toBeVisible()
   await expect(queue.getByText('Track 1', { exact: true })).toHaveCount(2)
+  await expect(queue.getByRole('link', { name: 'Artist 1', exact: true })).toHaveCount(2)
+  await expect(queue.getByText('Details load when played', { exact: true })).toHaveCount(0)
+  await expect(queue.locator('img[src="/jukebox-icon.png"]')).toHaveCount(2)
   await expect(nowPlaying.getByRole('button', { name: 'Play', exact: true })).toBeVisible()
 })
