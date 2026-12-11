@@ -18,6 +18,7 @@ import { LOCAL_SOURCE } from '~/services/music-sources'
 
 import { AlbumCard, AlbumCardPlaceholder } from './AlbumCard'
 import { AlbumGrid } from './AlbumGrid'
+import { catalogEmptyState } from './GroupedCatalogFeedback'
 
 export const LocalArtistAlbums = component$<{ artist: string; search: string }>((props) => {
   const store = useContext(StoreContext)
@@ -91,8 +92,6 @@ export const LocalArtistAlbums = component$<{ artist: string; search: string }>(
         <span class="sr-only" role="status">
           Loading albums…
         </span>
-      ) : !state.total ? (
-        <p class="source-browse-message">{props.search ? 'No albums match your search.' : 'No albums available.'}</p>
       ) : null}
       <AlbumGrid
         count={state.total || (state.status === 'loading' ? 12 : 0)}
@@ -117,7 +116,9 @@ export const LocalArtistAlbums = component$<{ artist: string; search: string }>(
             />
           )
         })}
-      />
+      >
+        {state.status === 'ready' && !state.total && catalogEmptyState({ view: 'albums', q: props.search })}
+      </AlbumGrid>
       {playbackError.value && (
         <p class="source-browse-message" role="alert">
           {playbackError.value}

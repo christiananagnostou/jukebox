@@ -1,4 +1,4 @@
-import { $, component$, useContext, type QRL } from '@builder.io/qwik'
+import { $, component$, Slot, useContext, type QRL } from '@builder.io/qwik'
 
 import { SongRow } from '~/components/library/SongRow'
 import { SongTable, SONG_ROW_HEIGHT } from '~/components/library/SongTable'
@@ -45,6 +45,8 @@ export const JellyfinSongTable = component$<{
           />
         )
       })}
-    />
+    >
+      <Slot />
+    </SongTable>
   )
 })

@@ -88,6 +88,23 @@ const Harness = component$(() => {
 })
 
 describe('Songs list', () => {
+  it.each([
+    { indexing: false, sourceUnavailable: false, empty: true },
+    { indexing: true, sourceUnavailable: false, empty: false },
+    { indexing: false, sourceUnavailable: true, empty: false },
+  ])(
+    'reports zero only for a complete catalog (indexing=$indexing, unavailable=$sourceUnavailable)',
+    async ({ indexing, sourceUnavailable, empty }) => {
+      vi.mocked(invoke).mockResolvedValue({ items: [], total: 0, revision: 1, indexing, sourceUnavailable })
+      const { render, screen, userEvent } = await createLibraryDOM()
+      await render(<Harness />)
+      for (let frame = 0; frame < 6; frame++) await userEvent(screen, 'renderFlush')
+      expect(screen.querySelector('.songs-header')).toBeTruthy()
+      expect(screen.querySelectorAll('.songs-table .library-empty')).toHaveLength(empty ? 1 : 0)
+      expect(screen.textContent?.includes('0 songs')).toBe(empty)
+    }
+  )
+
   it('renders only a small virtual window for a 100,000-song library', async () => {
     const { render, screen, userEvent } = await createLibraryDOM()
     await render(<Harness />)

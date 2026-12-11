@@ -15,7 +15,7 @@ import { updateFavoriteRating } from '~/services/library-db'
 
 import type { ArtistView } from './CollectionControls'
 import { CopyChoices } from './CopyChoices'
-import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
+import { catalogEmptyState, GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
 import { SongRow } from './SongRow'
@@ -174,7 +174,9 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
               </SongRow>
             )
           })}
-        />
+        >
+          {reportedCount.value === 0 && catalogEmptyState(query.value)}
+        </SongTable>
       </section>
     )
   }

@@ -2,6 +2,7 @@ import {
   $,
   component$,
   noSerialize,
+  Slot,
   useComputed$,
   useContext,
   useContextProvider,
@@ -138,6 +139,7 @@ export const SongTable = component$<SongTableProps>((props) => {
         renderItem={props.renderItem}
       >
         <SongTableHeader q:slot="header" available={available.value} sortable={props.sortable} />
+        <Slot />
       </VirtualList>
       <div
         ref={menu}

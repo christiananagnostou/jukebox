@@ -10,7 +10,7 @@ import { aggregateItemAt } from '~/services/library-client'
 import { libraryDestinationHref } from '~/services/library-destination'
 
 import { ArtistRow, ARTIST_ROW_HEIGHT } from './ArtistRow'
-import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
+import { catalogEmptyState, GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
 
 const artistHref = (group: string) => libraryDestinationHref({ kind: 'artist', group })
@@ -57,7 +57,9 @@ export const CatalogArtists = component$(() => {
               />
             )
           })}
-        />
+        >
+          {reportedCount.value === 0 && catalogEmptyState(query.value)}
+        </VirtualList>
       </div>
     </section>
   )

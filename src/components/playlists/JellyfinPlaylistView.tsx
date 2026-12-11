@@ -38,7 +38,7 @@ import { getErrorMessage } from '~/utils/Errors'
 
 import PlaylistEntryActions from './PlaylistEntryActions'
 import PlaylistPending from './PlaylistPending'
-import PlaylistTrackSearch, { FindLibraryTerm } from './PlaylistTrackSearch'
+import PlaylistTrackSearch, { emptyPlaylist, FindLibraryTerm } from './PlaylistTrackSearch'
 import { PLAYLIST_BUTTON_CLASS as BUTTON, PLAYLIST_FORM_CONTROL_CLASS as INPUT } from './styles'
 
 type PlaybackFailure = { message: string; retry?: { position?: number; trackId?: string } }
@@ -467,73 +467,66 @@ export default component$<{
       </div>
 
       {ready.value ? (
-        <>
-          <div class="relative flex min-h-0 flex-1 flex-col">
-            {count.value === 0 && !searching.value && !searchError.value && (
-              <p class="p-4 text-sm text-slate-400">
-                {q.value.trim() ? 'No tracks match.' : 'This playlist is empty.'}
-              </p>
-            )}
-            <SongTable
-              count={count.value}
-              onRangeChange={loadRange}
-              label={props.playlist.name}
-              collectionColumn={editing.value ? 'manage' : undefined}
-              renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-                const current = detail.value
-                const position = positions.value?.[index] ?? index
-                const slot = position % JELLYFIN_PLAYLIST_PAGE_SIZE
-                const rows = ready.value
-                const part = current ?? (rows?.kind === 'paged' ? rows.pages[position - slot] : undefined)
-                const entry = rows?.entries[position]
-                if (!entry || (!part && !positions.value)) return <div style={style} />
-                const track =
-                  entry.state === 'playable'
-                    ? (part?.tracks[entry.trackId] ?? filteredTracks.value[entry.trackId])
+        <SongTable
+          count={count.value}
+          onRangeChange={loadRange}
+          label={props.playlist.name}
+          collectionColumn={editing.value ? 'manage' : undefined}
+          renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+            const current = detail.value
+            const position = positions.value?.[index] ?? index
+            const slot = position % JELLYFIN_PLAYLIST_PAGE_SIZE
+            const rows = ready.value
+            const part = current ?? (rows?.kind === 'paged' ? rows.pages[position - slot] : undefined)
+            const entry = rows?.entries[position]
+            if (!entry || (!part && !positions.value)) return <div style={style} />
+            const track =
+              entry.state === 'playable'
+                ? (part?.tracks[entry.trackId] ?? filteredTracks.value[entry.trackId])
+                : undefined
+            if (entry.state === 'playable' && !part && track === undefined) return <div style={style} />
+            const entryId = entry.state === 'playable' ? entry.entryId : undefined
+            const unavailable = entry.state === 'unsupported_media' ? 'Non-audio item' : 'Unavailable track'
+            return (
+              <SongRow
+                key={entryId || position}
+                index={index}
+                style={style}
+                song={track ? jellyfinSong(track) : { id: '', title: unavailable, artist: '', album: '' }}
+                disabled={!track}
+                playing={
+                  !!track && isPlayingPlaylistEntry(store.playback, props.playlist.id, String(position), track.id)
+                }
+                onPlay$={$(() => play(position, track?.id))}
+                onQueue$={
+                  track
+                    ? $(async () => {
+                        try {
+                          await actions.enqueueSong(jellyfinSong(track))
+                        } catch (error) {
+                          playbackError.value = { message: getErrorMessage(error) }
+                        }
+                      })
                     : undefined
-                if (entry.state === 'playable' && !part && track === undefined) return <div style={style} />
-                const entryId = entry.state === 'playable' ? entry.entryId : undefined
-                const unavailable = entry.state === 'unsupported_media' ? 'Non-audio item' : 'Unavailable track'
-                return (
-                  <SongRow
-                    key={entryId || position}
-                    index={index}
-                    style={style}
-                    song={track ? jellyfinSong(track) : { id: '', title: unavailable, artist: '', album: '' }}
-                    disabled={!track}
-                    playing={
-                      !!track && isPlayingPlaylistEntry(store.playback, props.playlist.id, String(position), track.id)
-                    }
-                    onPlay$={$(() => play(position, track?.id))}
-                    onQueue$={
-                      track
-                        ? $(async () => {
-                            try {
-                              await actions.enqueueSong(jellyfinSong(track))
-                            } catch (error) {
-                              playbackError.value = { message: getErrorMessage(error) }
-                            }
-                          })
-                        : undefined
-                    }
-                  >
-                    {editing.value && current && entryId && track && (
-                      <PlaylistEntryActions
-                        title={track.name}
-                        playlist={props.playlist.name}
-                        disabled={editState.value !== 'idle'}
-                        canMoveUp={current.canReorder && !q.value.trim() && position > 0}
-                        canMoveDown={current.canReorder && !q.value.trim() && position < current.entries.length - 1}
-                        onMove$={(direction) => edit({ kind: 'move', entryId, direction }, current.revision)}
-                        onRemove$={() => edit({ kind: 'remove', entryId }, current.revision)}
-                      />
-                    )}
-                  </SongRow>
-                )
-              })}
-            />
-          </div>
-        </>
+                }
+              >
+                {editing.value && current && entryId && track && (
+                  <PlaylistEntryActions
+                    title={track.name}
+                    playlist={props.playlist.name}
+                    disabled={editState.value !== 'idle'}
+                    canMoveUp={current.canReorder && !q.value.trim() && position > 0}
+                    canMoveDown={current.canReorder && !q.value.trim() && position < current.entries.length - 1}
+                    onMove$={(direction) => edit({ kind: 'move', entryId, direction }, current.revision)}
+                    onRemove$={() => edit({ kind: 'remove', entryId }, current.revision)}
+                  />
+                )}
+              </SongRow>
+            )
+          })}
+        >
+          {!count.value && !searching.value && !searchError.value && emptyPlaylist(q.value)}
+        </SongTable>
       ) : view.value.state === 'loading' ? (
         <PlaylistPending text="Loading tracks…" />
       ) : null}

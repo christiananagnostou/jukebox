@@ -136,6 +136,9 @@ export function usePlaylistCatalog() {
       access.value === 'checking' ||
       (access.value === 'ready' && (!serverVisible.value || server.status === 'loading'))
   )
+  const empty = useComputed$(
+    () => !total.value && !pending.value && !saved.error && !serverError.value && access.value !== 'signIn'
+  )
 
   // Keep saved rows in place as the account-wide Jellyfin list arrives. Both readers
   // page independently into a single scrolling viewport.
@@ -170,6 +173,7 @@ export function usePlaylistCatalog() {
     range,
     access,
     pending,
+    empty,
     serverVisible,
     serverError,
     total,

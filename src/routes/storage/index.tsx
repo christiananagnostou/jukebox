@@ -12,6 +12,7 @@ import {
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import type { ListItemStyle } from '~/App'
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { PlaybackIndicator } from '~/components/Shared/PlaybackIndicator'
 import { scrollTopForVirtualRow } from '~/components/Shared/virtual-range'
@@ -61,13 +62,12 @@ const LocalFolders = component$(() => {
   const selected = useSignal('')
   const refreshKey = useSignal(store.libraryCatalog.refreshKey)
   const rows = useComputed$(() => visibleFolderRows(tree))
-  useSearchActivity(
-    useComputed$(
-      () =>
-        normalizeCatalogSearch(store.searchTerms[CATALOG_SEARCH_KEY] ?? '') !== store.catalogSearch ||
-        rows.value.some((row) => row.type === 'loading')
-    )
+  const pending = useComputed$(
+    () =>
+      normalizeCatalogSearch(store.searchTerms[CATALOG_SEARCH_KEY] ?? '') !== store.catalogSearch ||
+      rows.value.some((row) => row.type === 'loading')
   )
+  useSearchActivity(pending)
   const activeIndex = useComputed$(() => {
     const active = rows.value.findIndex((row) => row.key === selected.value && isFolderRowSelectable(row))
     return active >= 0 ? active : rows.value.findIndex(isFolderRowSelectable)
@@ -199,22 +199,6 @@ const LocalFolders = component$(() => {
         tabIndex={0}
         ref={treeRef}
       >
-        {!rows.value.length && (
-          <p class="folder-tree-empty" role="status">
-            {store.catalogSearch
-              ? `No tracks on this device match “${store.catalogSearch}”.`
-              : 'Add a music folder to browse it here.'}
-            {store.catalogSearch ? (
-              <Link class="metadata-link" href="/songs/">
-                View songs
-              </Link>
-            ) : (
-              <Link class="metadata-link" href="/settings/library/">
-                Manage folders
-              </Link>
-            )}
-          </p>
-        )}
         <VirtualList
           numItems={rows.value.length}
           itemHeight={ROW_HEIGHT}
@@ -295,7 +279,19 @@ const LocalFolders = component$(() => {
               </div>
             )
           })}
-        />
+        >
+          {!rows.value.length &&
+            !pending.value &&
+            (store.catalogSearch ? (
+              <EmptyState message={`No tracks on this device match “${store.catalogSearch}”.`}>
+                <Link href="/songs/">View songs</Link>
+              </EmptyState>
+            ) : (
+              <EmptyState message="Add a music folder to browse it here.">
+                <Link href="/settings/library/">Manage folders</Link>
+              </EmptyState>
+            ))}
+        </VirtualList>
       </div>
     </section>
   )
@@ -310,12 +306,9 @@ export default component$(() => {
     <section class="desktop-page">
       <PageToolbar title="Folders" />
       {resolved && (
-        <div class="source-browse-message">
-          <p>Folders shows music on this device.</p>
-          <Link href="/albums/" class="page-utility-button">
-            Browse albums
-          </Link>
-        </div>
+        <EmptyState message="Folders shows music on this device.">
+          <Link href="/albums/">Browse albums</Link>
+        </EmptyState>
       )}
     </section>
   )
