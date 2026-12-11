@@ -1,6 +1,7 @@
 import type { PlaybackSource, PlaybackTrackView, PlaybackViewState, QueuedSong, Song } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/model'
 import type { PlaybackSelection, PlaybackSnapshot } from '~/services/playback-client'
+import { upcomingContextIndices } from '~/utils/Songs'
 
 import { playbackReasons } from './playback-issue'
 
@@ -21,6 +22,7 @@ export function createPlaybackViewState(): PlaybackViewState {
     context: [],
     current: undefined,
     currentContextIndex: null,
+    upcomingIndices: [],
     currentTime: 0,
     duration: 0,
     error: '',
@@ -54,6 +56,7 @@ export function projectPlaybackView(
     context: metadata.context,
     current: metadata.current,
     currentContextIndex: selectionContextIndex(snapshot.current),
+    upcomingIndices: upcomingContextIndices(snapshot),
     currentTime: snapshot.positionMs / 1000,
     duration: snapshot.durationMs / 1000,
     error: playbackMessage(snapshot),

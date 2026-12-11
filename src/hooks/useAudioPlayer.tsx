@@ -369,11 +369,10 @@ export function createPlaybackController(
   const refreshVisibleMetadata = () => {
     const snapshot = mirroredSnapshot
     if (!snapshot || disposed) return
-    const cursor = snapshot.context.cursor ?? -1
     const visible = new Set([
       ...(snapshot.current ? [snapshot.current.trackId] : []),
       ...snapshot.queue.slice(0, REMOTE_PLAYBACK_BATCH_SIZE).map((entry) => entry.trackId),
-      ...snapshot.context.order.slice(cursor + 1, cursor + 6).map((index) => snapshot.context.trackIds[index]),
+      ...store.playback.upcomingIndices.map((index) => snapshot.context.trackIds[index]),
     ])
     const remote = [...visible].filter((id) => parseJellyfinId(id)).slice(0, REMOTE_PLAYBACK_BATCH_SIZE)
     const local = [...visible].filter((id) => !parseJellyfinId(id))
@@ -1229,6 +1228,7 @@ export function createPlaybackController(
     setRepeatMode: async (repeatMode) => {
       await waitForTransition()
       mirrorSnapshot(await bridge.dispatch({ type: 'setRepeat', repeatMode }))
+      refreshVisibleMetadata()
     },
     setShuffleEnabled: async (enabled) => {
       await waitForTransition()
@@ -1239,6 +1239,7 @@ export function createPlaybackController(
           seed: enabled ? Date.now() : store.playback.shuffleSeed,
         })
       )
+      refreshVisibleMetadata()
     },
     setVolumePercent: async (volumePercent) => {
       await waitForTransition()

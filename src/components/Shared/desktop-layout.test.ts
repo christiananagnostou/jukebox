@@ -3,7 +3,9 @@ import { readFileSync } from 'node:fs'
 import { parse } from 'postcss'
 import { describe, expect, it } from 'vitest'
 
-const css = parse(readFileSync('src/global.css', 'utf8'))
+const css = parse(
+  ['src/global.css', 'src/components/audio-sidebar/player.css'].map((path) => readFileSync(path, 'utf8')).join('\n')
+)
 function declaration(selector: string, property: string) {
   let value: string | undefined
   css.walkRules(selector, (rule) => {
@@ -35,6 +37,6 @@ describe('desktop panel layout contracts', () => {
     expect(declaration(':root', '--panel-toolbar-height')).toBe('30px')
     expect(declaration('.page-toolbar', 'height')).toBe('var(--panel-toolbar-height)')
     expect(declaration('.nav-history', 'height')).toBe('var(--panel-toolbar-height)')
-    expect(declaration('.panel-top-spacer', 'margin-top')).toBe('calc(var(--panel-toolbar-height) - 1px)')
+    expect(declaration('.playback-header', 'height')).toBe('var(--panel-toolbar-height)')
   })
 })

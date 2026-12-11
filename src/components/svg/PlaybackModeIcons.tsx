@@ -55,3 +55,22 @@ export const Equalizer = component$(() => (
     <circle cx="19" cy="16.5" r="2.5" />
   </svg>
 ))
+
+export const ArtworkSize = component$<{ compact: boolean }>(({ compact }) => (
+  <svg {...ICON_PROPS} aria-hidden="true">
+    <path d={compact ? 'M4 10V4h6m4 16h6v-6M4 4l6.5 6.5M20 20l-6.5-6.5' : 'M10 4v6H4m16 4h-6v6M4 4l6 6m4 4 6 6'} />
+  </svg>
+))
+
+export const QueueIcon = component$(() => (
+  <svg {...ICON_PROPS} aria-hidden="true">
+    <path d="M3 5h17M3 11h10M3 17h7M16 11l5.5 4L16 19Z" />
+  </svg>
+))
+
+export const DetailsIcon = component$(() => (
+  <svg {...ICON_PROPS} aria-hidden="true">
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 11v5m0-9v.5" />
+  </svg>
+))

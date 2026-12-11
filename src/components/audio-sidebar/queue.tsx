@@ -7,8 +7,8 @@ import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { artistCredits } from '~/services/library-destination'
 import { playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
 import { playbackSourceCopy } from '~/utils/PlaybackSource'
-import { getUpcomingSongSelections } from '~/utils/Songs'
 
+import Cover from './cover'
 import PlaybackLink from './playback-link'
 
 const QUEUE_ERROR_MESSAGE = 'Jukebox could not update the queue.'
@@ -28,21 +28,44 @@ function formatDuration(song: Song): string {
     : `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
-const TrackSubtitle = component$<{ track: PlaybackTrackView }>(({ track }) => {
+function queueTrack(track: PlaybackTrackView, number?: number) {
   const song = playbackSong(track)
-  return song ? (
-    <ArtistCredits credits={artistCredits(song)} class="block truncate text-[11px] leading-4 text-slate-500" />
-  ) : (
-    <span class="block text-[11px] leading-4 text-slate-500">{playbackTrackStatus(track)}</span>
+  const title = playbackTrackTitle(track)
+  return (
+    <div class="playback-queue-track">
+      {number && !song?.visualsPath ? (
+        <span class="playback-queue-index" aria-hidden="true">
+          {number}
+        </span>
+      ) : (
+        <Cover song={song} thumbnail />
+      )}
+      <div class="min-w-0 flex-1">
+        <div class="flex min-w-0 items-center gap-1.5">
+          <span class="playback-upcoming-title truncate" title={title}>
+            {title}
+          </span>
+          {!number && <TrackSourceIcon id={track.id} />}
+        </div>
+        {song ? (
+          <ArtistCredits credits={artistCredits(song)} class="block truncate" />
+        ) : (
+          <span class="block truncate" title={playbackTrackStatus(track)}>
+            {playbackTrackStatus(track)}
+          </span>
+        )}
+      </div>
+      <span class="playback-queue-duration">{song && formatDuration(song)}</span>
+    </div>
   )
-})
+}
 
 export default component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const state = useStore({ action: '', error: '' })
   const upcomingSelections = useComputed$(() =>
-    getUpcomingSongSelections(store.playback.context, store.playback.currentContextIndex)
+    store.playback.upcomingIndices.map((contextIndex) => ({ contextIndex, song: store.playback.context[contextIndex] }))
   )
   const sourceCopy = useComputed$(() =>
     playbackSourceCopy(
@@ -117,25 +140,17 @@ export default component$(() => {
   })
 
   return (
-    <section class="p-3" aria-label={hasExplicitQueue.value ? 'Queued tracks' : 'Upcoming tracks'}>
-      <div class="flex min-h-8 items-center justify-between gap-2 border-b border-slate-800 pb-2">
-        <div class="min-w-0">
-          <h2
-            class="truncate text-xs font-semibold text-slate-200"
-            title={hasExplicitQueue.value ? 'Up next' : `Browse ${sourceCopy.value.heading}`}
-          >
-            {hasExplicitQueue.value ? (
-              'Up next'
-            ) : (
-              <PlaybackLink href={sourceCopy.value.href}>{sourceCopy.value.heading}</PlaybackLink>
-            )}
-          </h2>
-          <p class="mt-0.5 text-[10px] text-slate-500">
-            {hasExplicitQueue.value
-              ? `${store.playback.queue.length} manually queued ${store.playback.queue.length === 1 ? 'track' : 'tracks'}`
-              : sourceCopy.value.description}
-          </p>
-        </div>
+    <section class="playback-queue" aria-label={hasExplicitQueue.value ? 'Queued tracks' : 'Upcoming tracks'}>
+      <div class="playback-queue-heading">
+        <h2 class="truncate" title={hasExplicitQueue.value ? 'Manually queued' : sourceCopy.value.description}>
+          {hasExplicitQueue.value ? (
+            `${store.playback.queue.length} queued ${store.playback.queue.length === 1 ? 'track' : 'tracks'}`
+          ) : (
+            <PlaybackLink href={sourceCopy.value.href} title={sourceCopy.value.heading}>
+              {sourceCopy.value.heading}
+            </PlaybackLink>
+          )}
+        </h2>
         <div class="flex shrink-0 items-center gap-1">
           {store.playback.canUndoQueueEdit && (
             <button class={`${ACTION_CLASS} playback-accent-text`} onClick$={undoQueueEdit} disabled={busy.value}>
@@ -151,13 +166,13 @@ export default component$(() => {
       </div>
 
       {state.error && (
-        <p role="alert" class="my-2 border-l-2 border-red-500 bg-red-950/60 px-2 py-1.5 text-xs text-red-100">
+        <p role="alert" class="playback-queue-error">
           {state.error}
         </p>
       )}
 
       {continuationNotice.value && (
-        <div class="px-3 py-2 text-xs text-slate-400" role="status">
+        <div class="px-2 py-2" role="status">
           {continuationNotice.value.state === 'limit' ? (
             <p>Playback is limited to 10,000 songs from this selection.</p>
           ) : (
@@ -174,83 +189,59 @@ export default component$(() => {
       )}
 
       {hasExplicitQueue.value ? (
-        <ol class="divide-y divide-slate-800/80">
+        <ol>
           {visibleQueue.value.map((entry, index) => {
             const title = playbackTrackTitle(entry.track)
-            const song = playbackSong(entry.track)
             return (
-              <li class="group py-2.5" key={entry.entryId}>
-                <div class="flex min-w-0 items-start gap-2">
-                  <span
-                    aria-hidden="true"
-                    class="playback-queue-marker mt-1.5 h-7 w-0.5 shrink-0 rounded-full"
-                    title="Manually queued"
-                  />
-                  <div class="min-w-0 flex-1">
-                    <div class="flex items-center gap-1.5">
-                      <TrackSourceIcon id={entry.track.id} />
-                      <span class="truncate text-xs font-medium leading-5 text-slate-200" title={title}>
-                        {title}
-                      </span>
-                    </div>
-                    <TrackSubtitle track={entry.track} />
-                  </div>
-                  <span class="mt-1 shrink-0 font-mono text-[10px] tabular-nums text-slate-600">
-                    {song && formatDuration(song)}
-                  </span>
-                  <details class="relative shrink-0">
-                    <summary
-                      class="playback-interactive grid h-7 w-7 cursor-pointer list-none place-items-center rounded text-xs tracking-widest"
-                      aria-label={`Actions for ${title}`}
-                      title="Queue actions"
+              <li class="playback-manual-row" key={entry.entryId}>
+                {queueTrack(entry.track)}
+                <details>
+                  <summary class="playback-interactive" aria-label={`Actions for ${title}`} title="Queue actions">
+                    <span aria-hidden="true">•••</span>
+                  </summary>
+                  <div class="mt-1 flex justify-end gap-1" aria-label={`Queue actions for ${title}`}>
+                    {entry.track.state !== 'ready' && (
+                      <button class={ACTION_CLASS} onClick$={() => storeActions.retryTrackMetadata(entry.track.id)}>
+                        Retry
+                      </button>
+                    )}
+                    <button
+                      class={ACTION_CLASS}
+                      disabled={busy.value || index === 0}
+                      onClick$={() => moveEntry(entry.entryId, store.playback.queue[index - 1]?.entryId)}
+                      aria-label={`Move ${title} up`}
                     >
-                      ...
-                    </summary>
-                    <div class="mt-1 flex justify-end gap-1" aria-label={`Queue actions for ${title}`}>
-                      {entry.track.state !== 'ready' && (
-                        <button class={ACTION_CLASS} onClick$={() => storeActions.retryTrackMetadata(entry.track.id)}>
-                          Retry
-                        </button>
-                      )}
-                      <button
-                        class={ACTION_CLASS}
-                        disabled={busy.value || index === 0}
-                        onClick$={() => moveEntry(entry.entryId, store.playback.queue[index - 1]?.entryId)}
-                        aria-label={`Move ${title} up`}
-                      >
-                        Up
-                      </button>
-                      <button
-                        class={ACTION_CLASS}
-                        disabled={busy.value || index === store.playback.queue.length - 1}
-                        onClick$={() => moveEntry(entry.entryId, store.playback.queue[index + 2]?.entryId || null)}
-                        aria-label={`Move ${title} down`}
-                      >
-                        Down
-                      </button>
-                      <button
-                        class={`${ACTION_CLASS} hover:text-red-300`}
-                        disabled={busy.value}
-                        onClick$={() => removeEntry(entry.entryId)}
-                        aria-label={`Remove ${title} from the queue`}
-                      >
-                        {entry.track.state === 'unavailable' ? 'Skip' : 'Remove'}
-                      </button>
-                    </div>
-                  </details>
-                </div>
+                      Up
+                    </button>
+                    <button
+                      class={ACTION_CLASS}
+                      disabled={busy.value || index === store.playback.queue.length - 1}
+                      onClick$={() => moveEntry(entry.entryId, store.playback.queue[index + 2]?.entryId || null)}
+                      aria-label={`Move ${title} down`}
+                    >
+                      Down
+                    </button>
+                    <button
+                      class={`${ACTION_CLASS} playback-remove`}
+                      disabled={busy.value}
+                      onClick$={() => removeEntry(entry.entryId)}
+                      aria-label={`Remove ${title} from the queue`}
+                    >
+                      {entry.track.state === 'unavailable' ? 'Skip' : 'Remove'}
+                    </button>
+                  </div>
+                </details>
               </li>
             )
           })}
         </ol>
       ) : upcomingSelections.value.length ? (
-        <ol class="divide-y divide-slate-800/70">
+        <ol>
           {upcomingSelections.value.map(({ contextIndex, song: track }, index) => {
             const title = playbackTrackTitle(track)
-            const song = playbackSong(track)
             return (
               <li
-                class="playback-upcoming-row flex min-w-0 items-center gap-2 px-1 py-2.5"
+                class="playback-upcoming-row"
                 key={`upcoming-song-${track.id}-${contextIndex}`}
                 tabIndex={0}
                 title={`Double-click to play ${title}`}
@@ -262,28 +253,19 @@ export default component$(() => {
                   }
                 }}
               >
-                <span class="w-4 shrink-0 text-center font-mono text-[10px] tabular-nums text-slate-600">
-                  {index + 1}
-                </span>
-                <div class="min-w-0 flex-1">
-                  <span class="playback-upcoming-title block truncate text-xs leading-5 text-slate-300" title={title}>
-                    {title}
-                  </span>
-                  <TrackSubtitle track={track} />
-                </div>
-                <span class="shrink-0 font-mono text-[10px] tabular-nums text-slate-600">
-                  {song && formatDuration(song)}
-                </span>
+                {queueTrack(track, index + 1)}
               </li>
             )
           })}
         </ol>
       ) : (
-        <p class="py-5 text-center text-xs leading-5 text-slate-500">Choose a track to build an upcoming list.</p>
+        <p class="playback-queue-empty">
+          {store.playback.current ? 'No more tracks in this selection.' : 'Choose a track to start listening.'}
+        </p>
       )}
 
       {store.playback.queue.length > VISIBLE_QUEUE_LIMIT && (
-        <p class="border-t border-slate-800 py-2 text-center text-[10px] text-slate-500">
+        <p class="py-2 text-center">
           Showing the first {VISIBLE_QUEUE_LIMIT} of {store.playback.queue.length} queued tracks.
         </p>
       )}

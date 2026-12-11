@@ -4,6 +4,7 @@ import type { Song } from '~/App'
 import { JellyfinBrowseCache } from '~/jellyfin/browse'
 import type {
   JellyfinItem,
+  JellyfinTrackDetails,
   JellyfinLibrary,
   JellyfinStatus,
   JellyfinCatalogStatus,
@@ -80,6 +81,12 @@ export const subscribeJellyfinCatalog = (handle: (event: JellyfinCatalogEvent) =
 
 export const jellyfinResolveTracks = (trackIds: string[]) =>
   readSession(() => invoke<JellyfinItem[]>('jellyfin_resolve_tracks', { trackIds }))
+export const jellyfinTrackDetails = (id: string, albumId?: string) =>
+  readSession(() =>
+    jellyfinBrowseCache.playerDetails(id, albumId, () =>
+      invoke<JellyfinTrackDetails>('jellyfin_track_details', { id, albumId })
+    )
+  )
 export const jellyfinFavoriteRating = (id: string) =>
   readSession(() => invoke<Song['favorRating']>('get_jellyfin_favorite_rating', { id }))
 export const setJellyfinFavoriteRating = (id: string, rating: Song['favorRating']) =>

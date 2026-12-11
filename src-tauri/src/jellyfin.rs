@@ -39,6 +39,8 @@ mod catalog_sync;
 pub(crate) use catalog_sync::GroupCatalogAccess;
 #[path = "jellyfin_credentials.rs"]
 mod credentials;
+#[path = "jellyfin_details.rs"]
+pub mod details;
 #[path = "jellyfin_playlists.rs"]
 pub mod playlists;
 use artwork::{ArtworkCache, Cover, CoverKey, MAX_COVER_BYTES};
@@ -367,8 +369,21 @@ struct Items {
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct MediaItems {
-    items: Vec<Item>,
+struct MediaItems<T = Item> {
+    items: Vec<T>,
+}
+
+// A detail read and a small metadata lookup must pass identical ID and music-root checks.
+trait LookupItem: serde::de::DeserializeOwned {
+    const FIELDS: &'static str;
+    fn item(&self) -> &Item;
+}
+
+impl LookupItem for Item {
+    const FIELDS: &'static str = "ParentId";
+    fn item(&self) -> &Item {
+        self
+    }
 }
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -1089,20 +1104,20 @@ impl JellyfinState {
         item_types: &str,
         images: bool,
     ) -> Result<Item, JellyfinError> {
-        Self::library_items_by_id(s, &[library], vec![id], item_types, images)
+        Self::library_items_by_id::<Item>(s, &[library], vec![id], item_types, images)
             .await?
             .pop()
             .map(|(_, item)| item)
             .ok_or_else(JellyfinError::missing)
     }
 
-    async fn exact_item_batch(
+    async fn exact_item_batch<T: LookupItem>(
         s: &Session,
         roots: &[&str],
         ids: Vec<String>,
         item_types: &str,
         images: bool,
-    ) -> Result<Vec<Item>, JellyfinError> {
+    ) -> Result<Vec<T>, JellyfinError> {
         let (ids_query, limit) = (ids.join(","), ids.len().to_string());
         let mut request = primary_images(s.request("Items")?, images).query(&[
             ("UserId", s.user.as_str()),
@@ -1110,17 +1125,18 @@ impl JellyfinState {
             ("IncludeItemTypes", item_types),
             ("EnableUserData", "false"),
             ("EnableTotalRecordCount", "false"),
-            ("Fields", "ParentId"),
+            ("Fields", T::FIELDS),
             ("Ids", ids_query.as_str()),
             ("Limit", limit.as_str()),
         ]);
         if let [root] = roots {
             request = request.query(&[("ParentId", root)]);
         }
-        let result: MediaItems = json(request).await?;
+        let result: MediaItems<T> = json(request).await?;
         let mut seen = HashSet::with_capacity(result.items.len());
         if result.items.len() > ids.len()
-            || result.items.iter().any(|item| {
+            || result.items.iter().any(|row| {
+                let item = row.item();
                 !ids.contains(&item.id)
                     || !item_types.split(',').any(|kind| kind == item.kind)
                     || !seen.insert(item.id.as_str())
@@ -1156,13 +1172,13 @@ impl JellyfinState {
             .map(str::to_owned))
     }
 
-    async fn library_items_by_id(
+    async fn library_items_by_id<T: LookupItem>(
         s: &Session,
         roots: &[&str],
         mut ids: Vec<&str>,
         item_types: &str,
         images: bool,
-    ) -> Result<Vec<(String, Item)>, JellyfinError> {
+    ) -> Result<Vec<(String, T)>, JellyfinError> {
         if roots.is_empty() || ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -1173,17 +1189,17 @@ impl JellyfinState {
             .map(|batch| batch.iter().map(|id| (*id).to_owned()).collect())
             .collect();
         let resolve = async {
-            let batches: Vec<Vec<Item>> = stream::iter(batches)
+            let batches: Vec<Vec<T>> = stream::iter(batches)
                 .map(|ids| Self::exact_item_batch(s, roots, ids, item_types, images))
                 .buffer_unordered(MAX_CONCURRENT_LOOKUPS)
                 .try_collect()
                 .await?;
-            let items: Vec<_> = batches.into_iter().flatten().collect();
+            let items: Vec<T> = batches.into_iter().flatten().collect();
             // Jellyfin's Ids query can bypass ParentId. Check the returned parent chain once
             // per distinct folder before exposing any catalog, artwork, or stream metadata.
             let parents: HashSet<_> = items
                 .iter()
-                .map(|item| item.parent_or_self_id().to_owned())
+                .map(|item| item.item().parent_or_self_id().to_owned())
                 .collect();
             let memberships: HashMap<_, _> = stream::iter(parents)
                 .map(|parent| async move {
@@ -1196,7 +1212,7 @@ impl JellyfinState {
             Ok(items
                 .into_iter()
                 .filter_map(|item| {
-                    let root = memberships.get(item.parent_or_self_id())?.as_ref()?;
+                    let root = memberships.get(item.item().parent_or_self_id())?.as_ref()?;
                     Some((root.clone(), item))
                 })
                 .collect())
@@ -1597,7 +1613,7 @@ impl JellyfinState {
         let items = self
             .finish(
                 session,
-                Self::library_items_by_id(session, &[library], ids, "Audio", false).await,
+                Self::library_items_by_id::<Item>(session, &[library], ids, "Audio", false).await,
             )
             .await?;
         let found: HashMap<_, _> = items

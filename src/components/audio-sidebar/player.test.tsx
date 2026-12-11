@@ -18,6 +18,7 @@ import { commitPlaybackView, createPlaybackViewState, readyPlaybackTrack } from 
 
 import Player from './player'
 import Queue from './queue'
+import { trackFacts } from './track-facts'
 
 function song(id: string, title: string, artist: string, album: string): Song {
   return {
@@ -60,6 +61,7 @@ const Harness = component$(() => {
       context: [first, firstUpcoming].map(readyPlaybackTrack),
       current: readyPlaybackTrack(first),
       currentContextIndex: 0,
+      upcomingIndices: [1],
       source: { kind: 'album', label: 'Book Of Roses' },
       volumePercent: 37,
     },
@@ -93,6 +95,42 @@ const Harness = component$(() => {
 })
 
 describe('playback drawer state', () => {
+  it('shows useful local tags with units and leaves out unknown values', () => {
+    const facts = trackFacts({ ...first, trackNumber: 3, trackTotal: 12, side: 2, bpm: 97, genre: 'Jazz' })
+    expect(facts.recording).toEqual([
+      { label: 'Released', value: '2026' },
+      { label: 'Genre', value: 'Jazz' },
+      { label: 'Track', value: '3 of 12' },
+      { label: 'Disc', value: '2' },
+      { label: 'Tempo', value: '97 BPM' },
+    ])
+    expect(facts.audio).toEqual([
+      { label: 'Format', value: 'FLAC' },
+      { label: 'Sample rate', value: '44.1 kHz' },
+    ])
+    expect(trackFacts({ ...first, codec: '', sampleRate: '0' }).audio).toEqual([])
+  })
+
+  it('prefers stream metadata, removes repeated credits and shows identical notes only once', () => {
+    const facts = trackFacts(
+      { ...first, codec: 'mov,mp4,m4a', date: '' },
+      {
+        albumArtist: first.artist,
+        year: 1991,
+        disc: null,
+        genres: ['Fusion', ' Fusion '],
+        studios: [],
+        composers: ['Alice', 'Bob', 'Bob'],
+        albumNotes: ' A live set. ',
+        trackNotes: 'A live set.',
+        audio: { codec: 'alac', sampleRate: 96000, bitRate: 1234000, bitDepth: 24, channels: 2 },
+      }
+    )
+    expect(facts.recording.map((row) => row.value)).toEqual(['Alice, Bob', '1991', 'Fusion', '1 of 1', '1'])
+    expect(facts.audio.map((row) => row.value)).toEqual(['ALAC', '96 kHz', '24 bit', '1234 kbps', 'Stereo'])
+    expect(facts.notes).toEqual([{ label: 'Album notes', value: 'A live set.' }])
+  })
+
   it('updates every metadata and upcoming field when the playback view changes', async () => {
     const { render, screen, userEvent } = await createDOM()
     await render(<Harness />)
