@@ -14,6 +14,7 @@ import { Link } from '@builder.io/qwik-city'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { LibraryCatalogState, ListItemStyle } from '~/App'
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { MusicNote } from '~/components/svg/MusicNote'
 import { useLibrarySearch, useSearchActivity } from '~/hooks/useLibrarySearch'
@@ -61,7 +62,8 @@ export default component$<FocusedCollectionViewProps>((props) => {
   const storeActions = useContext(StoreActionsContext)
   const { term, setTerm } = useLibrarySearch()
   const catalog = useStore(collectionState())
-  useSearchActivity(useComputed$(() => catalog.status === 'loading'))
+  const pending = useComputed$(() => catalog.status === 'loading' || catalog.query?.q !== term.value.trim())
+  useSearchActivity(pending)
   const pager = useSignal<NoSerialize<LibraryPager>>()
   const observedRefreshKey = useSignal(store.libraryCatalog.refreshKey)
   const actionError = useSignal('')
@@ -262,51 +264,46 @@ export default component$<FocusedCollectionViewProps>((props) => {
         <LocalArtistAlbums artist={props.destination.artist} search={term.value.trim()} />
       ) : (
         <>
-          <div class="flex min-h-0 flex-1 flex-col">
-            {catalog.status === 'ready' && catalog.total === 0 ? (
-              <div class="focused-collection-empty">
-                {term.value ? (
-                  <>
-                    <p>No songs match your search.</p>
-                    <button type="button" onClick$={() => setTerm('')}>
-                      Clear search
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <p>No available tracks remain in this {props.destination.kind}.</p>
-                    <Link href="/settings/library/">Review library folders</Link>
-                  </>
-                )}
-              </div>
-            ) : (
-              <SongTable
-                label={label.value}
-                count={catalog.total}
-                onRangeChange={$((start, end) => pager.value?.ensureRange(start, end))}
-                renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-                  const song = librarySongAt(catalog, index)
-                  if (!song) return null
-                  return (
-                    <SongRow
-                      index={index}
-                      style={style}
-                      song={song}
-                      playing={store.playback.current?.id === song.id}
-                      onPlay$={$(() => playAt(index))}
-                      onQueue$={$(async () => {
-                        try {
-                          await storeActions.enqueueSong(song)
-                        } catch {
-                          actionError.value = 'Could not add this track to the queue.'
-                        }
-                      })}
-                    />
-                  )
-                })}
-              />
-            )}
-          </div>
+          <SongTable
+            label={label.value}
+            count={catalog.total}
+            onRangeChange={$((start, end) => pager.value?.ensureRange(start, end))}
+            renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+              const song = librarySongAt(catalog, index)
+              if (!song) return null
+              return (
+                <SongRow
+                  index={index}
+                  style={style}
+                  song={song}
+                  playing={store.playback.current?.id === song.id}
+                  onPlay$={$(() => playAt(index))}
+                  onQueue$={$(async () => {
+                    try {
+                      await storeActions.enqueueSong(song)
+                    } catch {
+                      actionError.value = 'Could not add this track to the queue.'
+                    }
+                  })}
+                />
+              )
+            })}
+          >
+            {catalog.status === 'ready' &&
+              !catalog.total &&
+              !pending.value &&
+              (term.value.trim() ? (
+                <EmptyState message="No songs match your search.">
+                  <button type="button" onClick$={() => setTerm('')}>
+                    Clear search
+                  </button>
+                </EmptyState>
+              ) : (
+                <EmptyState message={`No available tracks remain in this ${props.destination.kind}.`}>
+                  <Link href="/settings/library/">Review library folders</Link>
+                </EmptyState>
+              ))}
+          </SongTable>
           <p class="sr-only">Tracks load in bounded pages and activate with Enter or Space on their Play button.</p>
         </>
       )}

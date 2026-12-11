@@ -85,7 +85,10 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
   })
   const scope = useComputed$(() => JSON.stringify(query.value))
   const total = useComputed$(() => state.total)
-  const reportedCount = useComputed$(() => reportedCatalogCount(state, store.musicSources))
+  const reportedCount = useComputed$(() => {
+    if (!state.total && state.metadata?.query.q !== normalizeCatalogSearch(term.value)) return
+    return reportedCatalogCount(state, store.musicSources)
+  })
   useSearchActivity(
     useComputed$(
       () =>

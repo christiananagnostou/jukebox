@@ -97,7 +97,11 @@ export default component$((props: Props) => {
   })
 
   return (
-    <div class="scroll min-h-0 h-full w-full overflow-y-auto overflow-x-hidden" onScroll$={onScroll} ref={scrollRef}>
+    <div
+      class={['scroll min-h-0 h-full w-full overflow-y-auto overflow-x-hidden', { 'flex flex-col': !props.numItems }]}
+      onScroll$={onScroll}
+      ref={scrollRef}
+    >
       {props.stickyHeaderHeight && (
         <div class="virtual-list-header" style={{ height: props.stickyHeaderHeight + 'px' }}>
           <Slot name="header" />
@@ -114,8 +118,8 @@ export default component$((props: Props) => {
             0
           )
         )}
-        <Slot />
       </div>
+      {!props.numItems && <Slot />}
     </div>
   )
 })

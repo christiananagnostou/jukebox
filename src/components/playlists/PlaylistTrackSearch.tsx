@@ -1,7 +1,16 @@
 import { component$, useContext, type Signal } from '@builder.io/qwik'
 
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { SearchField } from '~/components/Shared/SearchField'
 import { StoreContext } from '~/routes/layout'
+
+export function emptyPlaylist(query: string, hint?: string) {
+  return query.trim() ? (
+    <EmptyState message="No matching tracks in this playlist." />
+  ) : (
+    <EmptyState message="This playlist is empty.">{hint && <p>{hint}</p>}</EmptyState>
+  )
+}
 
 export const FindLibraryTerm = component$((props: { search: Signal<string> }) => {
   const store = useContext(StoreContext)

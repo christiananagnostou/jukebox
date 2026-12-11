@@ -1,4 +1,4 @@
-import { $, component$, useSignal, useStore, useVisibleTask$, type Component, type QRL } from '@builder.io/qwik'
+import { $, component$, Slot, useSignal, useStore, useVisibleTask$, type Component, type QRL } from '@builder.io/qwik'
 
 import VirtualList from '~/components/Shared/VirtualList'
 
@@ -64,7 +64,9 @@ export const AlbumGrid = component$<AlbumGridProps>((props) => {
             </div>
           )
         })}
-      />
+      >
+        <Slot />
+      </VirtualList>
     </div>
   )
 })

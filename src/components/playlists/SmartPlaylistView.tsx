@@ -17,6 +17,7 @@ import {
 import type { ListItemStyle } from '~/App'
 import { SongRow } from '~/components/library/SongRow'
 import { SongTable } from '~/components/library/SongTable'
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useDebouncedSearch } from '~/hooks/useLibrarySearch'
 import { usePlaylistRefresh } from '~/hooks/usePlaylistRefresh'
@@ -43,7 +44,7 @@ import {
 import { getErrorMessage } from '~/utils/Errors'
 
 import { formatLastPlayed } from './built-in-collections'
-import PlaylistTrackSearch, { FindLibraryTerm } from './PlaylistTrackSearch'
+import PlaylistTrackSearch, { emptyPlaylist, FindLibraryTerm } from './PlaylistTrackSearch'
 import { SmartPlaylistRules } from './SmartPlaylistRules'
 
 interface SmartPlaylistViewProps {
@@ -200,6 +201,7 @@ export default component$((props: SmartPlaylistViewProps) => {
   const editing = mode.value === 'edit'
   const ruleError = validation.value?.error
   const hasMatches = !ruleError && catalog.total > 0
+  const pending = catalog.status === 'loading' || (!editing && query.value !== normalizeCatalogSearch(search.value))
   return (
     <section class="smart-playlist" aria-label={title}>
       <PageToolbar
@@ -321,32 +323,34 @@ export default component$((props: SmartPlaylistViewProps) => {
               </SongRow>
             )
           })}
-        />
-        {(ruleError || catalog.error || (!hasMatches && catalog.status === 'ready')) && (
+        >
+          {!pending &&
+            !ruleError &&
+            !catalog.error &&
+            !hasMatches &&
+            catalog.status === 'ready' &&
+            (!editing && query.value ? (
+              emptyPlaylist(query.value)
+            ) : (
+              <EmptyState message="No tracks match these rules." />
+            ))}
+        </SongTable>
+        {(ruleError || catalog.error) && (
           <div class={'smart-result-message' + (hasMatches ? ' smart-page-error' : '')} role="status">
             {ruleError ? (
               ruleError
-            ) : catalog.error ? (
+            ) : (
               <>
                 {catalog.error}{' '}
                 <button type="button" class="smart-action" onClick$={() => pager.value?.reload()}>
                   Retry matches
                 </button>
               </>
-            ) : !editing && query.value ? (
-              'No matching tracks in this playlist.'
-            ) : (
-              'No tracks match these rules.'
             )}
           </div>
         )}
       </div>
-      {mode.value === 'view' && (
-        <PlaylistTrackSearch
-          search={search}
-          pending={catalog.status === 'loading' || query.value !== normalizeCatalogSearch(search.value)}
-        />
-      )}
+      {mode.value === 'view' && <PlaylistTrackSearch search={search} pending={pending} />}
     </section>
   )
 })

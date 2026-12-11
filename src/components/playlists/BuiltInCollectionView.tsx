@@ -35,7 +35,7 @@ import { getErrorMessage } from '~/utils/Errors'
 
 import { builtInCollectionDefinition } from './built-in-collections'
 import { CollectionTrackRow } from './CollectionTrackRow'
-import PlaylistTrackSearch, { FindLibraryTerm } from './PlaylistTrackSearch'
+import PlaylistTrackSearch, { emptyPlaylist, FindLibraryTerm } from './PlaylistTrackSearch'
 
 function collectionState(): BuiltInCollectionCatalogState {
   return { error: '', pages: {}, revision: '', status: 'loading', total: 0 }
@@ -120,6 +120,7 @@ export default component$((props: { kind: BuiltInCollectionKind; search: Signal<
     }
   })
 
+  const pending = catalog.status === 'loading' || query.value !== normalizeCatalogSearch(search.value)
   return (
     <section class="flex min-h-0 flex-1 flex-col" aria-label={definition.label}>
       <PageToolbar title={definition.label} secondary>
@@ -142,57 +143,48 @@ export default component$((props: { kind: BuiltInCollectionKind; search: Signal<
         )}
       </div>
 
-      <div class="relative flex min-h-0 flex-1 flex-col">
-        {catalog.status === 'loading' && catalog.total === 0 && !query.value && (
-          <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading collection…</div>
+      <SongTable
+        count={catalog.total}
+        label={definition.label}
+        collectionColumn={definition.column}
+        onRangeChange={$((start, end) => {
+          range.value = { start, end }
+          return pager.value?.ensureRange(start, end)
+        })}
+        renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+          const item = builtInCollectionItemAt(catalog, index)
+          if (!item) return null
+          return (
+            <CollectionTrackRow
+              item={item}
+              remote={remote.tracks.value}
+              index={index}
+              style={style}
+              onRetry$={remote.retry}
+              onPlay$={$(() => playItem(index))}
+              onError$={$((message) => {
+                state.playbackError = message
+              })}
+            />
+          )
+        })}
+      >
+        {catalog.status === 'loading' && !catalog.total && !query.value && (
+          <p class="m-auto text-sm text-slate-400" role="status">
+            Loading collection…
+          </p>
         )}
-        {catalog.status === 'ready' && catalog.total === 0 && (
-          <div class="grid h-full place-items-center p-8 text-center text-sm text-slate-400">
-            <div>
-              <p class="text-slate-300">
-                {query.value ? 'No matching tracks in this playlist.' : 'This collection is empty.'}
-              </p>
-              {!query.value && (
-                <p class="mt-2">
-                  {props.kind === 'never_played' && !scopeIncludesLocal(store.musicSources)
-                    ? 'Select On this device in Sources to see unplayed tracks.'
-                    : definition.emptyMessage}
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-        <SongTable
-          count={catalog.total}
-          label={definition.label}
-          collectionColumn={definition.column}
-          onRangeChange={$((start, end) => {
-            range.value = { start, end }
-            return pager.value?.ensureRange(start, end)
-          })}
-          renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-            const item = builtInCollectionItemAt(catalog, index)
-            if (!item) return null
-            return (
-              <CollectionTrackRow
-                item={item}
-                remote={remote.tracks.value}
-                index={index}
-                style={style}
-                onRetry$={remote.retry}
-                onPlay$={$(() => playItem(index))}
-                onError$={$((message) => {
-                  state.playbackError = message
-                })}
-              />
-            )
-          })}
-        />
-      </div>
-      <PlaylistTrackSearch
-        search={search}
-        pending={catalog.status === 'loading' || query.value !== normalizeCatalogSearch(search.value)}
-      />
+        {!pending &&
+          catalog.status === 'ready' &&
+          !catalog.total &&
+          emptyPlaylist(
+            query.value,
+            props.kind === 'never_played' && !scopeIncludesLocal(store.musicSources)
+              ? 'Select On this device in Sources to see unplayed tracks.'
+              : definition.emptyMessage
+          )}
+      </SongTable>
+      <PlaylistTrackSearch search={search} pending={pending} />
     </section>
   )
 })

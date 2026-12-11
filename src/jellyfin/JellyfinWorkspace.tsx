@@ -18,6 +18,7 @@ import { ArtistRow, ARTIST_ROW_HEIGHT } from '~/components/library/ArtistRow'
 import { ArtistViewToggle, CollectionPlay } from '~/components/library/CollectionControls'
 import { JellyfinSongTable } from '~/components/library/JellyfinSongTable'
 import { MusicSourceIcon } from '~/components/library/MusicSourceIcon'
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import VirtualList from '~/components/Shared/VirtualList'
 import { MusicNote } from '~/components/svg/MusicNote'
@@ -440,11 +441,29 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
     visibleRange.value = { start, end }
     return pager.value?.ensureRange(start, end)
   })
-  const showResults =
-    !state.loading && connection.connected && catalog.total > 0 && state.viewKey === jellyfinScopeKey(state)
   const showLoading = state.loading && (!props.collectionKind || detailLoading.value)
   const backHref = props.collectionKind === 'artist' ? '/artists/' : '/albums/'
   const invalidDestination = props.collectionKind && state.initialized && !state.destination
+  const current =
+    !invalidDestination && !state.loading && connection.connected && state.viewKey === jellyfinScopeKey(state)
+  const empty =
+    current &&
+    !!state.library &&
+    !state.error &&
+    !catalog.error &&
+    !catalog.total &&
+    state.search.trim() === term.value.trim()
+  const emptyState = empty && !catalog.indexing && (
+    <EmptyState message={state.search ? 'No matching music' : 'No music here yet'}>
+      {state.search ? (
+        <button type="button" onClick$={() => setTerm('')}>
+          Clear search
+        </button>
+      ) : (
+        <p>Check this collection in Jellyfin.</p>
+      )}
+    </EmptyState>
+  )
   const browseTabs = ['albums', 'artists', 'tracks'] as const
 
   return (
@@ -456,7 +475,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
         }
         id="jellyfin-title"
         items={
-          !state.loading && connection.connected && !invalidDestination && state.viewKey === jellyfinScopeKey(state)
+          current
             ? {
                 count: catalog.total,
                 unit: state.kind === 'tracks' ? 'song' : state.kind === 'artists' ? 'artist' : 'album',
@@ -649,29 +668,12 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
               </button>
             </div>
           )}
-        {!invalidDestination &&
-          !state.loading &&
-          !state.error &&
-          connection.connected &&
-          state.library &&
-          state.viewKey === jellyfinScopeKey(state) &&
-          catalog.total === 0 &&
-          (catalog.indexing ? (
-            <p class={state.search ? 'sr-only' : 'source-browse-message'} role="status">
-              Jellyfin is building its search index.
-            </p>
-          ) : (
-            <div class="jellyfin-empty">
-              <h2>{state.search ? 'No matching music' : 'No music here yet'}</h2>
-              <p>{state.search ? 'Try a different search.' : 'Check this collection in Jellyfin.'}</p>
-              {state.search && (
-                <button class="jellyfin-action" type="button" onClick$={() => setTerm('')}>
-                  Clear search
-                </button>
-              )}
-            </div>
-          ))}
-        {showResults && (
+        {empty && catalog.indexing && (
+          <p class={state.search ? 'sr-only' : 'source-browse-message'} role="status">
+            Jellyfin is building its search index.
+          </p>
+        )}
+        {current && (catalog.total > 0 || emptyState) && (
           <div class="jellyfin-virtual-results">
             {state.kind === 'albums' ? (
               <AlbumGrid
@@ -698,7 +700,9 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                     />
                   )
                 })}
-              />
+              >
+                {emptyState}
+              </AlbumGrid>
             ) : state.kind === 'artists' ? (
               <div class="min-h-0 flex-1">
                 <VirtualList
@@ -722,7 +726,9 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                       />
                     )
                   })}
-                />
+                >
+                  {emptyState}
+                </VirtualList>
               </div>
             ) : (
               <JellyfinSongTable
@@ -736,7 +742,9 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                 onQueueError$={$((error) => {
                   state.playbackError = jellyfinError(error)
                 })}
-              />
+              >
+                {emptyState}
+              </JellyfinSongTable>
             )}
             {(catalog.error || state.error) && (
               <div class="jellyfin-scroll-error" role="alert">

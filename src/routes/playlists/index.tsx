@@ -26,12 +26,13 @@ import NewPlaylistView from '~/components/playlists/NewPlaylistView'
 import { playlistRowLabel } from '~/components/playlists/playlist-row-label'
 import PlaylistEntryActions from '~/components/playlists/PlaylistEntryActions'
 import PlaylistIndex from '~/components/playlists/PlaylistIndex'
-import PlaylistTrackSearch, { FindLibraryTerm } from '~/components/playlists/PlaylistTrackSearch'
+import PlaylistTrackSearch, { emptyPlaylist, FindLibraryTerm } from '~/components/playlists/PlaylistTrackSearch'
 import SmartPlaylistView from '~/components/playlists/SmartPlaylistView'
 import {
   PLAYLIST_BUTTON_CLASS as BUTTON_CLASS,
   PLAYLIST_FORM_CONTROL_CLASS as INPUT_CLASS,
 } from '~/components/playlists/styles'
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { SearchField } from '~/components/Shared/SearchField'
 import { SidebarChevron } from '~/components/Shared/SidebarChevron'
@@ -617,35 +618,26 @@ export default component$(() => {
     )
   )
 
+  const browsing = !state.selectedId && !state.selectedBuiltIn && !state.creating && !state.importPreview
+  const noMatches = browsing && catalog.empty.value && !visibleBuiltIns.value.length
+  const entryPending = useComputed$(
+    () => entries.status === 'loading' || normalizeCatalogSearch(entrySearch.value) !== entryQuery.value
+  )
   return (
     <section class="desktop-page" ref={root}>
       <PageToolbar
         title="Playlists"
         items={
-          playlistCount.value ||
-          (!catalog.pending.value &&
-            !catalog.saved.error &&
-            !catalog.serverError.value &&
-            catalog.access.value !== 'signIn')
-            ? { count: playlistCount.value, unit: 'playlist' }
-            : undefined
+          playlistCount.value || catalog.empty.value ? { count: playlistCount.value, unit: 'playlist' } : undefined
         }
       />
       <div class="grid min-h-0 flex-1 grid-cols-[minmax(180px,240px)_minmax(0,1fr)]">
         <aside class="playlist-index" aria-label="Playlists">
-          {!state.selectedId &&
-            !state.selectedBuiltIn &&
-            !state.creating &&
-            !state.importPreview &&
-            (state.error || state.notice) && (
-              <p
-                class="playlist-index-message"
-                role={state.error ? 'alert' : 'status'}
-                data-error={Boolean(state.error)}
-              >
-                {state.error || state.notice}
-              </p>
-            )}
+          {browsing && (state.error || state.notice) && (
+            <p class="playlist-index-message" role={state.error ? 'alert' : 'status'} data-error={Boolean(state.error)}>
+              {state.error || state.notice}
+            </p>
+          )}
 
           <details class="sidebar-disclosure playlist-built-ins" open hidden={!visibleBuiltIns.value.length}>
             <summary class="sidebar-disclosure-summary">
@@ -676,7 +668,13 @@ export default component$(() => {
             catalog={catalog}
             refreshing={refreshState.value === 'busy'}
             selectedId={state.selectedId}
-            filtered={musicScope(store.musicSources).kind === 'selected'}
+            emptyMessage={
+              noMatches
+                ? undefined
+                : store.catalogSearch || musicScope(store.musicSources).kind === 'selected'
+                  ? 'No saved playlists match.'
+                  : 'Create a playlist to collect tracks for later.'
+            }
             disabled={busy.value}
             onSelect$={selectPlaylist}
           >
@@ -776,13 +774,10 @@ export default component$(() => {
               onUpdated$={smartPlaylistUpdated}
               onDeleted$={smartPlaylistDeleted}
             />
+          ) : noMatches ? (
+            <EmptyState message="No playlists match your search." />
           ) : !state.selectedId ? (
-            <div class="grid flex-1 place-items-center p-8 text-center text-sm text-slate-400">
-              <div>
-                <p class="text-base text-slate-300">Select a playlist</p>
-                <p class="mt-2">Choose one from the list or create a new collection.</p>
-              </div>
-            </div>
+            (playlistCount.value > 0 || visibleBuiltIns.value.length > 0) && <EmptyState message="Select a playlist" />
           ) : state.selectedKind === 'jellyfin' ? (
             <JellyfinPlaylistView
               key={state.selectedId}
@@ -1000,78 +995,68 @@ export default component$(() => {
                 </div>
               )}
 
-              <div class="relative flex min-h-0 flex-1 flex-col">
-                {entries.status === 'ready' && entries.total === 0 && (
-                  <div class="grid h-full place-items-center p-8 text-center text-sm text-slate-400">
-                    <div>
-                      <p class="text-slate-300">
-                        {entrySearch.value ? 'No saved tracks match.' : 'This playlist is empty.'}
-                      </p>
-                      {!entrySearch.value && <p class="mt-2">Play a library track, then choose Add current track.</p>}
-                    </div>
-                  </div>
-                )}
-                <SongTable
-                  count={entries.total}
-                  label={state.selectedName}
-                  collectionColumn={state.managingEntries ? 'manage' : undefined}
-                  onRangeChange={$((start, end) => {
-                    entryRange.value = { start, end }
-                    return entryPager.value?.ensureRange(start, end)
-                  })}
-                  renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
-                    const entry = playlistEntryAt(entries, index)
-                    if (!entry) return null
-                    const jellyfin = entry.sourceId !== LOCAL_SOURCE.id
-                    const track = jellyfin ? remote.tracks.value[entry.songId] : undefined
-                    const song = playbackSong(track)
-                    const available = jellyfin ? Boolean(song) : entry.availability === 'available'
-                    const title = jellyfin ? song?.title || 'Jellyfin track' : entry.title
-                    return (
-                      <SongRow
-                        key={entry.id}
-                        index={index}
-                        style={style}
-                        song={song ?? { ...entry, id: entry.songId, title }}
-                        disabled={!available}
-                        playing={isPlayingPlaylistEntry(store.playback, state.selectedId, entry.id, entry.songId)}
-                        onPlay$={$(() => playEntry(entry))}
-                        onQueue$={$(async () => {
-                          try {
-                            const resolved = song ?? (await resolvePlaybackTracks([entry.songId]))[0]
-                            if (!resolved) throw new Error('That track is unavailable.')
-                            await storeActions.enqueueSong(resolved)
-                          } catch (error) {
-                            state.error = playlistErrorMessage(error, 'Could not add this track to the queue.')
-                          }
-                        })}
-                      >
-                        {jellyfin && !available && (
-                          <span q:slot="status">
-                            <JellyfinTrackAvailability track={track} onRetry$={() => remote.retry(entry.songId)} />
-                          </span>
-                        )}
-                        {!jellyfin && !available && (
-                          <span q:slot="status">{entry.availability === 'missing' ? 'Missing' : 'Offline'}</span>
-                        )}
-                        <PlaylistEntryActions
-                          title={title}
-                          playlist={state.selectedName}
-                          disabled={busy.value}
-                          canMoveUp={!entrySearch.value.trim() && index > 0}
-                          canMoveDown={!entrySearch.value.trim() && index < entries.total - 1}
-                          onMove$={(direction) => moveEntry(entry, direction)}
-                          onRemove$={() => removeEntry(entry)}
-                        />
-                      </SongRow>
-                    )
-                  })}
-                />
-              </div>
-              <PlaylistTrackSearch
-                search={entrySearch}
-                pending={entries.status === 'loading' || normalizeCatalogSearch(entrySearch.value) !== entryQuery.value}
-              />
+              <SongTable
+                count={entries.total}
+                label={state.selectedName}
+                collectionColumn={state.managingEntries ? 'manage' : undefined}
+                onRangeChange={$((start, end) => {
+                  entryRange.value = { start, end }
+                  return entryPager.value?.ensureRange(start, end)
+                })}
+                renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
+                  const entry = playlistEntryAt(entries, index)
+                  if (!entry) return null
+                  const jellyfin = entry.sourceId !== LOCAL_SOURCE.id
+                  const track = jellyfin ? remote.tracks.value[entry.songId] : undefined
+                  const song = playbackSong(track)
+                  const available = jellyfin ? Boolean(song) : entry.availability === 'available'
+                  const title = jellyfin ? song?.title || 'Jellyfin track' : entry.title
+                  return (
+                    <SongRow
+                      key={entry.id}
+                      index={index}
+                      style={style}
+                      song={song ?? { ...entry, id: entry.songId, title }}
+                      disabled={!available}
+                      playing={isPlayingPlaylistEntry(store.playback, state.selectedId, entry.id, entry.songId)}
+                      onPlay$={$(() => playEntry(entry))}
+                      onQueue$={$(async () => {
+                        try {
+                          const resolved = song ?? (await resolvePlaybackTracks([entry.songId]))[0]
+                          if (!resolved) throw new Error('That track is unavailable.')
+                          await storeActions.enqueueSong(resolved)
+                        } catch (error) {
+                          state.error = playlistErrorMessage(error, 'Could not add this track to the queue.')
+                        }
+                      })}
+                    >
+                      {jellyfin && !available && (
+                        <span q:slot="status">
+                          <JellyfinTrackAvailability track={track} onRetry$={() => remote.retry(entry.songId)} />
+                        </span>
+                      )}
+                      {!jellyfin && !available && (
+                        <span q:slot="status">{entry.availability === 'missing' ? 'Missing' : 'Offline'}</span>
+                      )}
+                      <PlaylistEntryActions
+                        title={title}
+                        playlist={state.selectedName}
+                        disabled={busy.value}
+                        canMoveUp={!entrySearch.value.trim() && index > 0}
+                        canMoveDown={!entrySearch.value.trim() && index < entries.total - 1}
+                        onMove$={(direction) => moveEntry(entry, direction)}
+                        onRemove$={() => removeEntry(entry)}
+                      />
+                    </SongRow>
+                  )
+                })}
+              >
+                {!entryPending.value &&
+                  entries.status === 'ready' &&
+                  !entries.total &&
+                  emptyPlaylist(entryQuery.value, 'Play a library track, then choose Add current track.')}
+              </SongTable>
+              <PlaylistTrackSearch search={entrySearch} pending={entryPending.value} />
               <p class="sr-only">
                 Playlist entries load in pages of {PLAYLIST_ENTRY_PAGE_SIZE}; missing tracks remain visible but cannot
                 be played.

@@ -212,6 +212,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const deniedProviderPlaylistId = 'jfp_aa10aa10aa10aa10_e2'
     const copiedPlaylistId = 'playlist_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     const fixturePlaylistId = 'playlist_0123456789abcdef0123456789abcdef'
+    const emptyPlaylistId = 'playlist_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
     const fixtureSourceId = 'jf_aa10aa10aa10aa10_a1'
     const now = '2026-08-31T00:00:00Z'
     const providerTrack = (id: string) => ({
@@ -887,7 +888,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 entryCount: 1,
                 sourceIds: ['local'],
               },
-              { id: 'playlist_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', name: 'Empty playlist', entryCount: 0, sourceIds: [] },
+              { id: emptyPlaylistId, name: 'Empty playlist', entryCount: 0, sourceIds: [] },
               ...Array.from(smartLists, ([id, playlist]) => ({
                 id,
                 name: playlist.name,
@@ -942,7 +943,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'delete_smart_playlist':
             return { affected: Number(smartLists.delete(String(args.playlistId))) }
           case 'list_playlist_entries': {
-            if (!mixedPlaylists || createdPlaylists.some((list) => list.id === args.playlistId)) return emptyPage
+            if (
+              !mixedPlaylists ||
+              args.playlistId === emptyPlaylistId ||
+              createdPlaylists.some((list) => list.id === args.playlistId)
+            )
+              return emptyPage
             const { q, jellyfinSources, limit, offset } = args.query as {
               q?: string
               jellyfinSources?: string[]

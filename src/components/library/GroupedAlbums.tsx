@@ -13,7 +13,7 @@ import { AlbumCard, AlbumCardPlaceholder } from './AlbumCard'
 import { AlbumGrid } from './AlbumGrid'
 import type { ArtistView } from './CollectionControls'
 import { CopyChoices } from './CopyChoices'
-import { GroupedCatalogFeedback } from './GroupedCatalogFeedback'
+import { catalogEmptyState, GroupedCatalogFeedback } from './GroupedCatalogFeedback'
 import { GroupedCollectionHeader } from './GroupedCollectionHeader'
 import { LibraryScopeNotice } from './LibraryScopeNotice'
 
@@ -105,7 +105,9 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
               </AlbumCard>
             )
           })}
-        />
+        >
+          {reportedCount.value === 0 && catalogEmptyState(query.value)}
+        </AlbumGrid>
         {playbackError.value && (
           <p class="source-browse-message" role="alert">
             {playbackError.value}
