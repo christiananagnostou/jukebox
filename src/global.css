@@ -777,11 +777,11 @@ body {
 }
 .library-empty-jukebox {
   position: relative;
-  margin: 0 auto 1.125rem;
+  margin: 0 auto 0.875rem;
   width: max-content;
   color: var(--app-accent);
   font:
-    500 clamp(0.5625rem, 4.75cqh, 0.75rem) / 1 ui-monospace,
+    500 clamp(0.5625rem, 4.75cqh, 0.625rem) / 1 ui-monospace,
     SFMono-Regular,
     Menlo,
     Monaco,

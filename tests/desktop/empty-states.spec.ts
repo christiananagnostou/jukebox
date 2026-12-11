@@ -49,7 +49,7 @@ test('an empty search stays centered under the same header, even when the column
   await expect(page.locator('.library-empty')).toHaveCount(0)
 })
 
-test('the jukebox is mirrored and loops without moving the message', async ({ page }) => {
+test('the compact jukebox is mirrored and loops without moving the message', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await mockDesktop(page, { exposeSources: true, searchMetadata: true })
   await page.goto('/songs/')
@@ -58,6 +58,9 @@ test('the jukebox is mirrored and loops without moving the message', async ({ pa
   const message = page.getByText('No songs match your search.', { exact: true })
   await expect(message).toHaveCSS('font-weight', '400')
   const art = page.locator('.library-empty-jukebox')
+  const cabinet = (await art.boundingBox())!
+  expect(cabinet.height).toBeLessThanOrEqual(112)
+  expect(cabinet.width).toBeLessThan(cabinet.height * 0.85)
   const lines = (await art.innerText()).split('\n')
   const width = Math.max(...lines.map((line) => line.length))
   const mirror: Record<string, string> = { '/': '\\', '\\': '/', '(': ')', ')': '(', '[': ']', ']': '[' }
