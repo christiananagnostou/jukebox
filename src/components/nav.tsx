@@ -86,6 +86,7 @@ export default component$(() => {
             <button
               key={direction}
               type="button"
+              data-history-direction={direction}
               disabled={!historyControls.value[direction]}
               aria-label={direction === 'back' ? 'Back' : 'Forward'}
               title={direction === 'back' ? 'Back' : 'Forward'}
