@@ -78,6 +78,11 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            name: Tauri Rust checks (ubuntu-latest)
+            phase: rust
+            cache_key: ubuntu-rust
+          - os: ubuntu-latest
+            phase: bundle
             executable: src-tauri/target/release/Jukebox
           - os: macos-15
             name: Tauri Rust checks (macos-15)
@@ -97,38 +102,42 @@ jobs:
             executable: src-tauri/target/release/Jukebox.exe
     steps:
       - uses: actions/checkout@v6
+      - name: Start Ubuntu dependencies
+        if: runner.os == 'Linux'
+        run: |
+          # Overlap apt with Node and Rust setup. Only a successful install
+          # publishes the marker consumed by the verification step.
+          (
+            sudo apt-get -o Acquire::Languages=none update &&
+            sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+              libsoup-3.0-dev pkg-config libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev &&
+            touch "$RUNNER_TEMP/apt.ready"
+          ) </dev/null > "$RUNNER_TEMP/apt.log" 2>&1 &
+          echo "APT_PID=$!" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
           cache-dependency-path: package-lock.json
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libjavascriptcoregtk-4.1-dev \
-            libsoup-3.0-dev \
-            pkg-config \
-            libssl-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # Windows and macOS each have independent debug and release caches.
+          # Each platform has independent debug and release caches.
           key: ${{ matrix.cache_key }}
           workspaces: |
             src-tauri -> target
       - name: Install dependencies
         run: npm ci
+      - name: Verify Ubuntu dependencies
+        if: runner.os == 'Linux'
+        run: |
+          timeout 5m tail --pid="$APT_PID" -n +1 -f "$RUNNER_TEMP/apt.log"
+          test -f "$RUNNER_TEMP/apt.ready"
       - name: Rust format check
-        if: matrix.phase != 'bundle'
+        if: matrix.phase == 'rust'
         run: cargo fmt --all -- --check
         working-directory: src-tauri
       - name: Build embedded mobile Qwik assets
@@ -146,7 +155,7 @@ jobs:
           cargo test --locked "${rust_args[@]}"
           cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
       - name: Tauri build (Ubuntu and macOS)
-        if: runner.os != 'Windows' && matrix.phase != 'rust'
+        if: runner.os != 'Windows' && matrix.phase == 'bundle'
         run: |
           # The path remapper passes TMPDIR to rustc. Random macOS paths invalidate every crate.
           if [ "$RUNNER_OS" = macOS ]; then export TMPDIR="$RUNNER_TEMP"; fi
@@ -157,27 +166,15 @@ jobs:
       - name: Build macOS app and disk image
         if: runner.os == 'macOS' && matrix.phase == 'bundle'
         run: npm run tauri bundle -- --verbose --ci
-      - name: Package and verify (Ubuntu)
-        if: runner.os == 'Linux'
-        run: |
-          npm run tauri bundle -- --verbose --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
-          bundle_pid=$!
-          rust_status=0
-          (
-            cd src-tauri &&
-              cargo test --locked &&
-              cargo clippy --locked --all-targets -- -D warnings
-          ) || rust_status=$?
-          bundle_status=0
-          wait "$bundle_pid" || bundle_status=$?
-          test "$rust_status" -eq 0
-          test "$bundle_status" -eq 0
+      - name: Build and verify Linux installers
+        if: runner.os == 'Linux' && matrix.phase == 'bundle'
+        run: bash scripts/ci-linux-bundle.sh
       - name: Tauri build
         if: runner.os == 'Windows' && matrix.phase == 'bundle'
         shell: bash
         run: npm run tauri build -- -- --locked
       - name: Verify Windows installer
-        if: runner.os == 'Windows' && matrix.phase != 'rust'
+        if: runner.os == 'Windows' && matrix.phase == 'bundle'
         shell: pwsh
         run: |
           $bundleRoot = 'src-tauri/target/release/bundle'
@@ -196,7 +193,7 @@ jobs:
           }
           $installers | ForEach-Object { Write-Host "Verified installer: $($_.Name)" }
       - name: Bundle portability
-        if: matrix.phase != 'rust'
+        if: matrix.phase == 'bundle'
         # Installer containers are scanned for literal paths but are not unpacked;
         # the platform executable is always scanned separately.
         run: npm run check:bundle-portability -- "${{ matrix.executable }}" src-tauri/target/release/bundle
