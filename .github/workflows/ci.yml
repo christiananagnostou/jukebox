@@ -80,6 +80,7 @@ jobs:
           - os: ubuntu-latest
             name: Tauri Rust checks (ubuntu-latest)
             phase: rust
+            components: rustfmt, clippy
             cache_key: ubuntu-rust
           - os: ubuntu-latest
             phase: bundle
@@ -87,6 +88,7 @@ jobs:
           - os: macos-15
             name: Tauri Rust checks (macos-15)
             phase: rust
+            components: rustfmt, clippy
             cache_key: macos-rust
           - os: macos-15
             phase: bundle
@@ -95,7 +97,13 @@ jobs:
           - os: windows-latest
             name: Tauri Rust checks (windows-latest)
             phase: rust
+            components: rustfmt
             cache_key: windows-rust
+          - os: windows-latest
+            name: Clippy (windows-latest)
+            phase: clippy
+            components: clippy
+            cache_key: windows-clippy
           - os: windows-latest
             phase: bundle
             cache_key: windows-release
@@ -116,24 +124,43 @@ jobs:
           echo "APT_PID=$!" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6
         with:
-          # Use the runner's compatible Node 22. Extracting the npm cache on
+          # Use a compatible preinstalled Node 22. Extracting the npm cache on
           # Windows can take longer than fetching the locked packages.
-          node-version: ${{ runner.os == 'Windows' && '>=22.19.0 <23' || env.NODE_VERSION }}
+          node-version: '>=22.19.0 <23'
           cache: ${{ runner.os != 'Windows' && 'npm' || '' }}
           package-manager-cache: false
           cache-dependency-path: package-lock.json
+      - name: Build assets alongside Rust setup
+        shell: bash
+        run: |
+          # Run Tauri's production hook early. Fail if its definition changes.
+          script=build.mobile
+          if [ "${{ matrix.phase }}" = bundle ]; then
+            node -e "require('node:assert/strict').equal(require('./src-tauri/tauri.conf.json').build.beforeBuildCommand, 'npm run build')"
+            script=build
+          fi
+          (
+            status=0
+            npm ci && npm run "$script" || status=$?
+            echo "$status" > "$RUNNER_TEMP/npm.exit"
+          ) </dev/null > "$RUNNER_TEMP/npm.log" 2>&1 &
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: ${{ (runner.os != 'Windows' || matrix.phase == 'rust') && 'rustfmt, clippy' || '' }}
+          components: ${{ matrix.components }}
       - uses: Swatinem/rust-cache@v2
         with:
           # Each platform has independent debug and release caches.
           key: ${{ matrix.cache_key }}
           workspaces: |
             src-tauri -> target
-      - name: Install dependencies
-        run: npm ci
+      - name: Verify asset build
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          until [ -s "$RUNNER_TEMP/npm.exit" ]; do sleep 1; done
+          cat "$RUNNER_TEMP/npm.log"
+          test "$(cat "$RUNNER_TEMP/npm.exit")" = 0
       - name: Verify Ubuntu dependencies
         if: runner.os == 'Linux'
         run: |
@@ -143,20 +170,15 @@ jobs:
         if: matrix.phase == 'rust'
         run: cargo fmt --all -- --check
         working-directory: src-tauri
-      - name: Build embedded mobile Qwik assets
-        if: matrix.phase == 'rust'
-        run: npm run build.mobile
-      - name: Set up Windows compiler cache
-        if: runner.os == 'Windows'
+      - name: Set up workspace compiler cache
+        if: matrix.phase != 'clippy'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.21.0
-      - name: Rust tests and lint
-        if: matrix.phase == 'rust'
-        env: &workspace-cache
-          # rust-cache already handles dependencies. Cache just the workspace
-          # library, leaving the final link, MSI and NSIS builds fresh.
-          RUSTC_WORKSPACE_WRAPPER: ${{ runner.os == 'Windows' && 'sccache' || '' }}
+      - name: Rust checks
+        if: matrix.phase != 'bundle'
+        env: &workspace-cache # rust-cache handles dependencies. Always relink and package freshly.
+          RUSTC_WORKSPACE_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: 'true'
           # Include inputs read by proc macros outside rustc's dep-info.
           SCCACHE_GHA_VERSION: ${{ hashFiles('src-tauri/migrations/*.sql', 'src-tauri/tauri.conf.json', 'src-tauri/capabilities/*.json') }}
@@ -164,19 +186,27 @@ jobs:
         working-directory: src-tauri
         run: |
           rust_args=()
-          if [ "$RUNNER_OS" = macOS ]; then
+          if [ "$RUNNER_OS" != Linux ]; then
             rust_args=(--config 'profile.dev.package.jukebox.debug="line-tables-only"')
           fi
-          cargo test --locked "${rust_args[@]}"
-          # Clippy supplies its own workspace wrapper.
-          unset RUSTC_WORKSPACE_WRAPPER
-          cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
-      - name: Tauri build (Ubuntu and macOS)
-        if: runner.os != 'Windows' && matrix.phase == 'bundle'
+          if [ "${{ matrix.phase }}" = rust ]; then
+            cargo test --locked "${rust_args[@]}"
+          fi
+          if [ "$RUNNER_OS" != Windows ] || [ "${{ matrix.phase }}" = clippy ]; then
+            # Clippy supplies its own workspace wrapper.
+            unset RUSTC_WORKSPACE_WRAPPER
+            cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
+          fi
+      - name: Build Tauri application
+        if: matrix.phase == 'bundle'
+        shell: bash
+        env: *workspace-cache
         run: |
           # The path remapper passes TMPDIR to rustc. Random macOS paths invalidate every crate.
           if [ "$RUNNER_OS" = macOS ]; then export TMPDIR="$RUNNER_TEMP"; fi
-          npm run tauri build -- --no-bundle -- --locked
+          args=()
+          if [ "$RUNNER_OS" != Windows ]; then args+=(--no-bundle); fi
+          node scripts/run-tauri.mjs build "${args[@]}" --config '{"build":{"beforeBuildCommand":null}}' -- --locked
       - name: Verify committed Tauri schemas against the macOS generator
         if: runner.os == 'macOS' && matrix.phase == 'bundle'
         run: git diff --exit-code HEAD -- src-tauri/gen/schemas
@@ -186,11 +216,6 @@ jobs:
       - name: Build and verify Linux installers
         if: runner.os == 'Linux' && matrix.phase == 'bundle'
         run: bash scripts/ci-linux-bundle.sh
-      - name: Build Windows app and installers
-        if: runner.os == 'Windows' && matrix.phase == 'bundle'
-        shell: bash
-        env: *workspace-cache
-        run: npm run tauri build -- -- --locked
       - name: Verify Windows installers
         if: runner.os == 'Windows' && matrix.phase == 'bundle'
         shell: pwsh
