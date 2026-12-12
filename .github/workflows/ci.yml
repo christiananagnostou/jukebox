@@ -60,7 +60,7 @@ jobs:
           cache: npm
       - name: Build and test the production UI
         run: bash scripts/ci-browsers.sh "${{ matrix.shard }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: browser-traces-${{ strategy.job-index }}
@@ -152,6 +152,8 @@ jobs:
           bundle_args=()
           rust_args=()
           if [ "$RUNNER_OS" = Linux ]; then
+            # Use faster compression only for the disposable CI AppImage.
+            export LDAI_COMP=gzip
             bundle_args=(-- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}')
           else
             # Line tables preserve source locations in macOS CI test failures.
@@ -171,6 +173,7 @@ jobs:
           test "$bundle_status" -eq 0
       - name: Tauri build
         if: runner.os == 'Windows' && matrix.phase == 'bundle'
+        shell: bash
         run: npm run tauri build -- -- --locked
       - name: Verify Windows installer
         if: runner.os == 'Windows' && matrix.phase != 'rust'
