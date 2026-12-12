@@ -84,6 +84,8 @@ export const KEYBOARD_COMMAND_GROUPS: readonly KeyboardCommandGroup[] = [
     type: 'header',
     title: 'Utility',
     commands: [
+      { key: '⌘ [ / Alt ←', command: 'Back' },
+      { key: '⌘ ] / Alt →', command: 'Forward' },
       { key: '/', command: 'Focus search' },
       { key: '?', command: 'Show or hide shortcuts' },
       { key: 'Escape', command: 'Close shortcuts' },
