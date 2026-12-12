@@ -94,12 +94,20 @@ test('changes EQ on local and converted Jellyfin audio without interrupting play
     await expect(page.getByRole('region', { name: 'Now playing', exact: true })
       .getByRole('heading', { name: remote ? 'Track 1' : 'Local Song 1', exact: true })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible()
+    await expect(slider).toHaveAttribute('max', '30')
+    // Seek on a playback tick so a pending repaint competes with the user's input.
     await slider.evaluate((element) => {
-      ;(element as HTMLInputElement).value = '10'
-      element.dispatchEvent(new Event('change', { bubbles: true }))
+      const audio = (window as MeterWindow).fixtureAudio!
+      const input = element as HTMLInputElement
+      audio.addEventListener('timeupdate', () => {
+        input.valueAsNumber = 10
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        input.dispatchEvent(new Event('change', { bubbles: true }))
+      }, { once: true })
     })
-    await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(9.9)
     if (remote) await expect.poll(async () => (await desktopAudioState(page))?.src).toContain('startMs=10000')
+    else await expect.poll(async () => (await desktopAudioState(page))?.time ?? 0).toBeGreaterThan(9.9)
+    await expect.poll(async () => Number(await slider.inputValue())).toBeGreaterThan(9.9)
     await picker.selectOption('off')
     await expect.poll(async () => (await signal())?.voice ?? -Infinity).toBeGreaterThan(samples ? -33.5 : -0.25)
     const flat = (await signal())!
