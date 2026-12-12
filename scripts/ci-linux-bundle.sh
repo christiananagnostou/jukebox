@@ -29,8 +29,21 @@ exec /usr/bin/dpkg-query "$@"
 QUERY
 chmod +x "$cache/dpkg-query"
 
+# Tauri patches the executable in place for each format. Give DEB and RPM
+# their own target directory while linuxdeploy builds the AppImage.
+release=src-tauri/target/release
+root=$release/bundle
+mkdir -p "$cache/release"
+cp "$release/Jukebox" "$cache/release/"
+CARGO_TARGET_DIR="$cache" npm run tauri bundle -- --verbose --bundles deb,rpm \
+  --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+packages=$!
+status=0
 OWNER_INDEX="$cache" BUNDLE_ROOT="$PWD" PATH="$cache:$PATH" \
-  npm run tauri bundle -- --verbose --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}'
+  npm run tauri bundle -- --verbose --bundles appimage || status=$?
+wait "$packages"
+if (( status )); then exit "$status"; fi
+mv "$cache/release/bundle"/{deb,rpm} "$root/"
 
 # Replay every distinct file (including misses) in one native query. Exit 1
 # means some files, e.g. our own AppDir copies, have no installed owner.
@@ -49,7 +62,6 @@ else
   echo "::warning::No package ownership lookups used the index. Check whether linuxdeploy still needs it."
 fi
 
-root=src-tauri/target/release/bundle
 for pattern in 'deb/*.deb' 'rpm/*.rpm' 'appimage/*.AppImage'; do
   files=("$root"/$pattern)
   [[ ${#files[@]} == 1 && -s ${files[0]} ]] || { echo "Expected one nonempty $pattern" >&2; exit 1; }
