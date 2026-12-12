@@ -105,14 +105,15 @@ jobs:
       - name: Start Ubuntu dependencies
         if: runner.os == 'Linux'
         run: |
-          # Let apt run alongside Node and Rust setup. A oneshot start waits
-          # for completion, and RemainAfterExit keeps a successful install active.
-          sudo systemd-run --unit=jukebox-deps --no-block --remain-after-exit --property=Type=oneshot \
-            /bin/bash -ec '
-              apt-get -o Acquire::Languages=none update
-              apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
-                libsoup-3.0-dev pkg-config libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
-            '
+          # Overlap apt with Node and Rust setup. Only a successful install
+          # publishes the marker consumed by the verification step.
+          (
+            sudo apt-get -o Acquire::Languages=none update &&
+            sudo apt-get install -y libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+              libsoup-3.0-dev pkg-config libssl-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev &&
+            touch "$RUNNER_TEMP/apt.ready"
+          ) </dev/null > "$RUNNER_TEMP/apt.log" 2>&1 &
+          echo "APT_PID=$!" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -133,9 +134,8 @@ jobs:
       - name: Verify Ubuntu dependencies
         if: runner.os == 'Linux'
         run: |
-          trap 'sudo journalctl -u jukebox-deps --no-pager' EXIT
-          sudo systemctl start jukebox-deps
-          systemctl is-active --quiet jukebox-deps
+          timeout 5m tail --pid="$APT_PID" -n +1 -f "$RUNNER_TEMP/apt.log"
+          test -f "$RUNNER_TEMP/apt.ready"
       - name: Rust format check
         if: matrix.phase == 'rust'
         run: cargo fmt --all -- --check
