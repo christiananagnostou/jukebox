@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { finishProviderPlaylists, finishSourceDiscovery, mockDesktop, recordedCalls } from './fixtures'
+import { finishProviderPlaylists, finishQueueRestore, finishSourceDiscovery, mockDesktop, recordedCalls } from './fixtures'
 
 const first = 'jf_aa10aa10aa10aa10_a1_0'
 const second = 'jf_aa10aa10aa10aa10_a1_1'
@@ -191,6 +191,29 @@ test('a slow earlier search cannot replace a newer playlist result and a failed 
   await expect(index.getByRole('button', { name: 'Restricted mix', exact: true })).toHaveCount(0)
   await expect(index.getByRole('button', { name: 'Your playlists', exact: true })).toBeVisible()
   await expect(page.getByLabel('Playlists tools').getByText('1 playlist', { exact: true })).toBeVisible()
+})
+
+test('only the latest playlist selection starts when queue restoration finishes', async ({ page }) => {
+  await mockDesktop(page, {
+    exposeSources: true, mixedPlaylists: true, providerPlaylists: true, holdQueueRestore: true,
+  })
+  await page.goto('/playlists/')
+  await page.getByRole('button', { name: 'Evening mix', exact: true }).press('Enter')
+  const detail = page.getByRole('region', { name: 'Evening mix', exact: true })
+  const waiting = async () => (await recordedCalls(page)).filter(
+    ({ command, args }) => command === 'record_playback_client_event' && args.event === 'controller_unavailable'
+  ).length
+  await detail.getByRole('button', { name: 'Play Track 1 by Artist 1' }).first().press('Enter')
+  await expect.poll(waiting).toBe(1)
+  await detail.getByRole('button', { name: 'Play Track 2 by Artist 1' }).press('Enter')
+  await expect.poll(waiting).toBe(2)
+  await finishQueueRestore(page)
+  await expect(detail.locator('[data-playing="true"]')).toContainText('Track 2')
+  const plays = (await recordedCalls(page)).filter(({ command, args }) =>
+    command === 'dispatch_playback_command' &&
+    (args.request as { command: { type: string } }).command.type === 'replaceContext'
+  )
+  expect(plays).toHaveLength(1)
 })
 
 test('edits an original in place and preserves the selected occurrence and authored order', async ({ page }) => {

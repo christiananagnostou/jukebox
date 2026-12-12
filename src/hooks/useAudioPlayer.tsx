@@ -1336,8 +1336,22 @@ export function bindPlaybackEvents(
   }
 }
 
+type PendingStart = (player?: PlaybackController) => void
+
+// Queue restoration owns the initial snapshot. Until it commits, only the
+// latest selection can start. A failed or disposed player closes the slot.
+function waitForRestore(slot: { value: NoSerialize<PendingStart> | null | undefined }) {
+  if (slot.value === null) return
+  recordPlaybackClientEvent('controller_unavailable')
+  slot.value?.()
+  return new Promise<PlaybackController | undefined>((resolve) => {
+    slot.value = noSerialize<PendingStart>(resolve)
+  })
+}
+
 export function useAudioPlayer(store: Store) {
   const controller = useSignal<NoSerialize<PlaybackController>>()
+  const pendingStart = useSignal<NoSerialize<PendingStart> | null>()
   const equalizer = useSignal<NoSerialize<DesktopEqualizer>>()
   const setEqualizerPreset = $((preset: EqualizerPreset) => {
     store.equalizer.preset = preset
@@ -1351,20 +1365,12 @@ export function useAudioPlayer(store: Store) {
   })
 
   const playSong = $(async (song: Song, index: number, source?: PlaybackSource) => {
-    if (!controller.value) {
-      recordPlaybackClientEvent('controller_unavailable')
-      recordPlaybackFailure(store)
-      return
-    }
-    return controller.value.playSong(song, index, source).catch(propagatePreparationError)
+    const player = controller.value ?? (await waitForRestore(pendingStart))
+    return player?.playSong(song, index, source).catch(propagatePreparationError)
   })
   const playSelection = $(async (prepare: QRL<PlaybackPreparation>) => {
-    if (!controller.value) {
-      recordPlaybackClientEvent('controller_unavailable')
-      recordPlaybackFailure(store)
-      return
-    }
-    return controller.value.playSelection(prepare).catch(propagatePreparationError)
+    const player = controller.value ?? (await waitForRestore(pendingStart))
+    return player?.playSelection(prepare).catch(propagatePreparationError)
   })
   const playTracks = $((songs: Song[], index: number, source?: PlaybackSource) =>
     playSelection($(() => ({ index, songs, source })))
@@ -1422,6 +1428,10 @@ export function useAudioPlayer(store: Store) {
       else playbackController.invalidateRemoteMetadata(event === 'expired')
     })
 
+    const settleStart = (player?: PlaybackController) => {
+      pendingStart.value?.(player)
+      pendingStart.value = null
+    }
     void playbackController
       .initialize()
       .then(() => {
@@ -1436,17 +1446,20 @@ export function useAudioPlayer(store: Store) {
           })
         }
         controller.value = noSerialize(playbackController)
+        settleStart(playbackController)
         recordPlaybackClientEvent('ready')
       })
       .catch(() => {
         if (!disposed) {
           recordPlaybackClientEvent('initialization_failed')
+          settleStart()
           recordPlaybackFailure(store)
         }
       })
 
     cleanup(() => {
       disposed = true
+      settleStart()
       playbackController.dispose()
       controller.value = undefined
       unbindEvents()
