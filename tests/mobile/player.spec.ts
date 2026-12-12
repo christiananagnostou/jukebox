@@ -1,3 +1,4 @@
+import { readdir } from 'node:fs/promises'
 import { test, expect } from './fixtures'
 
 test.afterEach(async ({ request }) => {
@@ -98,6 +99,32 @@ test('Qwik resumes under strict CSP, navigates without replacing audio, and reta
   await page.setViewportSize({ width: 320, height: 568 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false)
   expect(errors).toEqual([])
+})
+
+test('the production shell binds its Qwik handlers and caches every lazy chunk', async ({ page }) => {
+  await page.goto('/')
+  await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller))
+  const shell = await page.evaluate(async () => {
+    const instance = document.documentElement.getAttribute('q:instance')
+    const handlers = Reflect.get(document, `qFuncs_${instance}`)
+    const names = (await caches.keys()).filter((key) => key.startsWith('jukebox-shell-'))
+    const cache = await caches.open(names[0])
+    return {
+      instance,
+      bound: Array.isArray(handlers) && handlers.some((handler) => typeof handler === 'function'),
+      names,
+      paths: (await cache.keys()).map(({ url }) => new URL(url).pathname),
+    }
+  })
+  expect(shell.instance).toBe('mobile')
+  expect(shell.bound).toBe(true)
+  expect(shell.names).toEqual([expect.stringMatching(/^jukebox-shell-[a-f0-9]{16}$/)])
+  for (const dir of ['build', 'assets']) {
+    const files = await readdir(`.mobile-dist/${dir}`, { recursive: true })
+    const chunks = files.filter((file) => /\.(?:m?js|css|json)$/.test(file))
+    expect(chunks.length).toBeGreaterThan(0)
+    expect(shell.paths).toEqual(expect.arrayContaining(chunks.map((file) => `/${dir}/${file.replaceAll('\\', '/')}`)))
+  }
 })
 
 test('saved audio and all Qwik screens work after an unavailable-host reload', async ({
