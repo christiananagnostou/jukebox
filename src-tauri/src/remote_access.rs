@@ -1163,15 +1163,12 @@ mod tests {
     use serde_json::Value;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::time::{SystemTime, UNIX_EPOCH};
+    use tauri::async_runtime::block_on;
     use tower::ServiceExt;
-
-    fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
 
     #[test]
     fn listening_changes_serialize_and_failed_saves_roll_back_only_their_own_start() {
-        run_async(async {
+        block_on(async {
             use std::cell::Cell;
             let remote = RemoteAccessState::default();
             let persisted = Cell::new(false);
@@ -1223,7 +1220,7 @@ mod tests {
 
     #[test]
     fn disabling_listening_finishes_an_active_stream_and_releases_the_port() {
-        run_async(async {
+        block_on(async {
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
@@ -1320,7 +1317,7 @@ mod tests {
 
     #[test]
     fn production_router_enforces_catalog_and_stream_contracts() {
-        run_async(async {
+        block_on(async {
             let fixture = test_path("router");
             let root = fixture.join("music");
             let native_root = fixture.join("native-music");
@@ -1636,12 +1633,8 @@ mod tests {
 
     #[test]
     fn private_album_queries_distinguish_compilations_from_same_named_editions() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open fixture database");
+        block_on(async {
+            let pool = crate::database::empty_test_pool().await;
             let library = LibraryState::from_pool(pool.clone());
             library
                 .query_tracks(LibraryTrackQuery::default())
@@ -1703,7 +1696,7 @@ mod tests {
 
     #[test]
     fn production_router_reports_an_unavailable_database() {
-        run_async(async {
+        block_on(async {
             let fixture = test_path("missing-database");
             std::fs::create_dir_all(&fixture).expect("create fixture");
             let options = SqliteConnectOptions::new()
@@ -1828,7 +1821,7 @@ mod tests {
         std::fs::write(&inside, b"inside").expect("write inside fixture");
         std::fs::write(&outside, b"outside").expect("write outside fixture");
 
-        run_async(async {
+        block_on(async {
             assert!(approved_track_path(
                 root.to_str().expect("root path"),
                 inside.to_str().expect("inside path")
@@ -1858,7 +1851,7 @@ mod tests {
         ));
         std::fs::write(&fixture, b"0123456789").expect("write range fixture");
 
-        let response = run_async(stream_file(
+        let response = block_on(stream_file(
             &fixture,
             Some(&HeaderValue::from_static("bytes=2-5")),
         ))

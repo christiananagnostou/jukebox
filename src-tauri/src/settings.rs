@@ -203,6 +203,13 @@ pub(crate) fn persist_settings_update(
 mod tests {
     use super::*;
 
+    fn settings_in(folder: &str) -> AppSettings {
+        AppSettings {
+            music_folder: folder.to_owned(),
+            ..AppSettings::default()
+        }
+    }
+
     #[test]
     fn missing_settings_use_defaults_without_a_warning() {
         let directory = tempfile::tempdir().expect("create temp directory");
@@ -288,10 +295,7 @@ mod tests {
     fn atomic_save_replaces_existing_settings() {
         let directory = tempfile::tempdir().expect("create temp directory");
         let path = directory.path().join(SETTINGS_FILE);
-        let old_settings = AppSettings {
-            music_folder: "/Old".to_owned(),
-            ..AppSettings::default()
-        };
+        let old_settings = settings_in("/Old");
         let new_settings = AppSettings {
             close_on_x: true,
             music_folder: "/New".to_owned(),
@@ -317,14 +321,8 @@ mod tests {
         let path = directory.path().join(SETTINGS_FILE);
         let failed_target = directory.path().join("cannot-replace-directory");
         fs::create_dir(&failed_target).expect("create failed persist target");
-        let old_settings = AppSettings {
-            music_folder: "/Old".to_owned(),
-            ..AppSettings::default()
-        };
-        let new_settings = AppSettings {
-            music_folder: "/New".to_owned(),
-            ..AppSettings::default()
-        };
+        let old_settings = settings_in("/Old");
+        let new_settings = settings_in("/New");
         save_settings_to_path(&path, &old_settings).expect("save old settings");
 
         let result = save_settings_to_path_with(&path, &new_settings, |temporary, _| {
@@ -404,14 +402,8 @@ mod tests {
         let path = directory.path().join(SETTINGS_FILE);
         let failed_target = directory.path().join("cannot-replace-directory");
         fs::create_dir(&failed_target).expect("create failed persist target");
-        let old_settings = AppSettings {
-            music_folder: "/Old".to_owned(),
-            ..AppSettings::default()
-        };
-        let new_settings = AppSettings {
-            music_folder: "/New".to_owned(),
-            ..AppSettings::default()
-        };
+        let old_settings = settings_in("/Old");
+        let new_settings = settings_in("/New");
         save_settings_to_path(&path, &old_settings).expect("save old settings");
         let state = AppState {
             settings: RwLock::new(old_settings.clone()),

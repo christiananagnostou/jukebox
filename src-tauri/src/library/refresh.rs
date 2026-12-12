@@ -306,41 +306,11 @@ pub async fn list_library_refreshes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
+    use crate::library::write_wav;
     use sqlx::SqlitePool;
-    use std::path::Path;
-
-    fn write_wav(path: &Path, seed: u8, sample_count: usize) {
-        let samples = vec![seed; sample_count];
-        let data_length = samples.len() as u32;
-        let riff_length = 36 + data_length;
-        let mut bytes = Vec::with_capacity(44 + samples.len());
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&riff_length.to_le_bytes());
-        bytes.extend_from_slice(b"WAVEfmt ");
-        bytes.extend_from_slice(&16_u32.to_le_bytes());
-        bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
-        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
-        bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&8_u16.to_le_bytes());
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&data_length.to_le_bytes());
-        bytes.extend_from_slice(&samples);
-        std::fs::write(path, bytes).expect("write wav fixture");
-    }
 
     async fn refresh_fixture() -> (SqlitePool, LibraryState, tempfile::TempDir, i64) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open refresh fixture database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate refresh fixture");
+        let pool = crate::database::migrated_test_pool().await;
         let directory = tempfile::tempdir().expect("create refresh root");
         let root_path = directory
             .path()
@@ -389,8 +359,8 @@ mod tests {
                     let path = path.to_str().unwrap();
                     let second: i64 = sqlx::query_scalar("INSERT INTO library_roots (path, canonical_path) VALUES (?, ?) RETURNING id")
                         .bind(path).bind(path).fetch_one(&pool).await.unwrap();
-                    write_wav(&directory.path().join("first.wav"), 1, 64);
-                    write_wav(&other.path().join("second.wav"), 2, 64);
+                    write_wav(&directory.path().join("first.wav"), &[1; 64]);
+                    write_wav(&other.path().join("second.wav"), &[2; 64]);
                     let (abandoned, cancelled) = if interrupted_first {
                         (first, second)
                     } else {
@@ -487,7 +457,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, state, directory, root_id) = refresh_fixture().await;
             let track = directory.path().join("track.wav");
-            write_wav(&track, 1, 64);
+            write_wav(&track, &[1; 64]);
 
             let first = run_refresh(&state, root_id, Arc::new(AtomicBool::new(false))).await;
             let first_song: (String, i64, i64, String) = sqlx::query_as(
@@ -510,7 +480,7 @@ mod tests {
             .execute(&pool)
             .await
             .expect("set user song state");
-            write_wav(&track, 2, 65);
+            write_wav(&track, &[2; 65]);
 
             let second = run_refresh(&state, root_id, Arc::new(AtomicBool::new(false))).await;
             let second_song: (String, i64, i64, String) = sqlx::query_as(
@@ -541,7 +511,7 @@ mod tests {
     fn refresh_cancellation_and_metadata_failure_never_change_the_catalog() {
         tauri::async_runtime::block_on(async {
             let (pool, state, directory, root_id) = refresh_fixture().await;
-            write_wav(&directory.path().join("cancelled.wav"), 1, 64);
+            write_wav(&directory.path().join("cancelled.wav"), &[1; 64]);
             let cancelled = run_refresh(&state, root_id, Arc::new(AtomicBool::new(true))).await;
             assert_eq!(cancelled.status, "cancelled");
             assert!(cancelled.reconciliation.is_none());
@@ -607,7 +577,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-            write_wav(&directory.path().join("track.wav"), 1, 64);
+            write_wav(&directory.path().join("track.wav"), &[1; 64]);
             let cancelled = Arc::new(AtomicBool::new(false));
             let task = state
                 .scanner
@@ -686,7 +656,7 @@ mod tests {
                 .await
                 .expect("list empty refresh state")
                 .is_empty());
-            write_wav(&directory.path().join("track.wav"), 1, 64);
+            write_wav(&directory.path().join("track.wav"), &[1; 64]);
             let insert_legacy_scan = || {
                 sqlx::query("INSERT INTO library_scans (root_id, status) VALUES (?, 'completed')")
                     .bind(root_id)

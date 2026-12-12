@@ -16,7 +16,7 @@ export interface LibraryRoot {
   watchStatus: 'inactive' | 'starting' | 'watching' | 'degraded' | 'unavailable'
 }
 
-export interface LibraryScan {
+interface LibraryScan {
   completedAt?: string
   discovered: number
   errorSummary?: string
@@ -29,7 +29,7 @@ export interface LibraryScan {
   updated: number
 }
 
-export interface LibraryReconciliation {
+interface LibraryReconciliation {
   changed: number
   completedAt?: string
   errorSummary?: string

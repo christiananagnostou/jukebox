@@ -1,14 +1,15 @@
 use super::query::{
     decode_cursor, encode_cursor, CursorValue, LibraryError, NormalizedTrackQuery, SortDirection,
-    TrackAvailability, TrackQuery, TrackSort,
+    SortTerm, TrackAvailability, TrackQuery,
 };
 use serde::Serialize;
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
 use std::collections::HashMap;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
+#[sqlx(rename_all = "camelCase")]
 pub struct TrackSummary {
     pub album: String,
     pub artist: String,
@@ -42,71 +43,19 @@ pub struct TrackPage {
     pub total: i64,
 }
 
-#[derive(Clone, Copy)]
-struct SortTerm {
-    expression: &'static str,
-}
+const TRACK_SELECT: &str =
+    "SELECT id, path, file, title, album, artist, genre, bpm, compilation, date, encoder, \
+             trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating, \
+             dateAdded, visualsPath FROM songs";
 
-const DEFAULT_SORT: &[SortTerm] = &[
-    SortTerm {
-        expression: "artist COLLATE NOCASE",
-    },
-    SortTerm {
-        expression: "album COLLATE NOCASE",
-    },
-    SortTerm { expression: "side" },
-    SortTerm {
-        expression: "trackNumber",
-    },
-    SortTerm {
-        expression: "title COLLATE NOCASE",
-    },
-];
-const ALBUM_SORT: &[SortTerm] = &[
-    SortTerm {
-        expression: "album COLLATE NOCASE",
-    },
-    SortTerm {
-        expression: "artist COLLATE NOCASE",
-    },
-    SortTerm {
-        expression: "trackNumber",
-    },
-];
-const ARTIST_SORT: &[SortTerm] = &[
-    SortTerm {
-        expression: "artist COLLATE NOCASE",
-    },
-    SortTerm {
-        expression: "album COLLATE NOCASE",
-    },
-    SortTerm {
-        expression: "trackNumber",
-    },
-];
-const TRACK_SORT: &[SortTerm] = &[
-    SortTerm {
-        expression: "trackNumber",
-    },
-    SortTerm {
-        expression: "title COLLATE NOCASE",
-    },
-];
-const TITLE_SORT: &[SortTerm] = &[SortTerm {
-    expression: "title COLLATE NOCASE",
-}];
-const SAMPLE_RATE_SORT: &[SortTerm] = &[SortTerm {
-    expression: "CAST(sampleRate AS INTEGER)",
-}];
-const DATE_SORT: &[SortTerm] = &[SortTerm {
-    expression: "CAST(date AS INTEGER)",
-}];
-const DATE_ADDED_SORT: &[SortTerm] = &[SortTerm {
-    expression: "dateAdded",
-}];
-const FAVORITE_SORT: &[SortTerm] = &[SortTerm {
-    expression: "favorRating",
-}];
+pub(super) async fn read_revision(
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<i64, LibraryError> {
+    sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
+        .fetch_one(connection)
+        .await
+        .map_err(|_| LibraryError::database())
+}
 
 #[derive(Clone)]
 pub struct LibraryRepository {
@@ -137,10 +86,7 @@ impl LibraryRepository {
             .begin()
             .await
             .map_err(|_| LibraryError::database())?;
-        let revision: i64 = sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|_| LibraryError::database())?;
+        let revision = read_revision(&mut transaction).await?;
         let cursor = match query.cursor.as_deref() {
             Some(cursor) => Some(decode_cursor(cursor, &query, revision)?),
             None => None,
@@ -161,13 +107,9 @@ impl LibraryRepository {
             .await
             .map_err(|_| LibraryError::database())?;
 
-        let mut page_query = QueryBuilder::<Sqlite>::new(
-            "SELECT id, path, file, title, album, artist, genre, bpm, compilation, date, encoder, \
-             trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating, \
-             dateAdded, visualsPath FROM songs",
-        );
+        let mut page_query = QueryBuilder::<Sqlite>::new(TRACK_SELECT);
         let has_filter = push_track_filters(&mut page_query, &query, search.as_deref(), None);
-        let terms = sort_terms(query.sort);
+        let terms = query.sort.terms();
         if let Some((values, last_song_id)) = cursor.as_ref() {
             page_query.push(if has_filter { " AND (" } else { " WHERE (" });
             push_keyset_condition(
@@ -180,18 +122,9 @@ impl LibraryRepository {
             page_query.push(")");
         }
         page_query.push(" ORDER BY ");
-        let order = match query.direction {
-            SortDirection::Asc => " ASC",
-            SortDirection::Desc => " DESC",
-        };
-        for (index, term) in terms.iter().enumerate() {
-            if index > 0 {
-                page_query.push(", ");
-            }
-            page_query.push(term.expression).push(order);
-        }
-        if !terms.is_empty() {
-            page_query.push(", ");
+        let order = query.direction.sql();
+        for term in terms {
+            page_query.push(term.expression()).push(order).push(", ");
         }
         page_query.push("id COLLATE BINARY").push(order);
         page_query
@@ -201,8 +134,8 @@ impl LibraryRepository {
             page_query.push(" OFFSET ").push_bind(i64::from(offset));
         }
 
-        let rows = page_query
-            .build()
+        let mut items = page_query
+            .build_query_as::<TrackSummary>()
             .fetch_all(&mut *transaction)
             .await
             .map_err(|_| LibraryError::database())?;
@@ -211,10 +144,6 @@ impl LibraryRepository {
             .await
             .map_err(|_| LibraryError::database())?;
 
-        let mut items = rows
-            .iter()
-            .map(track_from_row)
-            .collect::<Result<Vec<_>, _>>()?;
         let has_next = items.len() > query.limit as usize;
         items.truncate(query.limit as usize);
         let next_cursor = if has_next {
@@ -222,7 +151,7 @@ impl LibraryRepository {
             Some(encode_cursor(
                 &query,
                 revision,
-                sort_values(last, query.sort),
+                terms.iter().map(|term| term.value(last)).collect(),
                 last.id.clone(),
             )?)
         } else {
@@ -243,24 +172,19 @@ impl LibraryRepository {
     ) -> Result<Vec<TrackSummary>, LibraryError> {
         let mut tracks = HashMap::with_capacity(track_ids.len());
         for chunk in track_ids.chunks(500) {
-            let mut builder = QueryBuilder::<Sqlite>::new(
-                "SELECT id, path, file, title, album, artist, genre, bpm, compilation, date, encoder, \
-                 trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating, \
-                 dateAdded, visualsPath
-                 FROM songs WHERE availability = 'available' AND id IN (",
-            );
+            let mut builder = QueryBuilder::<Sqlite>::new(TRACK_SELECT);
+            builder.push(" WHERE availability = 'available' AND id IN (");
             let mut separated = builder.separated(", ");
             for track_id in chunk {
                 separated.push_bind(track_id);
             }
             separated.push_unseparated(")");
             let rows = builder
-                .build()
+                .build_query_as::<TrackSummary>()
                 .fetch_all(&self.pool)
                 .await
                 .map_err(|_| LibraryError::database())?;
-            for row in &rows {
-                let track = track_from_row(row)?;
+            for track in rows {
                 tracks.insert(track.id.clone(), track);
             }
         }
@@ -517,17 +441,33 @@ fn push_storage_filter(
     true
 }
 
-fn sort_terms(sort: TrackSort) -> &'static [SortTerm] {
-    match sort {
-        TrackSort::Default => DEFAULT_SORT,
-        TrackSort::Album => ALBUM_SORT,
-        TrackSort::Artist => ARTIST_SORT,
-        TrackSort::Date => DATE_SORT,
-        TrackSort::DateAdded => DATE_ADDED_SORT,
-        TrackSort::Favorite => FAVORITE_SORT,
-        TrackSort::SampleRate => SAMPLE_RATE_SORT,
-        TrackSort::Title => TITLE_SORT,
-        TrackSort::Track => TRACK_SORT,
+impl SortTerm {
+    fn expression(self) -> &'static str {
+        match self {
+            Self::Artist => "artist COLLATE NOCASE",
+            Self::Album => "album COLLATE NOCASE",
+            Self::Title => "title COLLATE NOCASE",
+            Self::Side => "side",
+            Self::TrackNumber => "trackNumber",
+            Self::Date => "CAST(date AS INTEGER)",
+            Self::DateAdded => "dateAdded",
+            Self::Favorite => "favorRating",
+            Self::SampleRate => "CAST(sampleRate AS INTEGER)",
+        }
+    }
+
+    fn value(self, track: &TrackSummary) -> CursorValue {
+        match self {
+            Self::Artist => CursorValue::Text(track.artist.clone()),
+            Self::Album => CursorValue::Text(track.album.clone()),
+            Self::Title => CursorValue::Text(track.title.clone()),
+            Self::Side => CursorValue::Integer(track.side),
+            Self::TrackNumber => CursorValue::Integer(track.track_number),
+            Self::Date => CursorValue::Integer(track.date.parse().unwrap_or(0)),
+            Self::DateAdded => CursorValue::Text(track.date_added.clone()),
+            Self::Favorite => CursorValue::Integer(track.favor_rating),
+            Self::SampleRate => CursorValue::Integer(track.sample_rate.parse().unwrap_or(0)),
+        }
     }
 }
 
@@ -548,7 +488,7 @@ fn push_keyset_condition(
         }
         builder.push("(");
         for previous in 0..level {
-            builder.push(terms[previous].expression).push(" = ");
+            builder.push(terms[previous].expression()).push(" = ");
             push_cursor_bind(builder, &values[previous]);
             builder.push(" AND ");
         }
@@ -558,7 +498,7 @@ fn push_keyset_condition(
                 .push(comparison)
                 .push_bind(last_song_id.to_owned());
         } else {
-            builder.push(terms[level].expression).push(comparison);
+            builder.push(terms[level].expression()).push(comparison);
             push_cursor_bind(builder, &values[level]);
         }
         builder.push(")");
@@ -577,99 +517,30 @@ fn push_cursor_bind(builder: &mut QueryBuilder<'_, Sqlite>, value: &CursorValue)
 }
 
 pub(super) fn track_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<TrackSummary, LibraryError> {
-    Ok(TrackSummary {
-        album: row.try_get("album").map_err(|_| LibraryError::database())?,
-        artist: row
-            .try_get("artist")
-            .map_err(|_| LibraryError::database())?,
-        bpm: row.try_get("bpm").map_err(|_| LibraryError::database())?,
-        codec: row.try_get("codec").map_err(|_| LibraryError::database())?,
-        compilation: row
-            .try_get("compilation")
-            .map_err(|_| LibraryError::database())?,
-        date: row.try_get("date").map_err(|_| LibraryError::database())?,
-        date_added: row
-            .try_get("dateAdded")
-            .map_err(|_| LibraryError::database())?,
-        duration: row
-            .try_get("duration")
-            .map_err(|_| LibraryError::database())?,
-        encoder: row
-            .try_get("encoder")
-            .map_err(|_| LibraryError::database())?,
-        favor_rating: row
-            .try_get("favorRating")
-            .map_err(|_| LibraryError::database())?,
-        file: row.try_get("file").map_err(|_| LibraryError::database())?,
-        genre: row.try_get("genre").map_err(|_| LibraryError::database())?,
-        id: row.try_get("id").map_err(|_| LibraryError::database())?,
-        path: row.try_get("path").map_err(|_| LibraryError::database())?,
-        sample_rate: row
-            .try_get("sampleRate")
-            .map_err(|_| LibraryError::database())?,
-        side: row.try_get("side").map_err(|_| LibraryError::database())?,
-        start_time: row
-            .try_get("startTime")
-            .map_err(|_| LibraryError::database())?,
-        title: row.try_get("title").map_err(|_| LibraryError::database())?,
-        track_number: row
-            .try_get("trackNumber")
-            .map_err(|_| LibraryError::database())?,
-        track_total: row
-            .try_get("trackTotal")
-            .map_err(|_| LibraryError::database())?,
-        visuals_path: row
-            .try_get("visualsPath")
-            .map_err(|_| LibraryError::database())?,
-    })
-}
-
-fn sort_values(track: &TrackSummary, sort: TrackSort) -> Vec<CursorValue> {
-    match sort {
-        TrackSort::Default => vec![
-            CursorValue::Text(track.artist.clone()),
-            CursorValue::Text(track.album.clone()),
-            CursorValue::Integer(track.side),
-            CursorValue::Integer(track.track_number),
-            CursorValue::Text(track.title.clone()),
-        ],
-        TrackSort::Album => vec![
-            CursorValue::Text(track.album.clone()),
-            CursorValue::Text(track.artist.clone()),
-            CursorValue::Integer(track.track_number),
-        ],
-        TrackSort::Artist => vec![
-            CursorValue::Text(track.artist.clone()),
-            CursorValue::Text(track.album.clone()),
-            CursorValue::Integer(track.track_number),
-        ],
-        TrackSort::Date => vec![CursorValue::Integer(track.date.parse().unwrap_or(0))],
-        TrackSort::DateAdded => vec![CursorValue::Text(track.date_added.clone())],
-        TrackSort::Favorite => vec![CursorValue::Integer(track.favor_rating)],
-        TrackSort::SampleRate => vec![CursorValue::Integer(track.sample_rate.parse().unwrap_or(0))],
-        TrackSort::Title => vec![CursorValue::Text(track.title.clone())],
-        TrackSort::Track => vec![
-            CursorValue::Integer(track.track_number),
-            CursorValue::Text(track.title.clone()),
-        ],
-    }
+    TrackSummary::from_row(row).map_err(|_| LibraryError::database())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::query::TrackSort;
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
+    use sqlx::Row;
+    use tauri::async_runtime::block_on;
 
-    fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
+    const SORTS: [TrackSort; 9] = [
+        TrackSort::Default,
+        TrackSort::Album,
+        TrackSort::Artist,
+        TrackSort::Date,
+        TrackSort::DateAdded,
+        TrackSort::Favorite,
+        TrackSort::SampleRate,
+        TrackSort::Title,
+        TrackSort::Track,
+    ];
 
     async fn repository() -> LibraryRepository {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open repository database");
+        let pool = crate::database::empty_test_pool().await;
         sqlx::raw_sql(crate::database::INITIAL_SCHEMA)
             .execute(&pool)
             .await
@@ -724,7 +595,7 @@ mod tests {
 
     #[test]
     fn pages_have_stable_continuity_without_duplicates_or_omissions() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let mut cursor = None;
             let mut ids = Vec::new();
@@ -755,19 +626,9 @@ mod tests {
 
     #[test]
     fn direct_seeks_and_their_cursors_match_ordered_slices() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
-            for sort in [
-                TrackSort::Default,
-                TrackSort::Album,
-                TrackSort::Artist,
-                TrackSort::Date,
-                TrackSort::DateAdded,
-                TrackSort::Favorite,
-                TrackSort::SampleRate,
-                TrackSort::Title,
-                TrackSort::Track,
-            ] {
+            for sort in SORTS {
                 for direction in [SortDirection::Asc, SortDirection::Desc] {
                     let query = TrackQuery {
                         sort,
@@ -812,7 +673,7 @@ mod tests {
 
     #[test]
     fn exact_album_filters_partition_mixed_same_name_rows() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let query = TrackQuery {
                 album: Some("Album".into()),
@@ -844,7 +705,7 @@ mod tests {
 
     #[test]
     fn search_is_fts_backed_unicode_safe_and_bounded() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let page = repository
                 .query_tracks(TrackQuery {
@@ -864,7 +725,7 @@ mod tests {
 
     #[test]
     fn metadata_and_indexed_filters_compose_without_renderer_defaults() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let page = repository
                 .query_tracks(TrackQuery {
@@ -931,7 +792,7 @@ mod tests {
 
     #[test]
     fn playback_track_resolution_is_bounded_to_requested_available_ids_and_preserves_order() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             sqlx::query("UPDATE songs SET availability = 'unavailable' WHERE id = 'song-01'")
                 .execute(&repository.pool())
@@ -960,7 +821,7 @@ mod tests {
 
     #[test]
     fn exact_artist_and_album_filters_bound_drill_down_queries() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let artist = repository
                 .query_tracks(TrackQuery {
@@ -992,7 +853,7 @@ mod tests {
 
     #[test]
     fn stale_cursor_is_rejected_after_any_catalog_mutation() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let first = repository
                 .query_tracks(TrackQuery {
@@ -1021,20 +882,9 @@ mod tests {
 
     #[test]
     fn every_sort_direction_preserves_page_continuity() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
-            let sorts = [
-                TrackSort::Default,
-                TrackSort::Album,
-                TrackSort::Artist,
-                TrackSort::Date,
-                TrackSort::DateAdded,
-                TrackSort::Favorite,
-                TrackSort::SampleRate,
-                TrackSort::Title,
-                TrackSort::Track,
-            ];
-            for sort in sorts {
+            for sort in SORTS {
                 for direction in [SortDirection::Asc, SortDirection::Desc] {
                     let first = repository
                         .query_tracks(TrackQuery {
@@ -1077,7 +927,7 @@ mod tests {
 
     #[test]
     fn representative_query_plans_keep_browse_and_search_indexed() {
-        run_async(async {
+        block_on(async {
             let repository = repository().await;
             let browse_plan = sqlx::query(
                 "EXPLAIN QUERY PLAN

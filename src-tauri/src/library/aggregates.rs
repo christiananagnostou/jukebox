@@ -1,7 +1,7 @@
 use super::query::{LibraryError, SortDirection, MAX_PAGE_SIZE};
-use super::repository::{fts_expression, push_exact_filter, push_search};
+use super::repository::{fts_expression, push_exact_filter, push_search, read_revision};
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{FromRow, QueryBuilder, Row, Sqlite, SqlitePool};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -25,7 +25,7 @@ impl Default for AggregateQuery {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct ArtistSummary {
     pub album_count: i64,
@@ -34,7 +34,7 @@ pub struct ArtistSummary {
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct AlbumSummary {
     pub artist: String,
@@ -129,13 +129,13 @@ pub(crate) async fn load_artist_page(
     let has_filter = push_search(&mut page, search.as_deref(), false);
     push_exact_filter(&mut page, "artist", query.artist.as_deref(), has_filter);
     page.push(" GROUP BY artist ORDER BY name COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     page.push(", name COLLATE BINARY");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     page.push(" LIMIT ").push_bind(i64::from(query.limit));
     page.push(" OFFSET ").push_bind(i64::from(query.offset));
-    let rows = page
-        .build()
+    let items = page
+        .build_query_as::<ArtistSummary>()
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
@@ -143,21 +143,6 @@ pub(crate) async fn load_artist_page(
         .commit()
         .await
         .map_err(|_| LibraryError::database())?;
-    let items = rows
-        .into_iter()
-        .map(|row| {
-            Ok(ArtistSummary {
-                album_count: row
-                    .try_get("album_count")
-                    .map_err(|_| LibraryError::database())?,
-                name: row.try_get("name").map_err(|_| LibraryError::database())?,
-                track_count: row
-                    .try_get("track_count")
-                    .map_err(|_| LibraryError::database())?,
-                value: row.try_get("value").map_err(|_| LibraryError::database())?,
-            })
-        })
-        .collect::<Result<Vec<_>, LibraryError>>()?;
     Ok(ArtistPage {
         items,
         revision,
@@ -189,20 +174,20 @@ pub(crate) async fn load_album_page(
     let has_filter = push_search(&mut page, search.as_deref(), false);
     push_album_artist_filter(&mut page, query.artist.as_deref(), has_filter);
     page.push(" GROUP BY artist_value, is_compilation, album ORDER BY artist COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     page.push(", name COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     page.push(", artist COLLATE BINARY");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     page.push(", name COLLATE BINARY");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     for identity in [
         "artist_value COLLATE BINARY",
         "album COLLATE BINARY",
         "is_compilation",
     ] {
         page.push(", ").push(identity);
-        push_direction(&mut page, query.direction);
+        page.push(query.direction.sql());
     }
     page.push(" LIMIT ").push_bind(i64::from(query.limit));
     page.push(" OFFSET ").push_bind(i64::from(query.offset));
@@ -238,52 +223,15 @@ pub(crate) async fn load_album_page(
         .await
         .map_err(|_| LibraryError::database())?;
     let items = rows
-        .into_iter()
-        .map(|row| {
-            Ok(AlbumSummary {
-                artist: row
-                    .try_get("artist")
-                    .map_err(|_| LibraryError::database())?,
-                artist_value: row
-                    .try_get("artist_value")
-                    .map_err(|_| LibraryError::database())?,
-                date: row.try_get("date").map_err(|_| LibraryError::database())?,
-                is_compilation: row
-                    .try_get::<i64, _>("is_compilation")
-                    .map_err(|_| LibraryError::database())?
-                    != 0,
-                name: row.try_get("name").map_err(|_| LibraryError::database())?,
-                track_count: row
-                    .try_get("track_count")
-                    .map_err(|_| LibraryError::database())?,
-                value: row.try_get("value").map_err(|_| LibraryError::database())?,
-                visuals_path: row
-                    .try_get("visuals_path")
-                    .map_err(|_| LibraryError::database())?,
-            })
-        })
-        .collect::<Result<Vec<_>, LibraryError>>()?;
+        .iter()
+        .map(AlbumSummary::from_row)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| LibraryError::database())?;
     Ok(AlbumPage {
         items,
         revision,
         total,
     })
-}
-
-async fn read_revision(
-    transaction: &mut sqlx::Transaction<'_, Sqlite>,
-) -> Result<i64, LibraryError> {
-    sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(|_| LibraryError::database())
-}
-
-fn push_direction(builder: &mut QueryBuilder<'_, Sqlite>, direction: SortDirection) {
-    builder.push(match direction {
-        SortDirection::Asc => " ASC",
-        SortDirection::Desc => " DESC",
-    });
 }
 
 fn push_album_artist_filter(
@@ -328,14 +276,9 @@ pub async fn query_albums(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn fixture() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open aggregate fixture");
+        let pool = crate::database::empty_test_pool().await;
         sqlx::raw_sql(crate::database::INITIAL_SCHEMA)
             .execute(&pool)
             .await

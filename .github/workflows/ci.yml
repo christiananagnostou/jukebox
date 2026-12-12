@@ -209,7 +209,9 @@ jobs:
           node scripts/run-tauri.mjs build "${args[@]}" --config '{"build":{"beforeBuildCommand":null}}' -- --locked
       - name: Verify committed Tauri schemas against the macOS generator
         if: runner.os == 'macOS' && matrix.phase == 'bundle'
-        run: git diff --exit-code HEAD -- src-tauri/gen/schemas
+        run: |
+          cmp src-tauri/gen/schemas/desktop-schema.json src-tauri/gen/schemas/macOS-schema.json
+          git diff --exit-code HEAD -- src-tauri/gen/schemas
       - name: Build macOS app and disk image
         if: runner.os == 'macOS' && matrix.phase == 'bundle'
         run: npm run tauri bundle -- --verbose --ci

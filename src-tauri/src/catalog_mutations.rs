@@ -399,23 +399,7 @@ async fn clear_songs_in_pool(pool: &SqlitePool) -> Result<(), String> {
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
-
-    fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
-
-    async fn test_pool() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open isolated library database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate isolated library database");
-        pool
-    }
+    use tauri::async_runtime::block_on;
 
     fn song(index: usize) -> CatalogSongInput {
         CatalogSongInput {
@@ -452,7 +436,7 @@ mod tests {
 
     #[test]
     fn legacy_song_contents_survive_migration_failed_mutations_and_reopen() {
-        run_async(async {
+        block_on(async {
             use sqlx::sqlite::SqliteConnectOptions;
             let directory = tempfile::tempdir().unwrap();
             let options = SqliteConnectOptions::new()
@@ -513,8 +497,8 @@ mod tests {
 
     #[test]
     fn upserts_across_the_chunk_boundary_and_preserves_user_fields() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             let mut songs = (0..=UPSERT_CHUNK_SIZE).map(song).collect::<Vec<_>>();
             upsert_songs_in_pool(&pool, &songs, |_| Ok(()))
                 .await
@@ -547,8 +531,8 @@ mod tests {
 
     #[test]
     fn failed_middle_upsert_rolls_back_every_chunk() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             upsert_songs_in_pool(&pool, &[song(999)], |_| Ok(()))
                 .await
                 .expect("insert pre-operation song");
@@ -575,8 +559,8 @@ mod tests {
 
     #[test]
     fn favorite_updates_validate_rating_and_existing_track() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             upsert_songs_in_pool(&pool, &[song(1)], |_| Ok(()))
                 .await
                 .expect("insert song");
@@ -603,8 +587,8 @@ mod tests {
 
     #[test]
     fn jellyfin_rating_changes_are_atomic_and_do_not_revise_the_music_index() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             let source = "jf_11111111111111111111111111111111_a1";
             let track = format!("{source}_0");
             let mut previous = 0;
@@ -647,8 +631,8 @@ mod tests {
 
     #[test]
     fn managed_library_state_runs_every_catalog_mutation() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             let artwork = tempfile::tempdir().expect("create isolated artwork directory");
             let artwork_root = artwork.path().to_owned();
             let cache = crate::artwork::ArtworkCache::from_root(artwork_root.clone());
@@ -731,8 +715,8 @@ mod tests {
 
     #[test]
     fn deletes_across_the_chunk_boundary_and_rolls_back_a_middle_failure() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             let songs = (0..=DELETE_CHUNK_SIZE).map(song).collect::<Vec<_>>();
             upsert_songs_in_pool(&pool, &songs, |_| Ok(()))
                 .await
@@ -760,8 +744,8 @@ mod tests {
 
     #[test]
     fn empty_mutations_are_noops_and_clear_is_atomic() {
-        run_async(async {
-            let pool = test_pool().await;
+        block_on(async {
+            let pool = crate::database::migrated_test_pool().await;
             upsert_songs_in_pool(&pool, &[song(1)], |_| Ok(()))
                 .await
                 .expect("insert song");

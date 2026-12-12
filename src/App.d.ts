@@ -85,8 +85,6 @@ export interface SettingsSnapshot {
 }
 
 export interface BootstrapState {
-  libraryStatus: 'loading' | 'ready' | 'error'
-  libraryError: string
   settingsWarning: string
   settingsReady?: boolean
 }
@@ -231,11 +229,6 @@ export interface Metadata {
     media_type: string
     image_path: string
   }
-}
-
-export interface AlbumArt {
-  mediaType: string
-  mediaData: number[]
 }
 
 export type ListItemStyle = {

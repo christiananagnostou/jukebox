@@ -8,7 +8,6 @@ import {
   createSmartPlaylist,
   deleteSmartPlaylist,
   getSmartPlaylist,
-  MAX_RETAINED_SMART_PLAYLIST_PAGES,
   querySmartPlaylist,
   smartPlaylistItemAt,
   SmartPlaylistPager,
@@ -174,7 +173,7 @@ describe('native smart playlist client', () => {
     await pager.ensureRange(0, 799)
 
     expect(fetchPage).toHaveBeenLastCalledWith(playlistId, { limit: 100, offset: 700 })
-    expect(Object.keys(state.pages)).toHaveLength(MAX_RETAINED_SMART_PLAYLIST_PAGES)
+    expect(Object.keys(state.pages)).toHaveLength(5)
     expect(state.status).toBe('ready')
     expect(smartPlaylistItemAt(state, 300)?.track.id).toBe('track-300')
   })

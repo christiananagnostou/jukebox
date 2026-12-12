@@ -435,18 +435,9 @@ pub(super) fn collection_item_from_row<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn fixture() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open built-in collection fixture");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate built-in collection fixture");
+        let pool = crate::database::migrated_test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO songs (
                id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,

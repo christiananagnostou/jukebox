@@ -21,7 +21,7 @@ const MAX_METADATA_WORKERS: usize = 4;
 const METADATA_CANCEL_POLL: Duration = Duration::from_millis(50);
 const METADATA_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(sqlx::FromRow, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryReconciliation {
     pub scan_id: i64,
@@ -242,7 +242,7 @@ impl ReconciliationService {
         &self,
         scan_id: i64,
     ) -> Result<Option<LibraryReconciliation>, LibraryError> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT scan_id, root_id, status, started_at, completed_at, total,
                     processed, changed, unchanged, renamed, unavailable, failed, error_summary
              FROM library_reconciliations WHERE scan_id = ?",
@@ -250,8 +250,7 @@ impl ReconciliationService {
         .bind(scan_id)
         .fetch_optional(&self.pool)
         .await
-        .map_err(|_| LibraryError::database())?;
-        row.map(|row| reconciliation_from_row(&row)).transpose()
+        .map_err(|_| LibraryError::database())
     }
 
     pub(crate) async fn settle_cancelled(&self, scan_id: i64) -> Result<(), LibraryError> {
@@ -281,7 +280,7 @@ impl ReconciliationService {
         root_id: i64,
         total: i64,
     ) -> Result<LibraryReconciliation, LibraryError> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "INSERT INTO library_reconciliations (scan_id, root_id, status, total)
              VALUES (?, ?, 'pending', ?)
              RETURNING scan_id, root_id, status, started_at, completed_at, total,
@@ -301,8 +300,7 @@ impl ReconciliationService {
             } else {
                 LibraryError::database()
             }
-        })?;
-        reconciliation_from_row(&row)
+        })
     }
 
     async fn mark_applying(&self, scan_id: i64) -> Result<(), LibraryError> {
@@ -642,18 +640,7 @@ impl ReconciliationService {
         .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-        if settled.rows_affected() == 1 {
-            sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
-                .bind(scan_id)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|_| LibraryError::database())?;
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(|_| LibraryError::database())?;
-        Ok(())
+        commit_settlement(transaction, scan_id, settled).await
     }
 
     async fn run_prepare(
@@ -1041,19 +1028,26 @@ impl ReconciliationService {
         .execute(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
-        if settled.rows_affected() == 1 {
-            sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
-                .bind(scan_id)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|_| LibraryError::database())?;
-        }
-        transaction
-            .commit()
+        commit_settlement(transaction, scan_id, settled).await
+    }
+}
+
+async fn commit_settlement(
+    mut transaction: sqlx::Transaction<'_, Sqlite>,
+    scan_id: i64,
+    settled: sqlx::sqlite::SqliteQueryResult,
+) -> Result<(), LibraryError> {
+    if settled.rows_affected() == 1 {
+        sqlx::query("DELETE FROM library_scan_metadata WHERE scan_id = ?")
+            .bind(scan_id)
+            .execute(&mut *transaction)
             .await
             .map_err(|_| LibraryError::database())?;
-        Ok(())
     }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| LibraryError::database())
 }
 
 fn prepare_file(
@@ -1190,54 +1184,10 @@ fn integer_tag(tags: &HashMap<String, String>, key: &str) -> i64 {
         .unwrap_or_default()
 }
 
-fn reconciliation_from_row(
-    row: &sqlx::sqlite::SqliteRow,
-) -> Result<LibraryReconciliation, LibraryError> {
-    Ok(LibraryReconciliation {
-        scan_id: row
-            .try_get("scan_id")
-            .map_err(|_| LibraryError::database())?,
-        root_id: row
-            .try_get("root_id")
-            .map_err(|_| LibraryError::database())?,
-        status: row
-            .try_get("status")
-            .map_err(|_| LibraryError::database())?,
-        started_at: row
-            .try_get("started_at")
-            .map_err(|_| LibraryError::database())?,
-        completed_at: row
-            .try_get("completed_at")
-            .map_err(|_| LibraryError::database())?,
-        total: row.try_get("total").map_err(|_| LibraryError::database())?,
-        processed: row
-            .try_get("processed")
-            .map_err(|_| LibraryError::database())?,
-        changed: row
-            .try_get("changed")
-            .map_err(|_| LibraryError::database())?,
-        unchanged: row
-            .try_get("unchanged")
-            .map_err(|_| LibraryError::database())?,
-        renamed: row
-            .try_get("renamed")
-            .map_err(|_| LibraryError::database())?,
-        unavailable: row
-            .try_get("unavailable")
-            .map_err(|_| LibraryError::database())?,
-        failed: row
-            .try_get("failed")
-            .map_err(|_| LibraryError::database())?,
-        error_summary: row
-            .try_get("error_summary")
-            .map_err(|_| LibraryError::database())?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
+    use crate::library::write_wav;
     use std::sync::{mpsc as std_mpsc, Condvar};
 
     struct BlockingMetadata {
@@ -1271,15 +1221,7 @@ mod tests {
     }
 
     async fn fixture() -> (SqlitePool, ReconciliationService, tempfile::TempDir, i64) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open fixture database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate fixture database");
+        let pool = crate::database::migrated_test_pool().await;
         let directory = tempfile::tempdir().expect("create fixture root");
         let root_path = directory
             .path()
@@ -1297,27 +1239,6 @@ mod tests {
         .expect("insert fixture root");
         let service = ReconciliationService::new(pool.clone());
         (pool, service, directory, root_id)
-    }
-
-    fn write_wav(path: &Path, seed: u8) {
-        let samples = vec![seed; 64];
-        let data_length = samples.len() as u32;
-        let riff_length = 36 + data_length;
-        let mut bytes = Vec::with_capacity(44 + samples.len());
-        bytes.extend_from_slice(b"RIFF");
-        bytes.extend_from_slice(&riff_length.to_le_bytes());
-        bytes.extend_from_slice(b"WAVEfmt ");
-        bytes.extend_from_slice(&16_u32.to_le_bytes());
-        bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
-        bytes.extend_from_slice(&8_000_u32.to_le_bytes());
-        bytes.extend_from_slice(&1_u16.to_le_bytes());
-        bytes.extend_from_slice(&8_u16.to_le_bytes());
-        bytes.extend_from_slice(b"data");
-        bytes.extend_from_slice(&data_length.to_le_bytes());
-        bytes.extend_from_slice(&samples);
-        std::fs::write(path, bytes).expect("write wav fixture");
     }
 
     fn observation(root: &Path, normalized_path: &str) -> ObservedFile {
@@ -1494,7 +1415,7 @@ mod tests {
     fn observed_paths_reject_traversal_symlinks_and_changed_files() {
         let directory = tempfile::tempdir().expect("create path fixture");
         let root = directory.path().canonicalize().expect("canonical root");
-        write_wav(&root.join("track.wav"), 1);
+        write_wav(&root.join("track.wav"), &[1; 64]);
         let valid = observation(&root, "track.wav");
         assert_eq!(
             resolve_observed_file(&root, &valid).expect("resolve valid file"),
@@ -1530,10 +1451,10 @@ mod tests {
             let mut observations = Vec::new();
             for index in 0..=WRITE_BATCH_SIZE * 2 {
                 let normalized_path = format!("track-{index:03}.wav");
-                write_wav(&root.join(&normalized_path), index as u8);
+                write_wav(&root.join(&normalized_path), &[index as u8; 64]);
                 observations.push(observation(&root, &normalized_path));
             }
-            write_wav(&root.join("unchanged.wav"), 255);
+            write_wav(&root.join("unchanged.wav"), &[255; 64]);
             let unchanged = observation(&root, "unchanged.wav");
             observations.push(unchanged.clone());
             let scan_id = completed_scan(&pool, root_id, &observations).await;
@@ -1578,7 +1499,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("good.wav"), 1);
+            write_wav(&root.join("good.wav"), &[1; 64]);
             std::fs::write(root.join("invalid.wav"), [1, 2, 3]).expect("write invalid audio");
             let observations = vec![
                 observation(&root, "good.wav"),
@@ -1612,7 +1533,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, _, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("blocked.wav"), 1);
+            write_wav(&root.join("blocked.wav"), &[1; 64]);
             let observations = vec![observation(&root, "blocked.wav")];
             let scan_id = completed_scan(&pool, root_id, &observations).await;
             let (started_tx, started_rx) = std_mpsc::sync_channel(1);
@@ -1701,7 +1622,7 @@ mod tests {
             for status in ["cancelled", "failed"] {
                 for apply_claimed in [false, true] {
                     let name = format!("{status}-{apply_claimed}.wav");
-                    write_wav(&root.join(&name), 1);
+                    write_wav(&root.join(&name), &[1; 64]);
                     let scan_id =
                         completed_scan(&pool, root_id, &[observation(&root, &name)]).await;
                     prepare_snapshot(&service, scan_id, root_id, &root, 1).await;
@@ -1746,7 +1667,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("track.wav"), 1);
+            write_wav(&root.join("track.wav"), &[1; 64]);
             let observations = vec![observation(&root, "track.wav")];
             let cancelled_scan = completed_scan(&pool, root_id, &observations).await;
             service
@@ -1809,7 +1730,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("track.wav"), 1);
+            write_wav(&root.join("track.wav"), &[1; 64]);
             let observations = vec![observation(&root, "track.wav")];
             let scan_id = completed_scan(&pool, root_id, &observations).await;
             service
@@ -1861,7 +1782,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("track.wav"), 1);
+            write_wav(&root.join("track.wav"), &[1; 64]);
             let observations = vec![observation(&root, "track.wav")];
             let older_scan = completed_scan(&pool, root_id, &observations).await;
             let latest_scan = completed_scan(&pool, root_id, &observations).await;
@@ -1909,7 +1830,7 @@ mod tests {
                 ("new.wav", 3),
                 ("returned.wav", 4),
             ] {
-                write_wav(&root.join(name), seed);
+                write_wav(&root.join(name), &[seed; 64]);
             }
             let observations = [
                 observation(&root, "changed.wav"),
@@ -2050,7 +1971,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("candidate.wav"), 9);
+            write_wav(&root.join("candidate.wav"), &[9; 64]);
             let observed = observation(&root, "candidate.wav");
             let fingerprint = quick_fingerprint(&root.join("candidate.wav"), observed.file_size)
                 .expect("fingerprint candidate");
@@ -2102,7 +2023,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("changed.wav"), 1);
+            write_wav(&root.join("changed.wav"), &[1; 64]);
             let observed = observation(&root, "changed.wav");
             let scan_id = completed_scan(&pool, root_id, std::slice::from_ref(&observed)).await;
             let mut previous = observed.clone();
@@ -2195,7 +2116,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
-            write_wav(&root.join("track.wav"), 1);
+            write_wav(&root.join("track.wav"), &[1; 64]);
             let observed = observation(&root, "track.wav");
             let stale_scan = completed_scan(&pool, root_id, std::slice::from_ref(&observed)).await;
             prepare_snapshot(&service, stale_scan, root_id, &root, 1).await;
@@ -2264,7 +2185,7 @@ mod tests {
             let (pool, service, directory, root_id) = fixture().await;
             let root = directory.path().canonicalize().expect("canonical root");
             let path = root.join("track.wav");
-            write_wav(&path, 1);
+            write_wav(&path, &[1; 64]);
             let observed = observation(&root, "track.wav");
             let song_id = hash_string(&path.to_string_lossy());
             sqlx::query(

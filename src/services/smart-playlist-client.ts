@@ -1,8 +1,9 @@
 import type { Song } from '~/App'
 import { invoke } from '~/services/native-command'
+import { evictDistantPages, itemAt, pageRange } from '~/services/page-window'
 import { playlistErrorMessage, type PlaylistMutation, type PlaylistSummary } from '~/services/playlist-client'
 
-export type SmartMatchMode = 'all' | 'any'
+type SmartMatchMode = 'all' | 'any'
 export type SmartTextOperator = 'is' | 'is_not' | 'contains' | 'does_not_contain' | 'starts_with' | 'ends_with'
 export type SmartNumberOperator =
   | 'equal'
@@ -34,7 +35,7 @@ export type SmartRule =
     }
   | { field: 'root'; operator: SmartEqualityOperator; value: number }
 
-export type SmartPlaylistSort =
+type SmartPlaylistSort =
   | 'default'
   | 'title'
   | 'artist'
@@ -90,8 +91,7 @@ export interface SmartPlaylistCatalogState {
   total: number
 }
 
-export const SMART_PLAYLIST_PAGE_SIZE = 100
-export const MAX_RETAINED_SMART_PLAYLIST_PAGES = 5
+const SMART_PLAYLIST_PAGE_SIZE = 100
 
 export type SmartPlaylistSource = string | SmartPlaylistDefinition
 type SmartPlaylistPageFetcher = (source: SmartPlaylistSource, query: SmartPlaylistQuery) => Promise<SmartPlaylistPage>
@@ -167,8 +167,7 @@ export class SmartPlaylistPager {
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
     if (!this.source || this.state.status !== 'ready' || endIndex < 0) return this.queue
-    const startPage = Math.max(0, Math.floor(startIndex / SMART_PLAYLIST_PAGE_SIZE))
-    const endPage = Math.max(startPage, Math.floor(endIndex / SMART_PLAYLIST_PAGE_SIZE))
+    const [startPage, endPage] = pageRange(startIndex, endIndex, SMART_PLAYLIST_PAGE_SIZE)
     this.lastStartPage = startPage
     this.lastEndPage = endPage
     const generation = this.generation
@@ -217,7 +216,7 @@ export class SmartPlaylistPager {
         this.state.total = page.total
       }
       if (generation !== this.generation) return
-      this.evictDistantPages(startPage, endPage)
+      evictDistantPages(this.state.pages, startPage, endPage)
       this.state.error = ''
       this.state.status = 'ready'
     } catch (error) {
@@ -231,23 +230,10 @@ export class SmartPlaylistPager {
       this.state.status = 'error'
     }
   }
-
-  private evictDistantPages(startPage: number, endPage: number): void {
-    const center = (startPage + endPage) / 2
-    const retained = Object.keys(this.state.pages)
-      .map(Number)
-      .sort((left, right) => Math.abs(left - center) - Math.abs(right - center))
-      .slice(0, MAX_RETAINED_SMART_PLAYLIST_PAGES)
-    const keep = new Set(retained.map(String))
-    for (const pageIndex of Object.keys(this.state.pages)) {
-      if (!keep.has(pageIndex)) delete this.state.pages[pageIndex]
-    }
-  }
 }
 
 export function smartPlaylistItemAt(state: SmartPlaylistCatalogState, index: number): SmartPlaylistItem | undefined {
-  const pageIndex = Math.floor(index / SMART_PLAYLIST_PAGE_SIZE)
-  return state.pages[String(pageIndex)]?.[index % SMART_PLAYLIST_PAGE_SIZE]
+  return itemAt(state, index, SMART_PLAYLIST_PAGE_SIZE)
 }
 
 export function smartPlaylistPlaybackAt(

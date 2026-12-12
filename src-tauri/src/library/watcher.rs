@@ -380,18 +380,9 @@ fn schedule_signal(pending: &mut HashMap<i64, PendingRefresh>, signal: WatchSign
 mod tests {
     use super::*;
     use notify::event::{AccessKind, CreateKind, ModifyKind};
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn watcher_fixture() -> (LibraryState, tempfile::TempDir, i64) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open watcher fixture database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate watcher fixture");
+        let pool = crate::database::migrated_test_pool().await;
         let directory = tempfile::tempdir().expect("create watcher root");
         let canonical_path = directory
             .path()

@@ -1,4 +1,4 @@
-import { component$, useComputed$, useContext, useSignal } from '@builder.io/qwik'
+import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { EQUALIZER_PRESETS, equalizerPreset } from '~/services/desktop-equalizer'
@@ -39,14 +39,41 @@ const Timeline = component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const current = useComputed$(() => playbackSong(store.playback.current))
+  const slider = useSignal<HTMLInputElement>()
   const scrub = useSignal<{ id: string; seconds: number }>()
   const position = useComputed$(() =>
     scrub.value && scrub.value.id === current.value?.id ? scrub.value.seconds : store.playback.currentTime
   )
 
+  // Capture the range value synchronously, before a playback tick can repaint the slider.
+  useVisibleTask$(({ cleanup }) => {
+    const input = slider.value!
+    const controller = new AbortController()
+    const { signal } = controller
+    cleanup(() => controller.abort())
+
+    const cancel = () => (scrub.value = undefined)
+    const preview = () => {
+      if (current.value) scrub.value = { id: current.value.id, seconds: input.valueAsNumber }
+    }
+    const commit = async () => {
+      const request = scrub.value
+      if (!current.value || (request && request.id !== current.value.id)) return cancel()
+      try {
+        await storeActions.seekSong(request?.seconds ?? input.valueAsNumber)
+      } finally {
+        if (scrub.value === request) cancel()
+      }
+    }
+    input.addEventListener('input', preview, { signal })
+    input.addEventListener('change', commit, { signal })
+    input.addEventListener('pointercancel', cancel, { signal })
+  })
+
   return (
     <div class="playback-timeline">
       <input
+        ref={slider}
         type="range"
         min={0}
         max={Math.max(store.playback.duration, 0)}
@@ -57,22 +84,6 @@ const Timeline = component$(() => {
         class="playback-range w-full"
         aria-valuetext={`${formatSeconds(position.value)} of ${formatSeconds(store.playback.duration)}`}
         style={`--range-progress: ${store.playback.duration > 0 ? Math.min(100, (position.value / store.playback.duration) * 100) : 0}%`}
-        onInput$={(_, element) => {
-          if (current.value) scrub.value = { id: current.value.id, seconds: Number(element.value) }
-        }}
-        onPointerCancel$={() => (scrub.value = undefined)}
-        onChange$={async (_, element) => {
-          const request = scrub.value
-          if (!current.value || (request && request.id !== current.value.id)) {
-            scrub.value = undefined
-            return
-          }
-          try {
-            await storeActions.seekSong(Number(element.value))
-          } finally {
-            if (scrub.value === request) scrub.value = undefined
-          }
-        }}
       />
 
       <div class="playback-times">

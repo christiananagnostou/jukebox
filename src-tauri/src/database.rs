@@ -55,22 +55,33 @@ pub(crate) const PRE_0002_FIXTURE: &str = r#"
     "#;
 
 #[cfg(test)]
+pub(crate) async fn empty_test_pool() -> sqlx::SqlitePool {
+    sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .expect("open isolated test database")
+}
+
+#[cfg(test)]
+pub(crate) async fn migrated_test_pool() -> sqlx::SqlitePool {
+    let pool = empty_test_pool().await;
+    NATIVE_MIGRATOR
+        .run(&pool)
+        .await
+        .expect("migrate test database");
+    pool
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
+    use tauri::async_runtime::block_on;
 
     #[test]
     fn initial_schema_creates_the_expected_table() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
 
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
@@ -90,12 +101,8 @@ mod tests {
 
     #[test]
     fn initial_schema_is_safe_for_existing_databases() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
 
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
@@ -119,12 +126,8 @@ mod tests {
 
     #[test]
     fn favorite_rating_constraint_rejects_invalid_values() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
 
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
@@ -164,12 +167,8 @@ mod tests {
 
     #[test]
     fn playlist_search_upgrades_existing_entries_and_tracks_their_edits_and_removal() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .unwrap();
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(include_str!("../migrations/0011_playlists.sql"))
                 .execute(&pool)
                 .await
@@ -202,12 +201,8 @@ mod tests {
 
     #[test]
     fn catalog_query_schema_upgrades_existing_rows_without_loss_and_supports_fts5() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
                 .await
@@ -392,12 +387,8 @@ mod tests {
 
     #[test]
     fn playlist_schema_preserves_collection_intent_without_a_song_foreign_key() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open playlist migration database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::query("PRAGMA foreign_keys = ON")
                 .execute(&pool)
                 .await
@@ -476,12 +467,8 @@ mod tests {
 
     #[test]
     fn play_history_schema_preserves_snapshots_and_allows_only_one_open_row() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open history migration database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
                 .await
@@ -556,12 +543,8 @@ mod tests {
 
     #[test]
     fn history_collection_index_covers_completed_plays_by_track() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open history collection migration database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
                 .await
@@ -589,12 +572,8 @@ mod tests {
 
     #[test]
     fn smart_playlist_schema_preserves_manual_rows_and_cascades_only_owned_rules() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open smart playlist migration database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::query("PRAGMA foreign_keys = ON")
                 .execute(&pool)
                 .await
@@ -668,12 +647,8 @@ mod tests {
 
     #[test]
     fn scan_state_constraints_preserve_catalog_and_ignore_bookkeeping_updates() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
                 .await
@@ -785,12 +760,8 @@ mod tests {
 
     #[test]
     fn catalog_triggers_advance_revision_and_keep_search_in_sync() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
                 .await
@@ -868,12 +839,8 @@ mod tests {
 
     #[test]
     fn playlist_path_lookup_schema_adds_exact_and_case_insensitive_indexes() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open in-memory database");
+        block_on(async {
+            let pool = empty_test_pool().await;
             sqlx::raw_sql(INITIAL_SCHEMA)
                 .execute(&pool)
                 .await

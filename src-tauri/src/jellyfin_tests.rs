@@ -474,11 +474,7 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
 
         let (mut state, fixture, upstream) = fixture(true).await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool.clone());
         library.ensure_initialized().await.unwrap();
         let source = state.session(true).await.unwrap().source_id("a1");
@@ -617,11 +613,7 @@ fn cached_grouped_search_requires_current_sources_and_revision() {
     tauri::async_runtime::block_on(async {
         let (mut state, fixture, upstream) = fixture(false).await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool);
         state.catalog = Some(catalog::Catalog::new(library.clone()));
         let session = state.session(false).await.unwrap();
@@ -665,11 +657,7 @@ fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
 
         let (mut state, fixture, upstream) = fixture(true).await;
         fixture.index_fixture.store(5, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool.clone());
         library.ensure_initialized().await.unwrap();
         for (id, title, artist, track) in [
@@ -777,11 +765,7 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
 
         let (mut state, fixture, task) = fixture(true).await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let local = LibraryState::from_pool(pool.clone());
         local.ensure_initialized().await.unwrap();
         state.catalog = Some(catalog::Catalog::new(local.clone()));
@@ -1063,11 +1047,7 @@ fn refresh_replaces_stale_metadata_and_respects_failed_refresh_and_revoked_acces
     tauri::async_runtime::block_on(async {
         let (mut state, fixture, task) = fixture(true).await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         state.catalog = Some(catalog::Catalog::new(
             crate::library::LibraryState::from_pool(pool),
         ));
@@ -1106,11 +1086,7 @@ fn restored_session_initializes_the_index_before_the_first_local_query() {
     tauri::async_runtime::block_on(async {
         let (state, fixture, task) = fixture(true).await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let mut restored = JellyfinState::with_credentials(
             state.credentials.clone(),
             JellyfinAliases::persistent(pool.clone()),
@@ -1132,11 +1108,7 @@ fn refresh_handles_compressed_pages_and_removes_the_previous_snapshot() {
     tauri::async_runtime::block_on(async {
         let (mut state, fixture, task) = fixture(true).await;
         fixture.index_fixture.store(4, Ordering::SeqCst);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         state.catalog = Some(catalog::Catalog::new(
             crate::library::LibraryState::from_pool(pool.clone()),
         ));
@@ -1177,11 +1149,7 @@ fn reference_100k_jellyfin_search_performance() {
         let (state, _, server) = fixture(true).await;
         let session = state.session(true).await.unwrap();
         server.abort();
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool));
         let library = "a1";
         let source = session.source_id(library);
@@ -1464,12 +1432,7 @@ fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
         let (fixture_state, fixture, task) = fixture(true).await;
         let old_session = fixture_state.session(false).await.unwrap();
         let old_id = format!("jf_{}_a1_aa", old_session.namespace);
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+        let pool = crate::database::migrated_test_pool().await;
         let aliases = JellyfinAliases::persistent(pool.clone());
         let credentials = Arc::new(MemoryCredentials::default());
         credentials

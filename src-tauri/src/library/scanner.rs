@@ -1,6 +1,6 @@
 use super::query::LibraryError;
 use serde::Serialize;
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const DISCOVERY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const PROGRESS_EVENT: &str = "library-scan-progress";
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(sqlx::FromRow, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryScan {
     pub id: i64,
@@ -224,7 +224,7 @@ impl ScannerService {
     }
 
     pub async fn get(&self, scan_id: i64) -> Result<LibraryScan, LibraryError> {
-        let row = sqlx::query(
+        sqlx::query_as(
             "SELECT id, root_id, status, started_at, completed_at, discovered,
                     updated, unavailable, failed, error_summary
              FROM library_scans WHERE id = ?",
@@ -233,8 +233,7 @@ impl ScannerService {
         .fetch_optional(&self.pool)
         .await
         .map_err(|_| LibraryError::database())?
-        .ok_or_else(LibraryError::scan_not_found)?;
-        scan_from_row(&row)
+        .ok_or_else(LibraryError::scan_not_found)
     }
 
     async fn create_scan(&self, root_id: i64) -> Result<LibraryScan, LibraryError> {
@@ -243,7 +242,7 @@ impl ScannerService {
             .begin()
             .await
             .map_err(|_| LibraryError::database())?;
-        let row = sqlx::query(
+        let scan: LibraryScan = sqlx::query_as(
             "INSERT INTO library_scans (root_id, status) VALUES (?, 'pending')
              RETURNING id, root_id, status, started_at, completed_at, discovered,
                        updated, unavailable, failed, error_summary",
@@ -261,7 +260,6 @@ impl ScannerService {
                 LibraryError::database()
             }
         })?;
-        let scan = scan_from_row(&row)?;
         sqlx::query("INSERT INTO library_refresh_runs (scan_id) VALUES (?)")
             .bind(scan.id)
             .execute(&mut *transaction)
@@ -678,44 +676,10 @@ fn normalized_relative_path(root: &Path, path: &Path) -> Option<String> {
     (!normalized.is_empty()).then_some(normalized)
 }
 
-fn scan_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<LibraryScan, LibraryError> {
-    Ok(LibraryScan {
-        id: row.try_get("id").map_err(|_| LibraryError::database())?,
-        root_id: row
-            .try_get("root_id")
-            .map_err(|_| LibraryError::database())?,
-        status: row
-            .try_get("status")
-            .map_err(|_| LibraryError::database())?,
-        started_at: row
-            .try_get("started_at")
-            .map_err(|_| LibraryError::database())?,
-        completed_at: row
-            .try_get("completed_at")
-            .map_err(|_| LibraryError::database())?,
-        discovered: row
-            .try_get("discovered")
-            .map_err(|_| LibraryError::database())?,
-        updated: row
-            .try_get("updated")
-            .map_err(|_| LibraryError::database())?,
-        unavailable: row
-            .try_get("unavailable")
-            .map_err(|_| LibraryError::database())?,
-        failed: row
-            .try_get("failed")
-            .map_err(|_| LibraryError::database())?,
-        error_summary: row
-            .try_get("error_summary")
-            .map_err(|_| LibraryError::database())?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::playback_assets::PlaybackAssetServer;
-    use sqlx::sqlite::SqlitePoolOptions;
     use std::sync::atomic::AtomicUsize;
     use std::sync::{mpsc as std_mpsc, Condvar};
 
@@ -750,15 +714,7 @@ mod tests {
     }
 
     async fn fixture() -> (SqlitePool, ScannerService, tempfile::TempDir, i64) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open fixture database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate fixture database");
+        let pool = crate::database::migrated_test_pool().await;
         let directory = tempfile::tempdir().expect("create fixture root");
         let path = directory.path().to_string_lossy().into_owned();
         let root_id: i64 = sqlx::query_scalar(

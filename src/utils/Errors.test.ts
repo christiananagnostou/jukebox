@@ -12,6 +12,9 @@ describe('getErrorMessage', () => {
 
   it('falls back without serializing arbitrary objects', () => {
     expect(getErrorMessage('plain failure')).toBe('plain failure')
+    expect(getErrorMessage('private path', 'Unavailable')).toBe('Unavailable')
+    expect(getErrorMessage({ message: '' }, 'Unavailable')).toBe('')
+    expect(getErrorMessage({ message: 123 }, 'Unavailable')).toBe('Unavailable')
     expect(getErrorMessage({ privatePath: '/private/music' })).toBe('[object Object]')
   })
 })

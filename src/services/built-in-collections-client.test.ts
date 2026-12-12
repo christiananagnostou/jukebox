@@ -19,7 +19,6 @@ import {
   type BuiltInCollectionItem,
   BuiltInCollectionPager,
   BUILT_IN_COLLECTION_PAGE_SIZE,
-  MAX_RETAINED_BUILT_IN_COLLECTION_PAGES,
   queryBuiltInCollection,
 } from './library-client'
 
@@ -102,8 +101,8 @@ describe('built-in collection client', () => {
     await pager.reset('recently_played')
     await pager.ensureRange(0, 699)
 
-    expect(BUILT_IN_COLLECTION_PAGE_SIZE * MAX_RETAINED_BUILT_IN_COLLECTION_PAGES).toBe(500)
-    expect(Object.keys(catalog.pages)).toHaveLength(MAX_RETAINED_BUILT_IN_COLLECTION_PAGES)
+    expect(BUILT_IN_COLLECTION_PAGE_SIZE * 5).toBe(500)
+    expect(Object.keys(catalog.pages)).toHaveLength(5)
     expect(catalog.pages['0']).toBeUndefined()
     expect(catalog.pages['6']).toBeUndefined()
     expect(builtInCollectionItemAt(catalog, 300)?.track.id).toBe('300')

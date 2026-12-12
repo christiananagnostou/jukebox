@@ -12,7 +12,7 @@ export interface CatalogCopy {
   sourceId: string
 }
 
-export interface GroupArtist {
+interface GroupArtist {
   kind: 'artists'
   id: string
   name: string

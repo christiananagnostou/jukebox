@@ -2575,15 +2575,7 @@ mod tests {
     #[test]
     fn listening_history_starts_only_after_commit_and_ignores_rejected_transitions() {
         tauri::async_runtime::block_on(async {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open playback history fixture");
-            crate::database::NATIVE_MIGRATOR
-                .run(&pool)
-                .await
-                .expect("migrate playback history fixture");
+            let pool = crate::database::migrated_test_pool().await;
             for track_id in ["one", "two"] {
                 sqlx::query(
                     "INSERT INTO songs (
@@ -2709,12 +2701,7 @@ mod tests {
     #[test]
     fn every_remote_commit_and_cancel_trace_records_only_committed_source_references() {
         tauri::async_runtime::block_on(async {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .unwrap();
-            crate::database::NATIVE_MIGRATOR.run(&pool).await.unwrap();
+            let pool = crate::database::migrated_test_pool().await;
             let source = "jf_11111111111111111111111111111111_a1";
             for mask in 0..16 {
                 let playback = PlaybackState::new(pool.clone(), None);
@@ -2770,11 +2757,7 @@ mod tests {
     #[test]
     fn listening_history_storage_failure_never_blocks_playback_commands() {
         tauri::async_runtime::block_on(async {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open missing history schema fixture");
+            let pool = crate::database::empty_test_pool().await;
             let state = PlaybackState::new(pool, None);
             let prepared = state
                 .dispatch_with_history(request(0, replace(&["one"], 0)))
@@ -2812,11 +2795,7 @@ mod tests {
     #[test]
     fn an_explicit_seek_is_durable_even_if_a_time_update_already_reported_the_position() {
         tauri::async_runtime::block_on(async {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .unwrap();
+            let pool = crate::database::empty_test_pool().await;
             sqlx::raw_sql(crate::database::PLAYBACK_SESSION_SCHEMA)
                 .execute(&pool)
                 .await
@@ -2851,11 +2830,7 @@ mod tests {
     #[test]
     fn persistence_failure_sets_a_recoverable_warning_without_changing_revision() {
         tauri::async_runtime::block_on(async {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open persistence failure fixture");
+            let pool = crate::database::empty_test_pool().await;
             let state = PlaybackState::new(pool, None);
             state.persist(PlaybackSnapshot::default()).await;
             let snapshot = state.snapshot().expect("read warning snapshot");
@@ -2867,11 +2842,7 @@ mod tests {
     #[test]
     fn invalid_saved_session_is_discarded_before_future_recovery_writes() {
         tauri::async_runtime::block_on(async {
-            let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open invalid session fixture");
+            let pool = crate::database::empty_test_pool().await;
             sqlx::raw_sql(crate::database::PLAYBACK_SESSION_SCHEMA)
                 .execute(&pool)
                 .await

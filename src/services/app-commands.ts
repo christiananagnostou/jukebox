@@ -1,4 +1,4 @@
-export type NavigationGroup = 'primary' | 'library' | 'tools' | 'utility'
+type NavigationGroup = 'primary' | 'library' | 'tools' | 'utility'
 
 export type NavigationIconName =
   | 'album'

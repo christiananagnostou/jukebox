@@ -6,7 +6,6 @@ use crate::playback::MAX_CONTEXT_TRACKS;
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write;
 use unicode_normalization::UnicodeNormalization;
 
 const ID_RANDOM_BYTES: usize = 16;
@@ -77,18 +76,22 @@ pub struct PlaylistSummary {
     pub updated_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(sqlx::FromRow, Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaylistEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(rename = "trackNumber")]
     pub track_number: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(rename = "dateAdded")]
     pub date_added: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(rename = "sampleRate")]
     pub sample_rate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(rename = "favorRating")]
     pub favor_rating: Option<i64>,
     pub duration: String,
     pub added_at: String,
@@ -193,12 +196,7 @@ pub(crate) fn generated_playlist_id() -> Result<String, LibraryError> {
 fn generated_id(prefix: &str) -> Result<String, LibraryError> {
     let mut bytes = [0_u8; ID_RANDOM_BYTES];
     getrandom::fill(&mut bytes).map_err(|_| LibraryError::database())?;
-    let mut id = String::with_capacity(prefix.len() + ID_RANDOM_BYTES * 2);
-    id.push_str(prefix);
-    for byte in bytes {
-        write!(&mut id, "{byte:02x}").map_err(|_| LibraryError::database())?;
-    }
-    Ok(id)
+    Ok(format!("{prefix}{}", hex::encode(bytes)))
 }
 
 fn valid_generated_id(id: &str, prefix: &str) -> bool {
@@ -310,51 +308,6 @@ fn summary_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistSummary, Li
         updated_at: row
             .try_get("updated_at")
             .map_err(|_| LibraryError::database())?,
-    })
-}
-
-fn entry_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<PlaylistEntry, LibraryError> {
-    Ok(PlaylistEntry {
-        track_number: row
-            .try_get("trackNumber")
-            .map_err(|_| LibraryError::database())?,
-        date: row.try_get("date").map_err(|_| LibraryError::database())?,
-        date_added: row
-            .try_get("dateAdded")
-            .map_err(|_| LibraryError::database())?,
-        sample_rate: row
-            .try_get("sampleRate")
-            .map_err(|_| LibraryError::database())?,
-        favor_rating: row
-            .try_get("favorRating")
-            .map_err(|_| LibraryError::database())?,
-        duration: row
-            .try_get("duration")
-            .map_err(|_| LibraryError::database())?,
-        added_at: row
-            .try_get("added_at")
-            .map_err(|_| LibraryError::database())?,
-        album: row.try_get("album").map_err(|_| LibraryError::database())?,
-        artist: row
-            .try_get("artist")
-            .map_err(|_| LibraryError::database())?,
-        availability: row
-            .try_get("availability")
-            .map_err(|_| LibraryError::database())?,
-        id: row.try_get("id").map_err(|_| LibraryError::database())?,
-        playlist_id: row
-            .try_get("playlist_id")
-            .map_err(|_| LibraryError::database())?,
-        position: row
-            .try_get("position")
-            .map_err(|_| LibraryError::database())?,
-        song_id: row
-            .try_get("song_id")
-            .map_err(|_| LibraryError::database())?,
-        source_id: row
-            .try_get("source_id")
-            .map_err(|_| LibraryError::database())?,
-        title: row.try_get("title").map_err(|_| LibraryError::database())?,
     })
 }
 
@@ -1006,8 +959,8 @@ pub(crate) async fn list_playlist_entries(
         .push_bind(i64::from(limit))
         .push(" OFFSET ")
         .push_bind(i64::from(offset));
-    let rows = rows
-        .build()
+    let items = rows
+        .build_query_as::<PlaylistEntry>()
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
@@ -1015,13 +968,7 @@ pub(crate) async fn list_playlist_entries(
         .commit()
         .await
         .map_err(|_| LibraryError::database())?;
-    Ok(PlaylistEntryPage {
-        items: rows
-            .iter()
-            .map(entry_from_row)
-            .collect::<Result<Vec<_>, _>>()?,
-        total,
-    })
+    Ok(PlaylistEntryPage { items, total })
 }
 
 pub(crate) async fn playlist_playback(
@@ -1230,15 +1177,7 @@ mod tests {
     use sqlx::sqlite::SqlitePoolOptions;
 
     async fn fixture() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open playlist fixture");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate playlist fixture");
+        let pool = crate::database::migrated_test_pool().await;
         seed_local_tracks(&pool).await;
         pool
     }

@@ -31,6 +31,15 @@ pub enum SortDirection {
     Desc,
 }
 
+impl SortDirection {
+    pub(super) fn sql(self) -> &'static str {
+        match self {
+            Self::Asc => " ASC",
+            Self::Desc => " DESC",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackAvailability {
@@ -371,14 +380,33 @@ struct CursorPayload {
     version: u8,
 }
 
-fn expected_cursor_types(sort: TrackSort) -> &'static [bool] {
-    // true denotes text; false denotes an integer.
-    match sort {
-        TrackSort::Default => &[true, true, false, false, true],
-        TrackSort::Album | TrackSort::Artist => &[true, true, false],
-        TrackSort::Track => &[false, true],
-        TrackSort::Date | TrackSort::Favorite | TrackSort::SampleRate => &[false],
-        TrackSort::DateAdded | TrackSort::Title => &[true],
+#[derive(Clone, Copy)]
+pub(super) enum SortTerm {
+    Artist,
+    Album,
+    Side,
+    TrackNumber,
+    Title,
+    Date,
+    DateAdded,
+    Favorite,
+    SampleRate,
+}
+
+impl TrackSort {
+    pub(super) fn terms(self) -> &'static [SortTerm] {
+        use SortTerm::*;
+        match self {
+            Self::Default => &[Artist, Album, Side, TrackNumber, Title],
+            Self::Album => &[Album, Artist, TrackNumber],
+            Self::Artist => &[Artist, Album, TrackNumber],
+            Self::Date => &[Date],
+            Self::DateAdded => &[DateAdded],
+            Self::Favorite => &[Favorite],
+            Self::SampleRate => &[SampleRate],
+            Self::Title => &[Title],
+            Self::Track => &[TrackNumber, Title],
+        }
     }
 }
 
@@ -443,16 +471,18 @@ fn validate_cursor_values(
     if last_song_id.is_empty() || last_song_id.len() > 512 {
         return Err(LibraryError::invalid_cursor("Cursor song ID is invalid."));
     }
-    let expected = expected_cursor_types(sort);
+    let expected = sort.terms();
     if values.len() != expected.len() {
         return Err(LibraryError::invalid_cursor(
             "Cursor sort tuple is invalid.",
         ));
     }
-    for (value, expects_text) in values.iter().zip(expected) {
-        match (value, expects_text) {
-            (CursorValue::Text(text), true) if text.len() <= 1024 => {}
-            (CursorValue::Integer(_), false) => {}
+    use SortTerm::*;
+    for (value, term) in values.iter().zip(expected) {
+        match (value, term) {
+            (CursorValue::Text(text), Artist | Album | Title | DateAdded) if text.len() <= 1024 => {
+            }
+            (CursorValue::Integer(_), TrackNumber | Side | Date | Favorite | SampleRate) => {}
             _ => {
                 return Err(LibraryError::invalid_cursor(
                     "Cursor sort value is invalid.",

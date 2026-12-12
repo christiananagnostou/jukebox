@@ -467,6 +467,7 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::Mutex as StdMutex;
+    use tauri::async_runtime::block_on;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct RecordedCommand {
@@ -518,10 +519,6 @@ mod tests {
         }
     }
 
-    fn run_async<T>(future: impl Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
-
     fn output(stdout: impl Into<String>) -> Option<CommandOutput> {
         Some(CommandOutput {
             stdout: stdout.into(),
@@ -570,7 +567,7 @@ mod tests {
         let runner =
             FakeCommandRunner::new(vec![failure("stale client"), output(runtime_status())]);
 
-        let runtime = run_async(load_runtime_with(&runner, candidate_paths()))
+        let runtime = block_on(load_runtime_with(&runner, candidate_paths()))
             .expect("second candidate should work");
 
         assert_eq!(runtime.binary, PathBuf::from("second-tailscale"));
@@ -581,7 +578,7 @@ mod tests {
     fn falls_back_after_an_unreadable_status() {
         let runner = FakeCommandRunner::new(vec![output("not json"), output(runtime_status())]);
 
-        let runtime = run_async(load_runtime_with(&runner, candidate_paths()))
+        let runtime = block_on(load_runtime_with(&runner, candidate_paths()))
             .expect("second candidate should work");
 
         assert_eq!(runtime.binary, PathBuf::from("second-tailscale"));
@@ -590,19 +587,19 @@ mod tests {
     #[test]
     fn distinguishes_missing_candidates_from_failed_installations() {
         let missing = FakeCommandRunner::new(vec![None, None]);
-        let unavailable = run_async(load_runtime_with(&missing, candidate_paths()))
+        let unavailable = block_on(load_runtime_with(&missing, candidate_paths()))
             .expect_err("no command should be available");
         assert_eq!(unavailable, "Tailscale is not installed");
 
         let failing =
             FakeCommandRunner::new(vec![failure("first failed"), failure("second failed")]);
-        let error = run_async(load_runtime_with(&failing, candidate_paths()))
+        let error = block_on(load_runtime_with(&failing, candidate_paths()))
             .expect_err("all candidates should fail");
         assert_eq!(error, "second failed");
 
         let actionable =
             FakeCommandRunner::new(vec![failure("first actionable error"), output("not json")]);
-        let error = run_async(load_runtime_with(&actionable, candidate_paths()))
+        let error = block_on(load_runtime_with(&actionable, candidate_paths()))
             .expect_err("no candidate should be usable");
         assert_eq!(error, "first actionable error");
     }
@@ -616,7 +613,7 @@ mod tests {
             output(serve_status("http://127.0.0.1:45321", 8443)),
         ]);
 
-        let status = run_async(start_tailscale_serve_with(
+        let status = block_on(start_tailscale_serve_with(
             &runner,
             vec![PathBuf::from("tailscale")],
         ))
@@ -643,7 +640,7 @@ mod tests {
     fn reports_start_timeout_and_failed_postcondition() {
         let timeout_runner =
             FakeCommandRunner::new(vec![output(runtime_status()), output("{}"), None]);
-        let timeout_error = run_async(start_tailscale_serve_with(
+        let timeout_error = block_on(start_tailscale_serve_with(
             &timeout_runner,
             vec![PathBuf::from("tailscale")],
         ))
@@ -659,7 +656,7 @@ mod tests {
             output(""),
             output("{}"),
         ]);
-        let postcondition_error = run_async(start_tailscale_serve_with(
+        let postcondition_error = block_on(start_tailscale_serve_with(
             &postcondition_runner,
             vec![PathBuf::from("tailscale")],
         ))
@@ -678,7 +675,7 @@ mod tests {
             failure("HTTPS certificate approval is required"),
         ]);
 
-        let error = run_async(start_tailscale_serve_with(
+        let error = block_on(start_tailscale_serve_with(
             &runner,
             vec![PathBuf::from("tailscale")],
         ))
@@ -707,7 +704,7 @@ mod tests {
         let runner =
             FakeCommandRunner::new(vec![output(runtime_status()), output(shared.to_string())]);
 
-        let error = run_async(stop_tailscale_serve_with(
+        let error = block_on(stop_tailscale_serve_with(
             &runner,
             vec![PathBuf::from("tailscale")],
         ))
@@ -726,7 +723,7 @@ mod tests {
             output("{}"),
         ]);
 
-        let status = run_async(stop_tailscale_serve_with(
+        let status = block_on(stop_tailscale_serve_with(
             &runner,
             vec![PathBuf::from("tailscale")],
         ))
@@ -749,7 +746,7 @@ mod tests {
             output(mapping),
         ]);
 
-        let error = run_async(stop_tailscale_serve_with(
+        let error = block_on(stop_tailscale_serve_with(
             &runner,
             vec![PathBuf::from("tailscale")],
         ))

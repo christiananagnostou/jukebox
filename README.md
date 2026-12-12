@@ -1,6 +1,6 @@
 # Jukebox
 
-Jukebox is a compact desktop music player for local libraries. It is built with Tauri v2, Qwik, TypeScript, and Rust.
+Jukebox is a compact desktop music player for local libraries and Jellyfin. It is built with Tauri v2, Qwik, TypeScript, and Rust.
 
 ## Features
 
@@ -8,7 +8,7 @@ Jukebox is a compact desktop music player for local libraries. It is built with 
 - Track, artist, album, and folder views
 - Search, deterministic sorting, favorites, queueing, and keyboard shortcuts
 - Persistent library catalog, album-art cache, and app settings
-- Missing-file cleanup and manual library rescans
+- Automatic folder watching and manual library rescans
 - System tray playback behavior
 
 ## Requirements
@@ -138,7 +138,7 @@ An [offline copy of both briefs](audits/2026-12-guidance/design-briefs.zip) ship
 
 ## Local data
 
-Jukebox stores its SQLite catalog, settings, and cached album art in the platform-specific application data directory. The Settings page controls close-on-X behavior and the default music folder, and provides scan and cleanup actions.
+Jukebox stores its SQLite catalog, settings, and cached album art in the platform-specific application data directory. Use Settings to change window behavior, manage music folders, rescan the library, or clear the index without deleting music files.
 
 In **Folders**, a sole library root opens automatically, following single-folder
 branches until there are tracks or several choices. Jukebox remembers folders you

@@ -9,15 +9,14 @@ import type {
   Store,
 } from '~/App'
 import { invoke } from '~/services/native-command'
+import { evictDistantPages, itemAt, pageRange } from '~/services/page-window'
+import { getErrorMessage } from '~/utils/Errors'
 
 export type { AggregateCatalogState, AlbumSummary, ArtistSummary } from '~/App'
 
 export const LIBRARY_PAGE_SIZE = 100
-export const MAX_RETAINED_LIBRARY_PAGES = 5
 export const AGGREGATE_PAGE_SIZE = 100
-export const MAX_RETAINED_AGGREGATE_PAGES = 5
 export const BUILT_IN_COLLECTION_PAGE_SIZE = 100
-export const MAX_RETAINED_BUILT_IN_COLLECTION_PAGES = 5
 
 type NativeTrackSort =
   | 'default'
@@ -51,7 +50,7 @@ export interface TrackQuery {
 
 export type TrackQueryScope = Omit<TrackQuery, 'cursor' | 'offset' | 'limit'>
 
-export type TrackFacet = 'codec' | 'genre' | 'year'
+type TrackFacet = 'codec' | 'genre' | 'year'
 
 export interface FacetQuery {
   filters: TrackQuery
@@ -143,7 +142,6 @@ export interface BuiltInCollectionCatalogState {
 export type BuiltInCollectionPageFetcher = (query: BuiltInCollectionQuery) => Promise<BuiltInCollectionPage>
 
 export type TrackPageFetcher = (query: TrackQuery) => Promise<TrackPage>
-export type AggregatePageFetcher<Item> = (query: AggregateQuery) => Promise<AggregatePage<Item>>
 export type StoragePageFetcher = (query: StorageQuery) => Promise<AggregatePage<StorageNode>>
 
 export async function resolvePlaybackTracks(trackIds: string[]): Promise<Song[]> {
@@ -206,8 +204,7 @@ export class BuiltInCollectionPager {
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
     if (this.state.status === 'error' || endIndex < 0) return Promise.resolve()
-    const startPage = Math.max(0, Math.floor(startIndex / BUILT_IN_COLLECTION_PAGE_SIZE))
-    const endPage = Math.max(startPage, Math.floor(endIndex / BUILT_IN_COLLECTION_PAGE_SIZE))
+    const [startPage, endPage] = pageRange(startIndex, endIndex, BUILT_IN_COLLECTION_PAGE_SIZE)
     this.visiblePages = { start: startPage, end: endPage }
     return this.enqueueRange(startPage, endPage, this.generation)
   }
@@ -246,7 +243,7 @@ export class BuiltInCollectionPager {
         this.state.total = page.total
       }
       if (generation !== this.generation) return
-      this.evictDistantPages(startPage, endPage)
+      evictDistantPages(this.state.pages, startPage, endPage)
       this.state.error = ''
       this.state.status = 'ready'
     } catch (error) {
@@ -268,26 +265,13 @@ export class BuiltInCollectionPager {
     }
     return this.generation
   }
-
-  private evictDistantPages(startPage: number, endPage: number): void {
-    const center = (startPage + endPage) / 2
-    const retained = Object.keys(this.state.pages)
-      .map(Number)
-      .sort((left, right) => Math.abs(left - center) - Math.abs(right - center))
-      .slice(0, MAX_RETAINED_BUILT_IN_COLLECTION_PAGES)
-    const keep = new Set(retained.map(String))
-    for (const pageIndex of Object.keys(this.state.pages)) {
-      if (!keep.has(pageIndex)) delete this.state.pages[pageIndex]
-    }
-  }
 }
 
 export function builtInCollectionItemAt(
   state: BuiltInCollectionCatalogState,
   index: number
 ): BuiltInCollectionItem | undefined {
-  const pageIndex = Math.floor(index / BUILT_IN_COLLECTION_PAGE_SIZE)
-  return state.pages[String(pageIndex)]?.[index % BUILT_IN_COLLECTION_PAGE_SIZE]
+  return itemAt(state, index, BUILT_IN_COLLECTION_PAGE_SIZE)
 }
 
 export function builtInCollectionPageAt(state: BuiltInCollectionCatalogState, index: number) {
@@ -466,8 +450,7 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
     if (this.state.status === 'error' || endIndex < 0) return Promise.resolve()
-    const startPage = Math.max(0, Math.floor(startIndex / AGGREGATE_PAGE_SIZE))
-    const endPage = Math.max(startPage, Math.floor(endIndex / AGGREGATE_PAGE_SIZE))
+    const [startPage, endPage] = pageRange(startIndex, endIndex, AGGREGATE_PAGE_SIZE)
     return this.enqueueRange(startPage, endPage, this.generation)
   }
 
@@ -513,7 +496,9 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
         this.state.total = page.total
       }
       if (generation !== this.generation) return
-      this.evictDistantPages(startPage, endPage)
+      for (const key of evictDistantPages(this.state.pages, startPage, endPage)) {
+        this.liveIdsByPage.delete(key)
+      }
       this.state.error = ''
       this.state.status = 'ready'
     } catch (error) {
@@ -548,21 +533,6 @@ export class OffsetPager<Item, Query extends OffsetQuery, Metadata = never> {
     this.state.total = 0
     return this.generation
   }
-
-  private evictDistantPages(startPage: number, endPage: number): void {
-    const center = (startPage + endPage) / 2
-    const retained = Object.keys(this.state.pages)
-      .map(Number)
-      .sort((left, right) => Math.abs(left - center) - Math.abs(right - center))
-      .slice(0, MAX_RETAINED_AGGREGATE_PAGES)
-    const keep = new Set(retained.map(String))
-    for (const pageIndex of Object.keys(this.state.pages)) {
-      if (!keep.has(pageIndex)) {
-        delete this.state.pages[pageIndex]
-        this.liveIdsByPage.delete(pageIndex)
-      }
-    }
-  }
 }
 
 export class AggregatePager<Item> extends OffsetPager<Item, AggregateQuery> {}
@@ -571,8 +541,7 @@ export function aggregateItemAt<Item>(
   state: Pick<AggregateCatalogState<Item>, 'pages'>,
   index: number
 ): Item | undefined {
-  const pageIndex = Math.floor(index / AGGREGATE_PAGE_SIZE)
-  return state.pages[String(pageIndex)]?.[index % AGGREGATE_PAGE_SIZE]
+  return itemAt(state, index, AGGREGATE_PAGE_SIZE)
 }
 
 export function catalogQuery(searchTerm: string, sorting: Store['sorting']): TrackQueryScope {
@@ -599,10 +568,7 @@ function libraryErrorCode(error: unknown): string {
 }
 
 function libraryErrorMessage(error: unknown): string {
-  if (typeof error === 'object' && error && 'message' in error && typeof error.message === 'string') {
-    return error.message
-  }
-  return 'Jukebox could not load this part of the library.'
+  return getErrorMessage(error, 'Jukebox could not load this part of the library.')
 }
 
 export class LibraryPager {
@@ -643,8 +609,7 @@ export class LibraryPager {
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
     if (this.state.status === 'error' || endIndex < 0) return Promise.resolve()
-    const startPage = Math.max(0, Math.floor(startIndex / LIBRARY_PAGE_SIZE))
-    const endPage = Math.max(startPage, Math.floor(endIndex / LIBRARY_PAGE_SIZE))
+    const [startPage, endPage] = pageRange(startIndex, endIndex, LIBRARY_PAGE_SIZE)
     return this.enqueueRange(startPage, endPage, this.generation)
   }
 
@@ -679,7 +644,9 @@ export class LibraryPager {
         this.state.total = page.total
         if (page.nextCursor) this.cursors.set(pageIndex + 1, page.nextCursor)
         else this.cursors.delete(pageIndex + 1)
-        this.evictDistantPages(startPage, endPage)
+        for (const key of evictDistantPages(this.state.pages, startPage, endPage)) {
+          this.cursors.delete(Number(key) + 1)
+        }
       }
       if (generation !== this.generation) return
       this.state.loadedSongCount = Object.values(this.state.pages).reduce((total, page) => total + page.length, 0)
@@ -707,26 +674,10 @@ export class LibraryPager {
     this.state.total = 0
     return this.generation
   }
-
-  private evictDistantPages(startPage: number, endPage: number): void {
-    const center = (startPage + endPage) / 2
-    const retained = Object.keys(this.state.pages)
-      .map(Number)
-      .sort((left, right) => Math.abs(left - center) - Math.abs(right - center))
-      .slice(0, MAX_RETAINED_LIBRARY_PAGES)
-    const keep = new Set(retained.map(String))
-    for (const pageIndex of Object.keys(this.state.pages)) {
-      if (!keep.has(pageIndex)) delete this.state.pages[pageIndex]
-    }
-    for (const cursorIndex of this.cursors.keys()) {
-      if (!keep.has(String(cursorIndex - 1))) this.cursors.delete(cursorIndex)
-    }
-  }
 }
 
 export function librarySongAt(state: LibraryCatalogState, index: number): Song | undefined {
-  const pageIndex = Math.floor(index / LIBRARY_PAGE_SIZE)
-  return state.pages[String(pageIndex)]?.[index % LIBRARY_PAGE_SIZE]
+  return itemAt(state, index, LIBRARY_PAGE_SIZE)
 }
 
 export function libraryPlaybackAt(

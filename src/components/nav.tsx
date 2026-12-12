@@ -63,7 +63,7 @@ export default component$(() => {
   const libraryStatus = useComputed$(() => {
     const busy = store.sync.status === 'scanning' || store.sync.status === 'importing'
     const folders = Object.keys(store.libraryCatalog.folderErrors)
-    const needsAttention = folders.length > 0 || store.sync.status === 'error' || Boolean(store.bootstrap.libraryError)
+    const needsAttention = folders.length > 0 || store.sync.status === 'error'
     const settingsWarning = Boolean(store.bootstrap.settingsWarning)
     return {
       busy: busy && !needsAttention,

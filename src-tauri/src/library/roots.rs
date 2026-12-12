@@ -1,9 +1,9 @@
 use super::query::LibraryError;
 use serde::Serialize;
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use std::path::Path;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct LibraryRoot {
     pub id: i64,
@@ -44,7 +44,7 @@ pub(crate) async fn add_library_root(
     pool: &SqlitePool,
     root: CanonicalLibraryRoot,
 ) -> Result<LibraryRoot, LibraryError> {
-    let row = sqlx::query(
+    sqlx::query_as(
         "INSERT INTO library_roots (path, canonical_path)
          VALUES (?, ?)
          ON CONFLICT(canonical_path) DO UPDATE SET
@@ -55,31 +55,26 @@ pub(crate) async fn add_library_root(
     .bind(root.canonical_path)
     .fetch_one(pool)
     .await
-    .map_err(|_| LibraryError::database())?;
-
-    root_from_row(&row)
+    .map_err(|_| LibraryError::database())
 }
 
 pub(crate) async fn list_library_roots(
     pool: &SqlitePool,
 ) -> Result<Vec<LibraryRoot>, LibraryError> {
-    sqlx::query(
+    sqlx::query_as(
         "SELECT id, path, enabled, watch_status, created_at, last_scan_at
          FROM library_roots ORDER BY created_at, id",
     )
     .fetch_all(pool)
     .await
-    .map_err(|_| LibraryError::database())?
-    .iter()
-    .map(root_from_row)
-    .collect()
+    .map_err(|_| LibraryError::database())
 }
 
 pub(crate) async fn get_library_root(
     pool: &SqlitePool,
     id: i64,
 ) -> Result<LibraryRoot, LibraryError> {
-    let row = sqlx::query(
+    sqlx::query_as(
         "SELECT id, path, enabled, watch_status, created_at, last_scan_at
          FROM library_roots WHERE id = ?",
     )
@@ -87,8 +82,7 @@ pub(crate) async fn get_library_root(
     .fetch_optional(pool)
     .await
     .map_err(|_| LibraryError::database())?
-    .ok_or_else(LibraryError::root_not_found)?;
-    root_from_row(&row)
+    .ok_or_else(LibraryError::root_not_found)
 }
 
 pub(crate) async fn set_library_root_enabled(
@@ -96,7 +90,7 @@ pub(crate) async fn set_library_root_enabled(
     id: i64,
     enabled: bool,
 ) -> Result<LibraryRoot, LibraryError> {
-    let row = sqlx::query(
+    sqlx::query_as(
         "UPDATE library_roots
          SET enabled = ?, watch_status = 'inactive'
          WHERE id = ?
@@ -107,46 +101,15 @@ pub(crate) async fn set_library_root_enabled(
     .fetch_optional(pool)
     .await
     .map_err(|_| LibraryError::database())?
-    .ok_or_else(LibraryError::root_not_found)?;
-
-    root_from_row(&row)
-}
-
-fn root_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<LibraryRoot, LibraryError> {
-    Ok(LibraryRoot {
-        id: row.try_get("id").map_err(|_| LibraryError::database())?,
-        path: row.try_get("path").map_err(|_| LibraryError::database())?,
-        enabled: row
-            .try_get::<i64, _>("enabled")
-            .map_err(|_| LibraryError::database())?
-            != 0,
-        watch_status: row
-            .try_get("watch_status")
-            .map_err(|_| LibraryError::database())?,
-        created_at: row
-            .try_get("created_at")
-            .map_err(|_| LibraryError::database())?,
-        last_scan_at: row
-            .try_get("last_scan_at")
-            .map_err(|_| LibraryError::database())?,
-    })
+    .ok_or_else(LibraryError::root_not_found)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn repository() -> (SqlitePool, tempfile::TempDir) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open fixture database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate fixture database");
+        let pool = crate::database::migrated_test_pool().await;
         (pool, tempfile::tempdir().expect("create library root"))
     }
 

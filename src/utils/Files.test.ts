@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { getContentFileType, isAudioFile } from './Files'
+import { isAudioFile } from './Files'
 
 describe('file types', () => {
   it('recognizes every supported audio extension case-insensitively', () => {
@@ -10,9 +10,9 @@ describe('file types', () => {
     }
   })
 
-  it('classifies known non-audio content without accepting unsupported files', () => {
-    expect(getContentFileType('cover.jpg')).toEqual({ type: 'image', extension: '.jpg' })
-    expect(getContentFileType('notes.md')).toEqual({ type: 'txt', extension: '.md' })
-    expect(getContentFileType('archive.zip')).toEqual({ type: 'unsupported', extension: '.zip' })
+  it('rejects non-audio content and disguised extensions', () => {
+    for (const file of ['cover.jpg', 'notes.md', 'archive.zip', 'video.mp4', 'track.mp3.bak', 'track', 'musicflac']) {
+      expect(isAudioFile(file)).toBe(false)
+    }
   })
 })

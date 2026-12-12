@@ -2,16 +2,16 @@ import { $, component$, Slot, useSignal, useStore, useVisibleTask$, type Compone
 
 import VirtualList from '~/components/Shared/VirtualList'
 
-export const ALBUM_GRID_GAP = 16
+const ALBUM_GRID_GAP = 16
 const MIN_CARD_WIDTH = 180
 // Card height is its width plus the title, artist and metadata block.
 const CARD_DETAILS_HEIGHT = 84
 
-export function albumGridColumns(available: number): number {
+function albumGridColumns(available: number): number {
   return Math.max(1, Math.floor((available + ALBUM_GRID_GAP) / (MIN_CARD_WIDTH + ALBUM_GRID_GAP)))
 }
 
-export type AlbumGridItemProps = { index: number; priority: boolean }
+type AlbumGridItemProps = { index: number; priority: boolean }
 
 interface AlbumGridProps {
   count: number

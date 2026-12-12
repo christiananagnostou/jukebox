@@ -171,11 +171,7 @@ impl PlaybackAssetServer {
 fn playback_token() -> Result<String, String> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| PLAYBACK_SERVER_ERROR.to_owned())?;
-    let mut token = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(&mut token, "{byte:02x}").map_err(|_| PLAYBACK_SERVER_ERROR.to_owned())?;
-    }
-    Ok(token)
+    Ok(hex::encode(bytes))
 }
 
 fn playback_router(state: PlaybackHttpState) -> Router {
@@ -392,23 +388,9 @@ mod tests {
         ACCESS_CONTROL_REQUEST_METHOD, CONTENT_RANGE, ORIGIN,
     };
     use axum::http::{Request, StatusCode};
-    use sqlx::sqlite::SqlitePoolOptions;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc as std_mpsc, Condvar, Mutex};
     use tower::ServiceExt;
-
-    async fn repository() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open playback asset database");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate playback asset database");
-        pool
-    }
 
     async fn insert_track(pool: &SqlitePool, id: &str, path: &Path, root_id: Option<i64>) {
         sqlx::query(
@@ -460,7 +442,7 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let failures = StreamFailures::default();
             let app = playback_router(PlaybackHttpState {
-                pool: repository().await,
+                pool: crate::database::migrated_test_pool().await,
                 failures: failures.clone(),
                 token: "fixture".into(),
                 jellyfin: crate::jellyfin::JellyfinState::default(),
@@ -494,7 +476,7 @@ mod tests {
     #[test]
     fn authorizes_only_files_owned_by_enabled_roots() {
         tauri::async_runtime::block_on(async {
-            let pool = repository().await;
+            let pool = crate::database::migrated_test_pool().await;
             let directory = tempfile::tempdir().expect("create playback asset fixture");
             let root = directory.path().join("library");
             let outside = directory.path().join("outside");
@@ -538,7 +520,7 @@ mod tests {
     #[test]
     fn authorizes_exact_rootless_catalog_files_and_redacts_failures() {
         tauri::async_runtime::block_on(async {
-            let pool = repository().await;
+            let pool = crate::database::migrated_test_pool().await;
             let directory = tempfile::tempdir().expect("create explicit playback fixture");
             let explicit = directory.path().join("explicit.flac");
             std::fs::write(&explicit, b"explicit").expect("write explicit track");
@@ -674,7 +656,7 @@ mod tests {
     #[test]
     fn streams_only_authorized_tracks_with_byte_ranges() {
         tauri::async_runtime::block_on(async {
-            let pool = repository().await;
+            let pool = crate::database::migrated_test_pool().await;
             let directory = tempfile::tempdir().expect("create playback stream fixture");
             let track = directory.path().join("stream.mp3");
             std::fs::write(&track, b"0123456789").expect("write playback stream fixture");

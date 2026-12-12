@@ -1,4 +1,5 @@
 import type { JellyfinArtistCredit, Song } from '~/App'
+import { getErrorMessage } from '~/utils/Errors'
 
 import { parseJellyfinId } from './identity.js'
 
@@ -113,10 +114,7 @@ export type JellyfinPlaylistEdit =
   | { kind: 'remove'; entryId: string }
   | { kind: 'move'; entryId: string; direction: 'up' | 'down' }
 export const jellyfinItemId = (id: string) => parseJellyfinId(id)?.item || ''
-export const jellyfinError = (error: unknown) =>
-  typeof error === 'object' && error && 'message' in error && typeof error.message === 'string'
-    ? error.message
-    : 'Could not connect to Jellyfin. Try again.'
+export const jellyfinError = (error: unknown) => getErrorMessage(error, 'Could not connect to Jellyfin. Try again.')
 export function jellyfinSong(item: JellyfinItem, artwork = item.artwork || ''): Song {
   return {
     id: item.id,

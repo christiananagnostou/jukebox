@@ -160,7 +160,7 @@ fn import_plan_unavailable() -> LibraryError {
 fn generated_token() -> Result<String, LibraryError> {
     let mut bytes = [0_u8; TOKEN_BYTES];
     fill(&mut bytes).map_err(|_| LibraryError::database())?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex::encode(bytes))
 }
 
 fn validate_token(token: &str) -> Result<(), LibraryError> {
@@ -799,15 +799,10 @@ mod tests {
     use super::*;
     use crate::database::NATIVE_MIGRATOR;
     use crate::library::playlists::{create_playlist, list_playlist_entries, PlaylistEntryQuery};
-    use sqlx::sqlite::SqlitePoolOptions;
     use std::fs;
 
     async fn fixture() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open M3U fixture");
+        let pool = crate::database::empty_test_pool().await;
         sqlx::query("PRAGMA foreign_keys = ON")
             .execute(&pool)
             .await
