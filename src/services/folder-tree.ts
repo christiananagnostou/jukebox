@@ -37,16 +37,34 @@ export type FolderRow = {
 
 export function visibleFolderRows(state: FolderTreeState): FolderRow[] {
   const rows: FolderRow[] = []
-  function append(parent: StorageNode | null, depth: number) {
-    const key = folderKey(parent)
-    const branch = state.branches[key]
+  const branchFrame = (parent: StorageNode | null, key: string) => ({
+    parent,
+    key,
+    branch: state.branches[key],
+    next: 0,
+  })
+  const stack = [branchFrame(null, ROOT)]
+  const ancestors = new Set<string>()
+  while (stack.length) {
+    const frame = stack[stack.length - 1]
+    const { parent, key, branch } = frame
+    const depth = stack.length
     const items = branch?.items ?? []
     const count = branch?.total ?? 0
-    for (const [index, node] of items.entries()) {
+    if (frame.next < items.length) {
+      const index = frame.next++
+      const node = items[index]
       const nodeKey = folderKey(node)
+      if (ancestors.has(nodeKey)) continue
       rows.push({ type: 'node', key: nodeKey, node, parent, depth, index, count })
-      if (state.expanded[nodeKey]) append(node, depth + 1)
+      if (state.expanded[nodeKey]) {
+        ancestors.add(nodeKey)
+        stack.push(branchFrame(node, nodeKey))
+      }
+      continue
     }
+    stack.pop()
+    ancestors.delete(key)
     let tail: { type: 'more' | 'loading' | 'error' | 'empty'; text: string } | undefined
     if (branch?.error) tail = { type: 'error', text: branch.error }
     else if (branch?.loading || (!branch && !parent)) tail = { type: 'loading', text: 'Loading folders…' }
@@ -54,7 +72,6 @@ export function visibleFolderRows(state: FolderTreeState): FolderRow[] {
     else if (!count && parent) tail = { type: 'empty', text: 'No indexed music here.' }
     if (tail) rows.push({ ...tail, key: `tail:${key}`, parent, depth })
   }
-  append(null, 1)
   return rows
 }
 

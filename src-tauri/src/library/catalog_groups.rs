@@ -941,6 +941,23 @@ mod count_tests {
     use super::GroupCounter;
 
     #[test]
+    fn counting_singletons_and_expanded_albums_needs_no_deduplication_storage() {
+        let mut counter = GroupCounter {
+            collapse: true,
+            seen: Default::default(),
+        };
+        let groups = [0, 0, 1];
+        for id in 0..groups.len() {
+            assert_eq!(counter.count(std::iter::once([id].as_slice()), &groups), 1);
+        }
+        assert_eq!(counter.seen.capacity(), 0);
+        counter.collapse = false;
+        let copies = [&[0, 2][..], &[1][..]];
+        assert_eq!(counter.count(copies.into_iter(), &groups), 3);
+        assert_eq!(counter.seen.capacity(), 0);
+    }
+
+    #[test]
     fn count_is_independent_of_album_copy_boundaries() {
         let groups = [2, 1, 2, 0];
         let mut collapsed = GroupCounter {

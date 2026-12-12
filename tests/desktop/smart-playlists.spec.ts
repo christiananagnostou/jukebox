@@ -11,6 +11,13 @@ async function openPlaylists(page: Page) {
 const commandCount = async (page: Page, name: string) =>
   (await recordedCalls(page)).filter(({ command }) => command === name).length
 
+async function setArtistRule(page: Page, artist: string) {
+  await page.getByLabel('Rule 1 field').selectOption('artist')
+  const value = page.getByLabel('Rule 1 value').and(page.getByPlaceholder('Artist', { exact: true }))
+  await expect(value).toHaveValue('')
+  await value.fill(artist)
+}
+
 test('previews new rules in the shared track list and creates only on submit', async ({ page }) => {
   const index = await openPlaylists(page)
   await index.getByRole('button', { name: 'New smart playlist' }).click()
@@ -61,15 +68,14 @@ test('cancels unsaved edits, then saves and reopens the exact preview', async ({
   await edit.click()
   const preview = page.getByRole('table', { name: 'Matching tracks' })
   await expect(preview.getByRole('button', { name: 'Play Local Song 1 by Northline' })).toBeVisible()
-  await page.getByLabel('Rule 1 field').selectOption('artist')
-  const value = page.getByLabel('Rule 1 value')
-  await value.fill('Paper City')
+  await setArtistRule(page, 'Paper City')
   await expect(preview.getByRole('button', { name: 'Play Blue Hour by Paper City' })).toBeVisible()
   await page.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(saved.getByRole('button', { name: 'Play Local Song 1 by Northline' })).toBeVisible()
   expect(await commandCount(page, 'update_smart_playlist')).toBe(0)
   await edit.click()
   await expect(page.getByLabel('Rule 1 field')).toHaveValue('text')
+  const value = page.getByLabel('Rule 1 value')
   await expect(value).toHaveValue('Local Song 1')
   await value.fill('Blue Hour')
   await expect(preview.getByRole('button', { name: 'Play Blue Hour by Paper City' })).toBeVisible()
@@ -84,8 +90,7 @@ test('plays the filtered draft and cancels creation without writing a playlist',
   const index = await openPlaylists(page)
   await index.getByRole('button', { name: 'Practice rotation', exact: true }).click()
   await index.getByRole('button', { name: 'New smart playlist' }).click()
-  await page.getByLabel('Rule 1 field').selectOption('artist')
-  await page.getByLabel('Rule 1 value').fill('Northline')
+  await setArtistRule(page, 'Northline')
   const matches = page.getByRole('table', { name: 'Matching tracks' })
   const selected = matches.getByRole('button', { name: 'Play Night Crossing by Northline' })
   await selected.press('Enter')
