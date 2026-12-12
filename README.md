@@ -19,7 +19,7 @@ Jukebox is a compact desktop music player for local libraries. It is built with 
 
 ## Platform status
 
-Required CI builds and checks Jukebox on Windows x64, macOS, and Ubuntu. Windows CI produces at least one MSI or NSIS installer and scans the raw executable plus bundle files for build-machine paths. Compressed installer payloads are not recursively unpacked, so signed installer launch tests remain part of the release roadmap.
+Every PR runs unit tests, static checks, production builds and the full Chromium and WebKit suites. UI-only PRs defer native packaging and Rust checks to the master build. Native, dependency, configuration and workflow changes run those checks on Windows x64, macOS and Ubuntu before merge as well. Windows CI produces at least one MSI or NSIS installer and scans the raw executable plus bundle files for build-machine paths. Compressed installer payloads are not recursively unpacked, so signed installer launch tests remain part of the release roadmap.
 
 Published installers are not yet signed, notarized, or delivered through an automatic updater.
 
@@ -103,11 +103,14 @@ npm install
 npm run tauri dev
 ```
 
-Useful checks:
+Run `npm run verify` for the parallel frontend build, unit tests and repository checks (requires Python 3). Add a desktop test filename or filter to exercise that feature in both browser engines against the fresh build.
 
 ```sh
+npm run verify -- mouse-history
 npm run pre-push
 ```
+
+`pre-push` also checks Rust formatting, tests and Clippy. Use the manual CI workflow for a full platform build on any branch.
 
 Run `npm run test.desktop` after `npm run build` to exercise the compiled desktop
 interface in Chromium and WebKit. The suite uses synthetic data to check request

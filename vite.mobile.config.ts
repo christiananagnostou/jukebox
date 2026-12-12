@@ -9,7 +9,7 @@ export default defineConfig({
   plugins: [
     qwikVite({
       srcDir: 'src/mobile',
-      client: { input: 'src/mobile/root.tsx', outDir: '.mobile-dist' },
+      client: { input: 'src/mobile/root.tsx', outDir: '.mobile-build' },
       ssr: { input: 'src/mobile/entry.ssr.tsx', outDir: '.mobile-ssr' },
     }),
   ],

@@ -6,7 +6,7 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const config = JSON.parse(readFileSync(resolve(projectRoot, 'src-tauri/tauri.conf.json'), 'utf8'))
 const cargo = readFileSync(resolve(projectRoot, 'src-tauri/Cargo.toml'), 'utf8')
 const database = readFileSync(resolve(projectRoot, 'src-tauri/src/database.rs'), 'utf8')
-const main = readFileSync(resolve(projectRoot, 'src-tauri/src/main.rs'), 'utf8')
+const main = readFileSync(resolve(projectRoot, 'src-tauri/src/lib.rs'), 'utf8')
 const playbackAssets = readFileSync(resolve(projectRoot, 'src-tauri/src/playback_assets.rs'), 'utf8')
 const failures = []
 

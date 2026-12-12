@@ -18,6 +18,19 @@ env:
   RUST_TOOLCHAIN: '1.93.0'
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.plan.outputs.native }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+      - id: plan
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/ci-scope.mjs >> "$GITHUB_OUTPUT"
+
   web:
     name: Web
     runs-on: ubuntu-latest
@@ -30,44 +43,34 @@ jobs:
           cache-dependency-path: package-lock.json
       - name: Install dependencies
         run: npm ci
-      - name: Format check
-        run: npm run fmt.check
-      - name: Public source portability
-        run: npm run check:public-source
-      - name: Historical acceptance census and design integrity
-        run: python3 audits/2026-12-guidance/verify_acceptance.py
-      - name: App packaging and identity boundary
-        run: npm run check:app-identity
-      - name: Desktop security boundary
-        run: npm run check:desktop-security
-      - name: Lint
-        run: npm run lint
-      - name: Typecheck
-        run: npm run build.types
-      - name: Test
-        run: npm test
-      - name: Build
-        run: npm run build
-      - name: Pull locked Playwright image
-        id: playwright
-        run: |
-          version="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
-          image="mcr.microsoft.com/playwright:v$version-resolute"
-          docker pull "$image"
-          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
-      - name: Desktop and compiled mobile browser suites
-        env:
-          PLAYWRIGHT_IMAGE: ${{ steps.playwright.outputs.image }}
-        run: |
-          node_home="$(dirname "$(dirname "$(command -v node)")")"
-          docker run --rm --init --ipc=host \
-            --user "$(id -u):$(id -g)" --env HOME=/tmp --env CI=true \
-            --volume "$GITHUB_WORKSPACE:/work" --volume "$node_home:/opt/ci-node:ro" \
-            --workdir /work "$PLAYWRIGHT_IMAGE" \
-            env PATH=/opt/ci-node/bin:/usr/local/bin:/usr/bin:/bin \
-            bash -euc 'npm run test.desktop && npm run test.mobile'
+      - run: npm run verify
+
+  browsers:
+    name: Browser tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8, mobile]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Build and test the production UI
+        run: bash scripts/ci-browsers.sh "${{ matrix.shard }}"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-traces-${{ strategy.job-index }}
+          path: test-results/**/trace.zip
+          retention-days: 3
+          if-no-files-found: ignore
 
   tauri:
+    needs: scope
+    if: needs.scope.outputs.native != 'false'
     name: ${{ matrix.name || format('Tauri ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -77,6 +80,12 @@ jobs:
           - os: ubuntu-latest
             executable: src-tauri/target/release/Jukebox
           - os: macos-15
+            name: Tauri Rust checks (macos-15)
+            phase: rust
+            cache_key: macos-rust
+          - os: macos-15
+            phase: bundle
+            cache_key: macos-stable-tmp
             executable: src-tauri/target/release/Jukebox
           - os: windows-latest
             name: Tauri Rust checks (windows-latest)
@@ -112,7 +121,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # The two Windows jobs save independent debug and release caches.
+          # Windows and macOS each have independent debug and release caches.
           key: ${{ matrix.cache_key }}
           workspaces: |
             src-tauri -> target
@@ -123,40 +132,41 @@ jobs:
         run: cargo fmt --all -- --check
         working-directory: src-tauri
       - name: Build embedded mobile Qwik assets
-        if: runner.os == 'Windows' && matrix.phase == 'rust'
+        if: matrix.phase == 'rust'
         run: npm run build.mobile
-      - name: Rust tests
-        if: runner.os == 'Windows' && matrix.phase == 'rust'
-        run: cargo test --locked
+      - name: Rust tests and lint
+        if: matrix.phase == 'rust'
+        shell: bash
         working-directory: src-tauri
-      - name: Rust lint
-        if: runner.os == 'Windows' && matrix.phase == 'rust'
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: src-tauri
-      - name: Tauri build (Ubuntu and macOS)
-        if: runner.os != 'Windows'
-        run: npm run tauri build -- --no-bundle
-      - name: Verify committed Tauri schemas against the macOS generator
-        if: runner.os == 'macOS'
-        run: git diff --exit-code HEAD -- src-tauri/gen/schemas
-      - name: Package and verify (Ubuntu and macOS)
-        if: runner.os != 'Windows'
         run: |
-          bundle_args=()
           rust_args=()
-          if [ "$RUNNER_OS" = Linux ]; then
-            bundle_args=(-- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}')
-          else
-            # Line tables preserve source locations in macOS CI test failures.
+          if [ "$RUNNER_OS" = macOS ]; then
             rust_args=(--config 'profile.dev.package.jukebox.debug="line-tables-only"')
           fi
-          npm run tauri bundle "${bundle_args[@]}" &
+          cargo test --locked "${rust_args[@]}"
+          cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
+      - name: Tauri build (Ubuntu and macOS)
+        if: runner.os != 'Windows' && matrix.phase != 'rust'
+        run: |
+          # The path remapper passes TMPDIR to rustc. Random macOS paths invalidate every crate.
+          if [ "$RUNNER_OS" = macOS ]; then export TMPDIR="$RUNNER_TEMP"; fi
+          npm run tauri build -- --no-bundle -- --locked
+      - name: Verify committed Tauri schemas against the macOS generator
+        if: runner.os == 'macOS' && matrix.phase == 'bundle'
+        run: git diff --exit-code HEAD -- src-tauri/gen/schemas
+      - name: Build macOS app and disk image
+        if: runner.os == 'macOS' && matrix.phase == 'bundle'
+        run: npm run tauri bundle -- --verbose --ci
+      - name: Package and verify (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          npm run tauri bundle -- --verbose --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
           bundle_pid=$!
           rust_status=0
           (
             cd src-tauri &&
-              cargo test --locked "${rust_args[@]}" &&
-              cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
+              cargo test --locked &&
+              cargo clippy --locked --all-targets -- -D warnings
           ) || rust_status=$?
           bundle_status=0
           wait "$bundle_pid" || bundle_status=$?
@@ -164,7 +174,8 @@ jobs:
           test "$bundle_status" -eq 0
       - name: Tauri build
         if: runner.os == 'Windows' && matrix.phase == 'bundle'
-        run: npm run tauri build
+        shell: bash
+        run: npm run tauri build -- -- --locked
       - name: Verify Windows installer
         if: runner.os == 'Windows' && matrix.phase != 'rust'
         shell: pwsh

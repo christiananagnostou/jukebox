@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 
-const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8')
+const main = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8')
 const handlers = main.match(/tauri::generate_handler!\[([^\]]+)\]/)?.[1]
 if (!handlers) throw new Error('Missing Tauri command registry.')
 const names = handlers

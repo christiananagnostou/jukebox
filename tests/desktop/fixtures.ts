@@ -12,6 +12,7 @@ type FixtureWindow = Window & {
   finishRouteCheck?: () => void
   finishCollectionCheck?: () => void
   finishPlaybackLookup?: () => void
+  finishQueueRestore?: () => void
   finishTrackDetails?: () => void
   finishSourceQuery?: () => void
   finishSourceDiscovery?: () => void
@@ -26,6 +27,7 @@ type DesktopFixtureOptions = {
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
   holdPlaybackLookup?: boolean
+  holdQueueRestore?: boolean
   holdTrackDetails?: boolean
   failTrackDetailsOnce?: boolean
   exposeSources?: boolean
@@ -499,6 +501,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               .map(providerTrack)
           }
           case 'get_playback_snapshot':
+            if (options.holdQueueRestore) {
+              options.holdQueueRestore = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishQueueRestore = resolve
+              })
+            }
             return { ...playback }
           case 'dispatch_playback_command': {
             const { command } = args.request as { command: PlaybackCommand }
@@ -1331,6 +1339,11 @@ export function finishCollectionCheck(page: Page) {
 export async function finishTrackDetails(page: Page) {
   await page.waitForFunction(() => Boolean((window as FixtureWindow).finishTrackDetails))
   await page.evaluate(() => (window as FixtureWindow).finishTrackDetails?.())
+}
+
+export async function finishQueueRestore(page: Page) {
+  await page.waitForFunction(() => Boolean((window as FixtureWindow).finishQueueRestore))
+  await page.evaluate(() => (window as FixtureWindow).finishQueueRestore?.())
 }
 
 export async function finishPlaybackLookup(page: Page) {

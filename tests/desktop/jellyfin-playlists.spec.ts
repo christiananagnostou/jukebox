@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { finishProviderPlaylists, finishSourceDiscovery, mockDesktop, recordedCalls } from './fixtures'
+import { finishProviderPlaylists, finishQueueRestore, finishSourceDiscovery, mockDesktop, recordedCalls } from './fixtures'
 
 const first = 'jf_aa10aa10aa10aa10_a1_0'
 const second = 'jf_aa10aa10aa10aa10_a1_1'
@@ -193,6 +193,29 @@ test('a slow earlier search cannot replace a newer playlist result and a failed 
   await expect(page.getByLabel('Playlists tools').getByText('1 playlist', { exact: true })).toBeVisible()
 })
 
+test('only the latest playlist selection starts when queue restoration finishes', async ({ page }) => {
+  await mockDesktop(page, {
+    exposeSources: true, mixedPlaylists: true, providerPlaylists: true, holdQueueRestore: true,
+  })
+  await page.goto('/playlists/')
+  await page.getByRole('button', { name: 'Evening mix', exact: true }).press('Enter')
+  const detail = page.getByRole('region', { name: 'Evening mix', exact: true })
+  const waiting = async () => (await recordedCalls(page)).filter(
+    ({ command, args }) => command === 'record_playback_client_event' && args.event === 'controller_unavailable'
+  ).length
+  await detail.getByRole('button', { name: 'Play Track 1 by Artist 1' }).first().press('Enter')
+  await expect.poll(waiting).toBe(1)
+  await detail.getByRole('button', { name: 'Play Track 2 by Artist 1' }).press('Enter')
+  await expect.poll(waiting).toBe(2)
+  await finishQueueRestore(page)
+  await expect(detail.locator('[data-playing="true"]')).toContainText('Track 2')
+  const plays = (await recordedCalls(page)).filter(({ command, args }) =>
+    command === 'dispatch_playback_command' &&
+    (args.request as { command: { type: string } }).command.type === 'replaceContext'
+  )
+  expect(plays).toHaveLength(1)
+})
+
 test('edits an original in place and preserves the selected occurrence and authored order', async ({ page }) => {
   await mockDesktop(page, {
     exposeSources: true,
@@ -204,15 +227,17 @@ test('edits an original in place and preserves the selected occurrence and autho
   await page.getByRole('button', { name: 'Evening mix', exact: true }).press('Enter')
   const detail = page.getByRole('region', { name: 'Evening mix', exact: true })
   await detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true }).press('Enter')
+  await expect(detail.locator('[data-playing="true"]')).toContainText('Track 2')
   await detail.getByRole('button', { name: 'Edit playlist', exact: true }).press('Enter')
-  await expect(detail.getByRole('button', { name: 'Add current track' })).toBeDisabled()
+  const add = detail.getByRole('button', { name: 'Add current track' })
+  await expect(add).toBeDisabled()
+  await expect(add).toHaveAttribute('title', 'This track is already in the playlist.')
   await detail.getByRole('button', { name: 'Move Track 1 up', exact: true }).last().press('Enter')
   await expect(detail.getByRole('status')).toHaveText('Saved on Jellyfin.')
   const remove = detail.getByRole('button', { name: 'Remove Track 2 from Evening mix', exact: true })
   await expect(remove).toBeEnabled()
   await remove.press('Enter')
   await expect(detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true })).toHaveCount(0)
-  const add = detail.getByRole('button', { name: 'Add current track' })
   await expect(add).toBeEnabled()
   await add.press('Enter')
   await expect(detail.getByRole('button', { name: 'Play Track 2 by Artist 1', exact: true })).toBeVisible()

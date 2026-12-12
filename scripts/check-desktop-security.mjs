@@ -4,7 +4,7 @@ const config = JSON.parse(await readFile(new URL('../src-tauri/tauri.conf.json',
 const capability = JSON.parse(
   await readFile(new URL('../src-tauri/capabilities/default.json', import.meta.url), 'utf8')
 )
-const main = await readFile(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8')
+const main = await readFile(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8')
 
 const failures = []
 const expectedPermissions = ['core:default', 'dialog:allow-message']

@@ -1,10 +1,12 @@
 import { build } from 'vite'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile, copyFile } from 'node:fs/promises'
+import { publishAssets } from './publish-assets.mjs'
 import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const output = resolve('.mobile-dist')
+const output = resolve('.mobile-build')
+const published = resolve('.mobile-dist')
 await build({ configFile: 'vite.mobile.config.ts' })
 await build({ configFile: 'vite.mobile.config.ts', build: { ssr: true } })
 const manifest = JSON.parse(await readFile(join(output, 'q-manifest.json'), 'utf8'))
@@ -14,7 +16,15 @@ await mkdir(join(output, 'build'), { recursive: true })
 // Keep the existing strict CSP: generated executable bootstrap scripts are same-origin files,
 // not an excuse to add unsafe-inline. Qwik's serialized JSON is inert data, not executable code.
 const scripts = []
-const html = result.html.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/g, (original, attributes, content) => {
+// One static Qwik container per document. Its random instance ID would
+// invalidate the service worker and Cargo's embedded assets on every build.
+const instance = result.html.match(/q:instance="([a-z0-9]+)"/)?.[1]
+const document = instance
+  ? result.html
+      .replace(`q:instance="${instance}"`, 'q:instance="mobile"')
+      .replaceAll(`qFuncs_${instance}`, 'qFuncs_mobile')
+  : result.html
+const html = document.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/g, (original, attributes, content) => {
   if (
     /\bsrc\s*=/.test(attributes) ||
     /type=["'](?:qwik\/json|application\/json)["']/.test(attributes) ||
@@ -62,4 +72,9 @@ await writeFile(
     `const BUILD_SHELL = ${JSON.stringify({ version: hash.digest('hex').slice(0, 16), paths })}`
   )
 )
-console.log(`Mobile Qwik shell built: ${paths.length} precached assets. No runtime Node server.`)
+const changed = await publishAssets(output, published)
+console.log(
+  changed
+    ? `Mobile Qwik shell built: ${paths.length} precached assets.`
+    : 'Mobile shell unchanged. Reusing embedded assets.'
+)
