@@ -5,7 +5,7 @@ set -euo pipefail
 # the AppDir. Index this runner's installed files once, only for this build.
 cache=$(mktemp -d)
 trap 'rm -rf "$cache"' EXIT
-export LC_ALL=C
+# A terminator distinguishes libfoo.so from libfoo.so.1 in fixed-string searches.
 dpkg-query -S '/*' | grep -F -e ': /usr/lib/' -e ": $PWD/" | sed 's/$/|/' > "$cache/owners"
 touch "$cache/queries" "$cache/replies"
 cat > "$cache/dpkg-query" <<'QUERY'
@@ -16,7 +16,7 @@ set -eu
 if [[ $# == 2 && $1 == -S && $2 =~ ^/[a-zA-Z0-9_./+-]+$ &&
       ( $2 == /usr/lib/* || $2 == "$BUNDLE_ROOT/"* ) ]]; then
   status=0
-  reply=$(grep -F -- ": $2|" "$OWNER_INDEX/owners") || status=$?
+  reply=$(LC_ALL=C grep -F -- ": $2|" "$OWNER_INDEX/owners") || status=$?
   if (( status <= 1 )) && [[ $reply != *$'\n'* ]]; then
     printf '%s\n' "$2" >> "$OWNER_INDEX/queries"
     if (( status == 1 )); then exit 1; fi
@@ -45,10 +45,12 @@ if (( ${#paths[@]} )); then
   sort -u "$cache/replies" > "$cache/observed"
   diff -u "$cache/expected" "$cache/observed"
   echo "Verified $(wc -l < "$cache/queries") ownership queries over ${#paths[@]} distinct paths."
+else
+  echo "::warning::No package ownership lookups used the index. Check whether linuxdeploy still needs it."
 fi
 
 root=src-tauri/target/release/bundle
-for pattern in deb/*.deb rpm/*.rpm appimage/*.AppImage; do
+for pattern in 'deb/*.deb' 'rpm/*.rpm' 'appimage/*.AppImage'; do
   files=("$root"/$pattern)
   [[ ${#files[@]} == 1 && -s ${files[0]} ]] || { echo "Expected one nonempty $pattern" >&2; exit 1; }
 done
