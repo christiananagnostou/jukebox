@@ -179,11 +179,7 @@ fn collect_directory(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
+    use tauri::async_runtime::block_on;
 
     #[test]
     fn cache_deduplicates_bytes_and_skips_oversized_images() {
@@ -211,7 +207,7 @@ mod tests {
 
     #[test]
     fn collection_preserves_references_and_skips_symlinks() {
-        run_async(async {
+        block_on(async {
             let directory = tempfile::tempdir().expect("create collection fixture");
             let root = directory.path().join("art");
             let cache = ArtworkCache::from_root(root.clone());
@@ -224,11 +220,7 @@ mod tests {
                 .expect("cache abandoned image")
                 .expect("abandoned path");
 
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open fixture database");
+            let pool = crate::database::empty_test_pool().await;
             sqlx::raw_sql(crate::database::INITIAL_SCHEMA)
                 .execute(&pool)
                 .await

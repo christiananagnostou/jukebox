@@ -1,6 +1,5 @@
 @import 'tailwindcss';
 @import './components/audio-sidebar/player.css';
-@config "../tailwind.config.js";
 
 .jellyfin-virtual-results {
   display: flex;
@@ -988,7 +987,6 @@ body {
   outline: 2px solid var(--app-focus-ring);
   outline-offset: -2px;
 }
-.songs-empty,
 .songs-preference-error {
   padding: 1rem;
   font-size: 0.875rem;
@@ -1013,13 +1011,11 @@ body {
 
 .focused-collection,
 .focused-collection-invalid {
-  --focused-accent-hover: #c1d5f5;
   --focused-accent-soft: rgb(124 147 191 / 8%);
   --focused-art-surface: #20212b;
   --focused-danger-border: #7f1d1d;
   --focused-danger-surface: #450a0a;
   --focused-danger-text: #fecaca;
-  --focused-divider: rgb(52 55 70 / 70%);
   --focused-muted: #64748b;
 }
 
@@ -2655,12 +2651,6 @@ select.app-form-control {
   color: var(--app-text-muted);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-}
-
-.playlist-primary-action {
-  border-color: var(--app-accent);
-  color: var(--app-accent-strong);
-  background: rgb(124 147 191 / 12%);
 }
 
 @media (max-width: 1050px) {

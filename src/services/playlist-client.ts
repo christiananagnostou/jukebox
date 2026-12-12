@@ -1,6 +1,8 @@
 import type { Song } from '~/App'
 import type { BuiltInCollectionKind } from '~/services/library-client'
 import { invoke } from '~/services/native-command'
+import { evictDistantPages, itemAt, pageRange } from '~/services/page-window'
+import { getErrorMessage } from '~/utils/Errors'
 
 export interface PlaylistSummary {
   matchingTracks?: number
@@ -84,9 +86,8 @@ export interface PlaylistCatalogState<Item, Metadata = never> {
   total: number
 }
 
-export const PLAYLIST_PAGE_SIZE = 50
+const PLAYLIST_PAGE_SIZE = 50
 export const PLAYLIST_ENTRY_PAGE_SIZE = 100
-export const MAX_RETAINED_PLAYLIST_PAGES = 5
 
 export type PlaylistPageFetcher = (
   query: PlaylistPageQuery & PlaylistListFilter
@@ -150,7 +151,9 @@ type ScopedPageFetcher<Item, Scope, Metadata> = (
   query: PlaylistPageQuery
 ) => Promise<PlaylistPage<Item, Metadata>>
 
-class BoundedPlaylistPager<Item, Scope, Metadata = never> {
+export abstract class BoundedPlaylistPager<Item, Scope, Metadata = never> {
+  protected readonly serializeQueries: boolean = false
+  protected readonly errorFallback?: string
   private generation = 0
   private lastEndPage = 0
   private lastStartPage = 0
@@ -164,7 +167,7 @@ class BoundedPlaylistPager<Item, Scope, Metadata = never> {
     private readonly fetchPage: ScopedPageFetcher<Item, Scope, Metadata>
   ) {}
 
-  protected resetScope(scope: Scope, scopeKey: string): Promise<void> {
+  protected resetScope(scope: Scope | undefined, scopeKey: string): Promise<void> {
     if (scopeKey === this.scopeKey && this.state.status !== 'error') return this.queue
     this.scope = scope
     this.scopeKey = scopeKey
@@ -188,8 +191,7 @@ class BoundedPlaylistPager<Item, Scope, Metadata = never> {
 
   ensureRange(startIndex: number, endIndex: number): Promise<void> {
     if (this.state.status === 'error' || endIndex < 0) return Promise.resolve()
-    const startPage = Math.max(0, Math.floor(startIndex / this.pageSize))
-    const endPage = Math.max(startPage, Math.floor(endIndex / this.pageSize))
+    const [startPage, endPage] = pageRange(startIndex, endIndex, this.pageSize)
     this.lastStartPage = startPage
     this.lastEndPage = endPage
     return this.enqueueRange(startPage, endPage, this.generation)
@@ -215,42 +217,32 @@ class BoundedPlaylistPager<Item, Scope, Metadata = never> {
           offset: pageIndex * this.pageSize,
         })
         if (generation !== this.generation) return
-        if (pageIndex === 0) this.state.metadata = page.metadata
+        if (pageIndex === 0 && ('metadata' in page || 'metadata' in this.state)) {
+          this.state.metadata = page.metadata
+        }
         this.state.pages[String(pageIndex)] = page.items
         this.state.total = page.total
       }
       if (generation !== this.generation) return
-      this.evictDistantPages(startPage, endPage)
+      evictDistantPages(this.state.pages, startPage, endPage)
       this.state.error = ''
       this.state.status = 'ready'
     } catch (error) {
       if (generation !== this.generation) return
-      this.state.error = playlistErrorMessage(error)
+      this.state.error = playlistErrorMessage(error, this.errorFallback)
       this.state.status = 'error'
     }
   }
 
   private beginQuery(): number {
     this.generation += 1
-    this.queue = Promise.resolve()
+    if (!this.serializeQueries) this.queue = Promise.resolve()
     this.state.error = ''
     this.state.pages = {}
-    this.state.metadata = undefined
+    if ('metadata' in this.state) this.state.metadata = undefined
     this.state.status = 'loading'
     this.state.total = 0
     return this.generation
-  }
-
-  private evictDistantPages(startPage: number, endPage: number): void {
-    const center = (startPage + endPage) / 2
-    const retained = Object.keys(this.state.pages)
-      .map(Number)
-      .sort((left, right) => Math.abs(left - center) - Math.abs(right - center))
-      .slice(0, MAX_RETAINED_PLAYLIST_PAGES)
-    const keep = new Set(retained.map(String))
-    for (const pageIndex of Object.keys(this.state.pages)) {
-      if (!keep.has(pageIndex)) delete this.state.pages[pageIndex]
-    }
   }
 }
 
@@ -283,15 +275,6 @@ export class PlaylistEntryPager extends BoundedPlaylistPager<
   }
 }
 
-function itemAt<Item>(
-  state: Pick<PlaylistCatalogState<Item>, 'pages'>,
-  index: number,
-  pageSize: number
-): Item | undefined {
-  const pageIndex = Math.floor(index / pageSize)
-  return state.pages[String(pageIndex)]?.[index % pageSize]
-}
-
 export function playlistAt(
   state: Pick<PlaylistCatalogState<PlaylistSummary>, 'pages'>,
   index: number
@@ -307,8 +290,5 @@ export function playlistErrorMessage(
   error: unknown,
   fallback = 'Jukebox could not load this part of the playlist.'
 ): string {
-  if (typeof error === 'object' && error && 'message' in error && typeof error.message === 'string') {
-    return error.message
-  }
-  return fallback
+  return getErrorMessage(error, fallback)
 }

@@ -91,9 +91,8 @@ export const jellyfinFavoriteRating = (id: string) =>
   readSession(() => invoke<Song['favorRating']>('get_jellyfin_favorite_rating', { id }))
 export const setJellyfinFavoriteRating = (id: string, rating: Song['favorRating']) =>
   readSession(() => invoke<void>('update_jellyfin_favorite_rating', { id, rating }))
-export const jellyfinQuery = (query: JellyfinQuery) =>
-  readSession(() => invoke<JellyfinPage>('jellyfin_query', { query }))
-export const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>
+const jellyfinQuery = (query: JellyfinQuery) => readSession(() => invoke<JellyfinPage>('jellyfin_query', { query }))
+const jellyfinCollection = ({ id, kind }: JellyfinDestination) =>
   readSession(() => invoke<JellyfinItem>('jellyfin_collection', { id, kind }))
 export function searchJellyfinPlaylistContents(q: string, playlistId?: string, sourceIds?: string[], revision = 0) {
   return readSession(() =>

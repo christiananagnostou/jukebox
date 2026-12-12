@@ -1,6 +1,6 @@
 import { invoke } from '~/services/native-command'
 
-export interface PlayHistoryItem {
+interface PlayHistoryItem {
   album: string
   artist: string
   availability: 'available' | 'unavailable' | 'missing' | 'unverified'

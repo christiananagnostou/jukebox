@@ -16,8 +16,6 @@ import {
   LibraryPager,
   librarySongAt,
   loadTrackSelection,
-  MAX_RETAINED_AGGREGATE_PAGES,
-  MAX_RETAINED_LIBRARY_PAGES,
   queryAlbums,
   queryArtists,
   queryFacets,
@@ -211,6 +209,17 @@ describe('LibraryPager', () => {
     expect(requests).toHaveLength(1)
   })
 
+  it('drops a cursor when its source page is evicted and keeps it for a resident neighbor', async () => {
+    const fetchPage = vi.fn(fixtureFetcher(10_000))
+    const pager = new LibraryPager(state(), fetchPage)
+    await pager.reset('', 'default')
+    await pager.ensureRange(500, 999)
+    await pager.ensureRange(1000, 1000)
+    expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: '1000', offset: undefined }))
+    await pager.ensureRange(100, 100)
+    expect(fetchPage).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: undefined, offset: 100 }))
+  })
+
   it('fetches only visible unloaded pages for arbitrary jumps and revisits', async () => {
     const total = 100_000
     const requests: string[] = []
@@ -225,7 +234,7 @@ describe('LibraryPager', () => {
       await pager.ensureRange(index, index)
       expect(requests.length - before).toBe(retained ? 0 : 1)
       expect(librarySongAt(catalog, index)?.id).toBe(String(index))
-      expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(MAX_RETAINED_LIBRARY_PAGES)
+      expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(5)
     }
     expect(requests[1]).toBe(':default:asc:99900')
   })
@@ -259,8 +268,8 @@ describe('LibraryPager', () => {
     await pager.reset('', 'default')
     await pager.ensureRange(700, 750)
 
-    expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(MAX_RETAINED_LIBRARY_PAGES)
-    expect(catalog.loadedSongCount).toBeLessThanOrEqual(MAX_RETAINED_LIBRARY_PAGES * LIBRARY_PAGE_SIZE)
+    expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(5)
+    expect(catalog.loadedSongCount).toBeLessThanOrEqual(5 * LIBRARY_PAGE_SIZE)
   })
 
   it('preserves exact drill-down filters when a catalog refresh reloads the pager', async () => {
@@ -435,10 +444,10 @@ describe('AggregatePager', () => {
     expect(aggregateItemAt(catalog, 750)).toBe(750)
     expect(Object.keys(catalog.pages)).toHaveLength(2)
 
-    for (let page = 1; page <= MAX_RETAINED_AGGREGATE_PAGES + 1; page += 1) {
+    for (let page = 1; page <= 6; page += 1) {
       await pager.ensureRange(page * AGGREGATE_PAGE_SIZE, page * AGGREGATE_PAGE_SIZE)
     }
-    expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(MAX_RETAINED_AGGREGATE_PAGES)
+    expect(Object.keys(catalog.pages).length).toBeLessThanOrEqual(5)
   })
 
   it('restarts at the first page when revisions change', async () => {

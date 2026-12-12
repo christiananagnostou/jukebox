@@ -1,7 +1,7 @@
 use super::query::{LibraryError, NormalizedTrackQuery, TrackQuery, MAX_PAGE_SIZE};
-use super::repository::{fts_expression, push_track_filters, FilterExclusion};
+use super::repository::{fts_expression, push_track_filters, read_revision, FilterExclusion};
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 
 const MAX_FACET_OFFSET: u32 = 100_000;
 
@@ -34,7 +34,7 @@ impl Default for FacetQuery {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct FacetItem {
     pub count: i64,
@@ -128,10 +128,7 @@ pub(crate) async fn load_facet_page(
     let sql = facet_sql(query.kind);
     let search = fts_expression(&query.filters.q);
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
-    let revision: i64 = sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| LibraryError::database())?;
+    let revision = read_revision(&mut transaction).await?;
 
     let mut count = QueryBuilder::<Sqlite>::new("SELECT COUNT(*) FROM (SELECT ");
     count.push(sql.group).push(" FROM songs");
@@ -165,8 +162,8 @@ pub(crate) async fn load_facet_page(
         .push_bind(i64::from(query.limit))
         .push(" OFFSET ")
         .push_bind(i64::from(query.offset));
-    let rows = page
-        .build()
+    let items = page
+        .build_query_as::<FacetItem>()
         .fetch_all(&mut *transaction)
         .await
         .map_err(|_| LibraryError::database())?;
@@ -175,15 +172,6 @@ pub(crate) async fn load_facet_page(
         .await
         .map_err(|_| LibraryError::database())?;
 
-    let items = rows
-        .into_iter()
-        .map(|row| {
-            Ok(FacetItem {
-                count: row.try_get("count").map_err(|_| LibraryError::database())?,
-                value: row.try_get("value").map_err(|_| LibraryError::database())?,
-            })
-        })
-        .collect::<Result<Vec<_>, LibraryError>>()?;
     Ok(FacetPage {
         items,
         revision,
@@ -195,18 +183,9 @@ pub(crate) async fn load_facet_page(
 mod tests {
     use super::super::query::TrackAvailability;
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn fixture() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open facet fixture");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate facet fixture");
+        let pool = crate::database::migrated_test_pool().await;
         for (id, title, genre, codec, date, favorite, availability) in [
             ("one", "One", "Ambient", "flac", "2024", 2, "available"),
             ("two", "Two", "ambient", "flac", "2024-08", 1, "available"),

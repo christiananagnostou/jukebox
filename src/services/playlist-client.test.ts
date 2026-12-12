@@ -12,7 +12,6 @@ import {
   isManualPlaylistKind,
   listPlaylistEntries,
   listPlaylists,
-  MAX_RETAINED_PLAYLIST_PAGES,
   movePlaylistEntry,
   playlistAt,
   PlaylistEntryPager,
@@ -131,7 +130,7 @@ describe('native playlist client', () => {
 
     expect(fetchPage.mock.calls[0]?.[0]).toEqual({ limit: 50, offset: 0 })
     expect(fetchPage).toHaveBeenLastCalledWith({ limit: 50, offset: 550 })
-    expect(Object.keys(state.pages)).toHaveLength(MAX_RETAINED_PLAYLIST_PAGES)
+    expect(Object.keys(state.pages)).toHaveLength(5)
     expect(state.status).toBe('ready')
     expect(state.total).toBe(10_000)
     expect(playlistAt(state, 250)?.id).toBe('playlist-250')

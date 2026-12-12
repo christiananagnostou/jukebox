@@ -35,7 +35,7 @@ interface PageMetadata {
 
 export type GroupedCatalogState = AggregateCatalogState<GroupItem, PageMetadata>
 
-export function reportedCatalogCount(
+function reportedCatalogCount(
   state: Pick<GroupedCatalogState, 'metadata' | 'status' | 'total' | 'indexing' | 'error'>,
   sources: MusicSourcesState
 ): number | undefined {

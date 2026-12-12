@@ -17,7 +17,7 @@ use crate::remote_access::RemoteTrackSummary;
 
 use super::music_identity::name_key;
 use super::query::SortDirection;
-use super::repository::{fts_expression, track_from_row};
+use super::repository::{fts_expression, read_revision, track_from_row};
 use super::{LibraryError, LibraryState, TrackSort, TrackSummary, MAX_PAGE_SIZE};
 use index::{Group, Index, Origin, Row};
 
@@ -259,12 +259,7 @@ async fn source_revision(
     sources: Option<&GroupCatalogAccess>,
 ) -> Result<Revision, LibraryError> {
     let local = if local {
-        Some(
-            sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(|_| LibraryError::database())?,
-        )
+        Some(read_revision(connection).await?)
     } else {
         None
     };

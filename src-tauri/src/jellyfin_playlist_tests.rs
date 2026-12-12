@@ -653,11 +653,7 @@ async fn seed_membership(
 
 #[tokio::test]
 async fn sparse_playlist_search_returns_only_matching_or_unindexed_members_of_selected_roots() {
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let pool = crate::database::empty_test_pool().await;
     let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
     for root in ["root_a", "root_b"] {
         seed_membership(
@@ -696,11 +692,7 @@ async fn sparse_playlist_search_returns_only_matching_or_unindexed_members_of_se
 async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_request_count() {
     let (mut state, session, fixture, task) = fixture().await;
     fixture.large_manifests.store(true, Ordering::SeqCst);
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let pool = crate::database::empty_test_pool().await;
     let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
     state.catalog = Some(catalog.clone());
     for indexed in [false, true] {
@@ -770,11 +762,7 @@ async fn playlist_index_verifies_overlapping_large_manifests_with_a_bounded_requ
 async fn large_indexed_file_playlist_returns_the_order_and_only_the_visible_metadata() {
     let (mut state, session, fixture, task) = fixture().await;
     fixture.large_manifests.store(true, Ordering::SeqCst);
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let pool = crate::database::empty_test_pool().await;
     let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
     let ids = (0..2048).map(|i| format!("{i:08x}")).collect::<Vec<_>>();
     seed_membership(
@@ -854,11 +842,7 @@ async fn large_indexed_file_playlist_returns_the_order_and_only_the_visible_meta
 #[tokio::test]
 async fn playlist_index_uses_only_active_music_tracks_from_the_current_accounts_visible_roots() {
     let (mut state, session, fixture, task) = fixture().await;
-    let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect("sqlite::memory:")
-        .await
-        .unwrap();
+    let pool = crate::database::empty_test_pool().await;
     let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool.clone()));
     let source = session.source_id("a1");
     seed_membership(&pool, &catalog, &source, &["aa".into()], "tracks", true).await;
@@ -1028,11 +1012,7 @@ fn account_playlist_index_pages_only_verified_music_even_without_a_playlists_vie
 fn copy_revalidates_before_writing_and_preserves_distinct_occurrences() {
     tauri::async_runtime::block_on(async {
         let (mut jellyfin, session, fixture, task) = fixture().await;
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
+        let pool = crate::database::empty_test_pool().await;
         let library = crate::library::LibraryState::from_pool(pool.clone());
         let original_id = id(&session, "e1");
         let snapshot = serde_json::to_value(

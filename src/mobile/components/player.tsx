@@ -61,7 +61,7 @@ export const MiniPlayer = component$(() => {
   )
 })
 
-export const Queue = component$<{ queueRef: Signal<HTMLDetailsElement | undefined> }>(({ queueRef }) => {
+const Queue = component$<{ queueRef: Signal<HTMLDetailsElement | undefined> }>(({ queueRef }) => {
   const { player, runtime } = useContext(MobileContext)
   const start = player.queue.currentIndex ?? 0
   return (

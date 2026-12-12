@@ -577,18 +577,9 @@ impl PlayHistoryService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn service() -> (SqlitePool, PlayHistoryService) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open history fixture");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate history fixture");
+        let pool = crate::database::migrated_test_pool().await;
         sqlx::query(
             "INSERT INTO songs (
                id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,

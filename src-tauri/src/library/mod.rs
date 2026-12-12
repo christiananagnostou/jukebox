@@ -696,17 +696,34 @@ pub async fn set_library_root_enabled(
 }
 
 #[cfg(test)]
+fn write_wav(path: &std::path::Path, samples: &[u8]) {
+    let data_length = samples.len() as u32;
+    let riff_length = 36 + data_length;
+    let mut bytes = Vec::with_capacity(44 + samples.len());
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&riff_length.to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&8_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&8_000_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&8_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_length.to_le_bytes());
+    bytes.extend_from_slice(samples);
+    std::fs::write(path, bytes).expect("write wav fixture");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn shared_library_state_initializes_a_new_database_once() {
         tauri::async_runtime::block_on(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open fixture database");
+            let pool = crate::database::empty_test_pool().await;
             let state = LibraryState::from_pool(pool.clone());
 
             let first = state

@@ -3,7 +3,7 @@ import { Link } from '@builder.io/qwik-city'
 
 import { libraryDestinationHref, type LibraryDestination } from '~/services/library-destination'
 
-export interface MetadataLinkProps {
+interface MetadataLinkProps {
   ariaLabel?: string
   class?: string
   destination: LibraryDestination

@@ -151,14 +151,9 @@ mod tests {
     use super::*;
     use crate::database::PLAYBACK_SESSION_SCHEMA;
     use serde_json::json;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn repository() -> (SqlitePool, PlaybackRepository) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open playback fixture");
+        let pool = crate::database::empty_test_pool().await;
         sqlx::raw_sql(PLAYBACK_SESSION_SCHEMA)
             .execute(&pool)
             .await

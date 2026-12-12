@@ -8,7 +8,6 @@ import {
   applyM3uImport,
   discardM3uImport,
   listM3uImportIssues,
-  MAX_RETAINED_M3U_ISSUE_PAGES,
   m3uIssueAt,
   type M3uImportIssue,
   M3uImportLease,
@@ -89,7 +88,7 @@ describe('native M3U client', () => {
     await pager.ensureRange(0, 799)
 
     expect(fetchPage).toHaveBeenLastCalledWith('token-one', { limit: 100, offset: 700 })
-    expect(Object.keys(state.pages)).toHaveLength(MAX_RETAINED_M3U_ISSUE_PAGES)
+    expect(Object.keys(state.pages)).toHaveLength(5)
     expect(m3uIssueAt(state, 300)?.line).toBe(301)
   })
 
@@ -108,11 +107,27 @@ describe('native M3U client', () => {
     const first = pager.reset('token-one')
     await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledWith('token-one', { limit: 100, offset: 0 }))
     const second = pager.reset('token-two')
+    await Promise.resolve()
+    expect(fetchPage).toHaveBeenCalledTimes(1)
     finishFirst?.({ items: [issue(1)], total: 1 })
     await Promise.all([first, second])
 
     expect(fetchPage).toHaveBeenLastCalledWith('token-two', { limit: 100, offset: 0 })
     expect(state.pages['0']?.[0]?.line).toBe(2)
+  })
+
+  it('skips empty tokens and retains the import-specific fallback after a failure', async () => {
+    const state = catalogState()
+    const fetchPage = vi.fn().mockRejectedValue('private path')
+    const pager = new M3uIssuePager(state, fetchPage)
+    await pager.reset('')
+    await pager.reset('token')
+    expect(state.error).toBe('Jukebox could not load the playlist import review.')
+    pager.clear()
+    await pager.reload()
+    await pager.ensureRange(0, 99)
+    expect(fetchPage).toHaveBeenCalledTimes(1)
+    expect(state).toEqual(catalogState())
   })
 
   it('reloads the visible issue page and reports path-free failures', async () => {

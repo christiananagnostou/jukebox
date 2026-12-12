@@ -13,12 +13,7 @@ import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
 import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
 import { useMusicSources } from '~/hooks/useMusicSources'
 import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
-import {
-  applySettingsBootstrap,
-  DEFAULT_SETTINGS,
-  SETTINGS_BOOTSTRAP_ERROR_MESSAGE,
-  SETTINGS_SAVE_ERROR_MESSAGE,
-} from '~/services/bootstrap'
+import { DEFAULT_SETTINGS, loadSettings, SETTINGS_SAVE_ERROR_MESSAGE } from '~/services/bootstrap'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
 import { createMusicSources } from '~/services/music-sources'
 import { invoke } from '~/services/native-command'
@@ -42,18 +37,8 @@ export default component$(() => {
       catalogSearch: '',
       searchTerms: {},
       pendingSearches: {},
-      settings: {
-        closeOnX: false,
-        musicFolder: '',
-        remoteAccessEnabled: false,
-        collapseDuplicateCopies: true,
-      },
-      bootstrap: {
-        libraryStatus: 'loading',
-        libraryError: '',
-        settingsWarning: '',
-        settingsReady: false,
-      },
+      settings: { ...DEFAULT_SETTINGS },
+      bootstrap: { settingsWarning: '', settingsReady: false },
       sync: {
         status: 'idle',
         processed: 0,
@@ -109,17 +94,9 @@ export default component$(() => {
   useKeyboardShortcuts(store, storeActions)
 
   useVisibleTask$(async () => {
-    try {
-      const snapshot = await invoke<SettingsSnapshot>('get_settings')
-      store.settings = snapshot.settings
-      applySettingsBootstrap(store.bootstrap, {
-        settings: snapshot.settings,
-        warning: snapshot.warning?.message || '',
-      })
-    } catch {
-      store.settings = { ...DEFAULT_SETTINGS }
-      store.bootstrap.settingsWarning = SETTINGS_BOOTSTRAP_ERROR_MESSAGE
-    }
+    const { settings, warning } = await loadSettings()
+    store.settings = settings
+    store.bootstrap.settingsWarning = warning
 
     if (!store.bootstrap.settingsWarning && !store.settings.musicFolder) {
       const musicFolder = await audioDir().catch(() => '')

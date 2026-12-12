@@ -915,7 +915,7 @@ impl JellyfinState {
         let client = http_client()?;
         let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(|_| JellyfinError::unavailable())?;
-        let namespace = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let namespace = hex::encode(bytes);
         let authorization = AUTH.replace("jukebox-music", &format!("jukebox-{namespace}"));
         let auth: Authentication = json(
             client

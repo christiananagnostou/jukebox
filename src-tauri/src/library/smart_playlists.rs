@@ -4,7 +4,7 @@ use super::playlists::{
     PlaylistMutation, PlaylistSummary,
 };
 use super::query::{LibraryError, MAX_PAGE_SIZE};
-use super::repository::{fts_expression, track_from_row};
+use super::repository::{fts_expression, read_revision, track_from_row};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 
@@ -608,11 +608,7 @@ async fn evaluate_rules(
     rule_json: &str,
     query: NormalizedPage,
 ) -> Result<SmartPlaylistPage, LibraryError> {
-    let catalog_revision: i64 =
-        sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|_| LibraryError::database())?;
+    let catalog_revision: i64 = read_revision(&mut transaction).await?;
     let (last_history_id, completed_plays): (i64, i64) = sqlx::query_as(
         "SELECT COALESCE(MAX(id), 0), COALESCE(SUM(completed), 0) FROM play_history",
     )
@@ -1011,14 +1007,9 @@ fn push_order(
 mod tests {
     use super::*;
     use crate::database::NATIVE_MIGRATOR;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     async fn fixture() -> SqlitePool {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open smart playlist fixture");
+        let pool = crate::database::empty_test_pool().await;
         sqlx::query("PRAGMA foreign_keys = ON")
             .execute(&pool)
             .await

@@ -1,5 +1,5 @@
 use super::query::{validate_relative_path, LibraryError, SortDirection, MAX_PAGE_SIZE};
-use super::repository::fts_expression;
+use super::repository::{fts_expression, read_revision};
 use serde::{Deserialize, Serialize};
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::path::Path;
@@ -180,10 +180,7 @@ pub(crate) async fn load_storage_page(
 ) -> Result<StoragePage, LibraryError> {
     let query = query.normalize()?;
     let mut transaction = pool.begin().await.map_err(|_| LibraryError::database())?;
-    let revision: i64 = sqlx::query_scalar("SELECT revision FROM catalog_meta WHERE id = 1")
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| LibraryError::database())?;
+    let revision = read_revision(&mut transaction).await?;
 
     let (items, total) = match query.root_id {
         None => load_roots(&mut transaction, &query).await?,
@@ -218,17 +215,11 @@ pub(crate) async fn rebuild_storage_index(
     Ok(())
 }
 
-async fn load_roots(
+async fn fetch_storage_rows(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    mut page: QueryBuilder<'_, Sqlite>,
     query: &NormalizedStorageQuery,
-) -> Result<(Vec<StorageNode>, i64), LibraryError> {
-    let search = fts_expression(&query.q);
-    let mut page = QueryBuilder::<Sqlite>::new("WITH root_nodes AS (");
-    push_root_nodes(&mut page, search.as_deref());
-    page.push(") SELECT root_id, display_path, track_count, COUNT(*) OVER() AS total FROM root_nodes ORDER BY display_path COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
-    page.push(", display_path COLLATE BINARY");
-    push_direction(&mut page, query.direction);
+) -> Result<(Vec<sqlx::sqlite::SqliteRow>, i64), LibraryError> {
     page.push(" LIMIT ").push_bind(i64::from(query.limit));
     page.push(" OFFSET ").push_bind(i64::from(query.offset));
     let rows = page
@@ -241,6 +232,21 @@ async fn load_roots(
         .map(|row| row.try_get("total").map_err(|_| LibraryError::database()))
         .transpose()?
         .unwrap_or(0);
+    Ok((rows, total))
+}
+
+async fn load_roots(
+    transaction: &mut sqlx::Transaction<'_, Sqlite>,
+    query: &NormalizedStorageQuery,
+) -> Result<(Vec<StorageNode>, i64), LibraryError> {
+    let search = fts_expression(&query.q);
+    let mut page = QueryBuilder::<Sqlite>::new("WITH root_nodes AS (");
+    push_root_nodes(&mut page, search.as_deref());
+    page.push(") SELECT root_id, display_path, track_count, COUNT(*) OVER() AS total FROM root_nodes ORDER BY display_path COLLATE NOCASE");
+    page.push(query.direction.sql());
+    page.push(", display_path COLLATE BINARY");
+    page.push(query.direction.sql());
+    let (rows, total) = fetch_storage_rows(transaction, page, query).await?;
     let items = rows
         .iter()
         .map(|row| {
@@ -299,21 +305,10 @@ async fn load_imported_tracks(
     );
     push_search_condition(&mut page, search.as_deref());
     page.push(" ORDER BY file COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
+    page.push(query.direction.sql());
     page.push(", id COLLATE BINARY");
-    push_direction(&mut page, query.direction);
-    page.push(" LIMIT ").push_bind(i64::from(query.limit));
-    page.push(" OFFSET ").push_bind(i64::from(query.offset));
-    let rows = page
-        .build()
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(|_| LibraryError::database())?;
-    let total = rows
-        .first()
-        .map(|row| row.try_get("total").map_err(|_| LibraryError::database()))
-        .transpose()?
-        .unwrap_or(0);
+    page.push(query.direction.sql());
+    let (rows, total) = fetch_storage_rows(transaction, page, query).await?;
     let items = rows
         .iter()
         .map(|row| {
@@ -340,27 +335,24 @@ async fn load_children(
     query: &NormalizedStorageQuery,
 ) -> Result<(Vec<StorageNode>, i64), LibraryError> {
     let search = fts_expression(&query.q);
-    if search.is_none() {
-        return load_indexed_children(transaction, root_id, query).await;
-    }
     let mut page = QueryBuilder::<Sqlite>::new("");
-    push_child_ctes(&mut page, root_id, &query.parent, search.as_deref());
-    page.push(" SELECT name, kind, track_count, song_id, COUNT(*) OVER() AS total FROM nodes ORDER BY CASE kind WHEN 'directory' THEN 0 ELSE 1 END, name COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
+    if search.is_some() {
+        push_child_ctes(&mut page, root_id, &query.parent, search.as_deref());
+        page.push(" SELECT name, kind, track_count, song_id, COUNT(*) OVER() AS total FROM nodes");
+    } else {
+        page.push(
+            "SELECT relative_path, name, kind, song_id, track_count, COUNT(*) OVER() AS total
+         FROM library_storage_nodes WHERE root_id = ",
+        )
+        .push_bind(root_id)
+        .push(" AND parent_path = ")
+        .push_bind(query.parent.clone());
+    }
+    page.push(" ORDER BY CASE kind WHEN 'directory' THEN 0 ELSE 1 END, name COLLATE NOCASE");
+    page.push(query.direction.sql());
     page.push(", name COLLATE BINARY");
-    push_direction(&mut page, query.direction);
-    page.push(" LIMIT ").push_bind(i64::from(query.limit));
-    page.push(" OFFSET ").push_bind(i64::from(query.offset));
-    let rows = page
-        .build()
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(|_| LibraryError::database())?;
-    let total = rows
-        .first()
-        .map(|row| row.try_get("total").map_err(|_| LibraryError::database()))
-        .transpose()?
-        .unwrap_or(0);
+    page.push(query.direction.sql());
+    let (rows, total) = fetch_storage_rows(transaction, page, query).await?;
     let items = rows
         .iter()
         .map(|row| {
@@ -376,7 +368,10 @@ async fn load_children(
                 "track" => StorageNodeKind::Track,
                 _ => return Err(LibraryError::database()),
             };
-            let relative_path = if query.parent.is_empty() {
+            let relative_path = if search.is_none() {
+                row.try_get("relative_path")
+                    .map_err(|_| LibraryError::database())?
+            } else if query.parent.is_empty() {
                 name.clone()
             } else {
                 format!("{}/{}", query.parent, name)
@@ -386,66 +381,6 @@ async fn load_children(
                 kind,
                 name,
                 relative_path,
-                root_id,
-                song_id: row
-                    .try_get("song_id")
-                    .map_err(|_| LibraryError::database())?,
-                track_count: row
-                    .try_get("track_count")
-                    .map_err(|_| LibraryError::database())?,
-            })
-        })
-        .collect::<Result<Vec<_>, LibraryError>>()?;
-    Ok((items, total))
-}
-
-async fn load_indexed_children(
-    transaction: &mut sqlx::Transaction<'_, Sqlite>,
-    root_id: i64,
-    query: &NormalizedStorageQuery,
-) -> Result<(Vec<StorageNode>, i64), LibraryError> {
-    let mut page = QueryBuilder::<Sqlite>::new(
-        "SELECT relative_path, name, kind, song_id, track_count, COUNT(*) OVER() AS total
-         FROM library_storage_nodes WHERE root_id = ",
-    );
-    page.push_bind(root_id)
-        .push(" AND parent_path = ")
-        .push_bind(query.parent.clone())
-        .push(" ORDER BY CASE kind WHEN 'directory' THEN 0 ELSE 1 END, name COLLATE NOCASE");
-    push_direction(&mut page, query.direction);
-    page.push(", name COLLATE BINARY");
-    push_direction(&mut page, query.direction);
-    page.push(" LIMIT ").push_bind(i64::from(query.limit));
-    page.push(" OFFSET ").push_bind(i64::from(query.offset));
-    let rows = page
-        .build()
-        .fetch_all(&mut **transaction)
-        .await
-        .map_err(|_| LibraryError::database())?;
-    let total = rows
-        .first()
-        .map(|row| row.try_get("total").map_err(|_| LibraryError::database()))
-        .transpose()?
-        .unwrap_or(0);
-    let items = rows
-        .iter()
-        .map(|row| {
-            let kind = match row
-                .try_get::<String, _>("kind")
-                .map_err(|_| LibraryError::database())?
-                .as_str()
-            {
-                "directory" => StorageNodeKind::Directory,
-                "track" => StorageNodeKind::Track,
-                _ => return Err(LibraryError::database()),
-            };
-            Ok(StorageNode {
-                display_path: String::new(),
-                kind,
-                name: row.try_get("name").map_err(|_| LibraryError::database())?,
-                relative_path: row
-                    .try_get("relative_path")
-                    .map_err(|_| LibraryError::database())?,
                 root_id,
                 song_id: row
                     .try_get("song_id")
@@ -509,33 +444,14 @@ fn push_search_condition(builder: &mut QueryBuilder<'_, Sqlite>, search: Option<
     }
 }
 
-fn push_direction(builder: &mut QueryBuilder<'_, Sqlite>, direction: SortDirection) {
-    builder.push(match direction {
-        SortDirection::Asc => " ASC",
-        SortDirection::Desc => " DESC",
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::{LibraryRepository, TrackQuery};
-    use sqlx::sqlite::SqlitePoolOptions;
-
-    fn run_async<T>(future: impl std::future::Future<Output = T>) -> T {
-        tauri::async_runtime::block_on(future)
-    }
+    use tauri::async_runtime::block_on;
 
     async fn fixture() -> (SqlitePool, i64, i64) {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .expect("open storage fixture");
-        crate::database::NATIVE_MIGRATOR
-            .run(&pool)
-            .await
-            .expect("migrate storage fixture");
+        let pool = crate::database::migrated_test_pool().await;
         let first_root: i64 = sqlx::query_scalar(
             "INSERT INTO library_roots (path, canonical_path) VALUES ('/library-one', '/library-one') RETURNING id",
         )
@@ -600,7 +516,7 @@ mod tests {
 
     #[test]
     fn root_and_child_pages_are_grouped_bounded_and_revision_aware() {
-        run_async(async {
+        block_on(async {
             let (pool, first_root, _) = fixture().await;
             let roots = load_storage_page(
                 &pool,
@@ -661,7 +577,7 @@ mod tests {
 
     #[test]
     fn search_paging_direction_and_imported_tracks_preserve_the_contract() {
-        run_async(async {
+        block_on(async {
             let (pool, first_root, _) = fixture().await;
             let roots = load_storage_page(
                 &pool,
@@ -728,7 +644,7 @@ mod tests {
 
     #[test]
     fn storage_selection_filters_native_subtrees_and_imported_ids() {
-        run_async(async {
+        block_on(async {
             let (pool, first_root, _) = fixture().await;
             let repository = LibraryRepository::new(pool);
             let album = repository
@@ -760,7 +676,7 @@ mod tests {
 
     #[test]
     fn invalid_storage_queries_fail_before_database_work() {
-        run_async(async {
+        block_on(async {
             let (pool, _, _) = fixture().await;
             for query in [
                 StorageQuery {
@@ -795,12 +711,8 @@ mod tests {
 
     #[test]
     fn storage_schema_backfills_existing_native_paths_and_parent_queries_use_the_index() {
-        run_async(async {
-            let pool = SqlitePoolOptions::new()
-                .max_connections(1)
-                .connect("sqlite::memory:")
-                .await
-                .expect("open pre-storage fixture");
+        block_on(async {
+            let pool = crate::database::empty_test_pool().await;
             for schema in [
                 crate::database::INITIAL_SCHEMA,
                 crate::database::CATALOG_QUERY_SCHEMA,

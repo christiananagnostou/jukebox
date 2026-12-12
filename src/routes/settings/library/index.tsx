@@ -234,11 +234,6 @@ export default component$(() => {
             {store.sync.message}
           </p>
         )}
-        {store.bootstrap.libraryError && (
-          <p class="settings-message" data-tone="error" role="alert">
-            {store.bootstrap.libraryError} <Link href="/settings/privacy/">Open diagnostics</Link>
-          </p>
-        )}
         {state.error && (
           <p class="settings-message" data-tone="error" role="alert">
             {state.error}
