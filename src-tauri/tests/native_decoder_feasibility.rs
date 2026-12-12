@@ -175,9 +175,26 @@ fn pcm_wav(left: i16, right: i16, frames: usize) -> Vec<u8> {
 fn decodes_every_supported_codec_through_bounded_output_chunks() -> TestResult<()> {
     for (label, extension, bytes) in CODEC_FIXTURES {
         let mut session = open_decoder(bytes, extension)?;
-        let summary = decode_to_sink(&mut session, |_| {})?;
+        // Measure the generator's 440 Hz tone independently of codec delay and padding.
+        let step = std::f64::consts::TAU * 440.0 / f64::from(SAMPLE_RATE);
+        let mut frame = 0;
+        let mut tone = [(0.0, 0.0); CHANNELS];
+        let summary = decode_to_sink(&mut session, |chunk| {
+            for samples in chunk.chunks_exact(CHANNELS) {
+                let (sin, cos) = (step * f64::from(frame)).sin_cos();
+                for ((x, y), &sample) in tone.iter_mut().zip(samples) {
+                    *x += f64::from(sample) * sin;
+                    *y += f64::from(sample) * cos;
+                }
+                frame += 1;
+            }
+        })?;
         assert_eq!(summary.sample_rate, SAMPLE_RATE, "{label} sample rate");
         assert_eq!(summary.channels, CHANNELS, "{label} channel count");
+        for (x, y) in tone {
+            let amplitude = 2.0 * x.hypot(y) / f64::from(frame);
+            assert!(amplitude > 0.05, "{label} missing 440 Hz tone: {amplitude}");
+        }
         assert!(
             summary.frames >= FIXTURE_FRAMES,
             "{label} decoded too few frames: {summary:?}"

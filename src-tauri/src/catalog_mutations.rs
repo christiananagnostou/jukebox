@@ -646,6 +646,12 @@ mod tests {
                 .expect("abandoned artwork path");
             let library = LibraryState::from_pool_with_artwork_root(pool.clone(), artwork_root);
             let mut songs = vec![song(1), song(2)];
+            let music = tempfile::tempdir().unwrap();
+            for song in &mut songs {
+                let file = music.path().join(&song.file);
+                std::fs::write(&file, &song.id).unwrap();
+                song.path = file.to_string_lossy().into_owned();
+            }
             songs[0].visuals_path = referenced_artwork.to_string_lossy().into_owned();
 
             library
@@ -676,6 +682,9 @@ mod tests {
                 .expect("clear through managed state");
             assert_eq!(song_count(&pool).await, 0);
             assert!(!referenced_artwork.exists());
+            for song in songs {
+                assert_eq!(std::fs::read_to_string(song.path).unwrap(), song.id);
+            }
         });
     }
 

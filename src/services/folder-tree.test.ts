@@ -34,6 +34,51 @@ function fixture(query: StorageQuery, revision = 1) {
 }
 
 describe('lazy folder tree', () => {
+  it('renders deep expanded chains without using the call stack and unwinds pending page rows', () => {
+    const state = createFolderTree()
+    let key = folderKey(null)
+    const depth = 20_000
+    for (let i = 0; i < depth; i++) {
+      const node = { ...ALBUMS, relativePath: String(i) }
+      state.branches[key] = { items: [node], total: i ? 1 : 2, loading: false, error: '' }
+      key = folderKey(node)
+      state.expanded[key] = true
+    }
+    state.branches[key] = { items: [], total: 0, loading: false, error: '' }
+
+    const rows = visibleFolderRows(state)
+    expect(rows).toHaveLength(depth + 2)
+    expect(rows[depth]).toMatchObject({ type: 'empty', depth: depth + 1 })
+    expect(rows.at(-1)).toMatchObject({ type: 'more', parent: null, depth: 1 })
+    expect(moveFolderSelection(rows, depth - 1, 1)).toBe(depth + 1)
+  })
+
+  it('skips cycles by folder identity on the current path only, preserving sibling indices', () => {
+    const state = createFolderTree()
+    const other = { ...ROOT, rootId: 5 }
+    const track: StorageNode = { ...ALBUMS, kind: 'track', songId: 'track' }
+    const expand = (parent: StorageNode | null, ...items: StorageNode[]) => {
+      const key = folderKey(parent)
+      if (parent) state.expanded[key] = true
+      state.branches[key] = { items, total: items.length, loading: false, error: '' }
+    }
+    expand(null, ROOT, other)
+    expand(ROOT, { ...ROOT }, ALBUMS)
+    expand(other, ALBUMS)
+    expand(ALBUMS, { ...ROOT }, track)
+
+    const rows = visibleFolderRows(state)
+    expect(rows.map((row) => row.type === 'node' && [row.node, row.depth, row.index])).toEqual([
+      [ROOT, 1, 0],
+      [ALBUMS, 2, 1],
+      [track, 3, 1],
+      [other, 1, 1],
+      [ALBUMS, 2, 0],
+      [ROOT, 3, 0],
+      [track, 3, 1],
+    ])
+  })
+
   it('opens in place, pages only the requested branch, and reopens cached branches', async () => {
     const fetch = vi.fn(async (query: StorageQuery) => fixture(query))
     const tree = new FolderTree(createFolderTree(), fetch)

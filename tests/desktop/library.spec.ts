@@ -82,9 +82,13 @@ test('library pages share a recessed canvas and built-in playlist rows fill thei
   await page.getByText('Built-in playlists', { exact: true }).click()
   await expect(row).not.toBeVisible()
 
-  for (const name of ['Songs', 'Albums', 'Artists', 'Folders', 'Import music']) {
+  const main = page.getByRole('main')
+  for (const name of ['Songs', 'Albums', 'Artists', 'Folders', 'Import music', 'Listen', 'Playlists']) {
     await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name, exact: true }).click()
-    await expect(page.getByRole('heading', { name, exact: true, level: 1 })).toBeVisible()
+    const toolbar = main.getByLabel(`${name} tools`, { exact: true })
+    await expect(toolbar.getByRole('heading', { name, exact: true, level: 1 })).toBeVisible()
+    await expect(main.getByRole('heading', { level: 1 })).toHaveCount(1)
+    expect(Math.abs((await toolbar.boundingBox())!.y - (await main.boundingBox())!.y)).toBeLessThanOrEqual(1)
     await expect(page.locator('.app-main')).toHaveCSS('background-color', 'rgb(17, 17, 25)')
     await expect(page.locator('.app-navigation')).toHaveCSS('background-color', 'rgb(23, 23, 31)')
   }
