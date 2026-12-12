@@ -160,9 +160,7 @@ jobs:
       - name: Package and verify (Ubuntu)
         if: runner.os == 'Linux'
         run: |
-          # Use faster compression only for the disposable CI AppImage.
-          export LDAI_COMP=gzip
-          npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
+          npm run tauri bundle -- --verbose --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
           bundle_pid=$!
           rust_status=0
           (
