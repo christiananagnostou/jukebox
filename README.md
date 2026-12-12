@@ -19,7 +19,7 @@ Jukebox is a compact desktop music player for local libraries. It is built with 
 
 ## Platform status
 
-Every PR runs unit tests, static checks, production builds and the full Chromium and WebKit suites. UI-only PRs defer native packaging and Rust checks to the master build. Native, dependency, configuration and workflow changes run those checks on Windows x64, macOS and Ubuntu before merge as well. Windows CI produces at least one MSI or NSIS installer and scans the raw executable plus bundle files for build-machine paths. Compressed installer payloads are not recursively unpacked, so signed installer launch tests remain part of the release roadmap.
+Every PR runs unit tests, static checks, production builds and the full Chromium and WebKit suites. UI-only PRs defer native packaging and Rust checks to the master build. Native, dependency, configuration and workflow changes run those checks on Windows x64, macOS and Ubuntu before merge as well. Windows CI verifies both MSI and NSIS installers and scans the raw executable plus bundle files for build-machine paths. Compressed installer payloads are not recursively unpacked, so signed installer launch tests remain part of the release roadmap.
 
 Published installers are not yet signed, notarized, or delivered through an automatic updater.
 
