@@ -80,6 +80,11 @@ jobs:
           - os: ubuntu-latest
             executable: src-tauri/target/release/Jukebox
           - os: macos-15
+            name: Tauri Rust checks (macos-15)
+            phase: rust
+            cache_key: macos-rust
+          - os: macos-15
+            phase: bundle
             cache_key: macos-stable-tmp
             executable: src-tauri/target/release/Jukebox
           - os: windows-latest
@@ -116,7 +121,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          # The two Windows jobs save independent debug and release caches.
+          # Windows and macOS each have independent debug and release caches.
           key: ${{ matrix.cache_key }}
           workspaces: |
             src-tauri -> target
@@ -127,45 +132,43 @@ jobs:
         run: cargo fmt --all -- --check
         working-directory: src-tauri
       - name: Build embedded mobile Qwik assets
-        if: runner.os == 'Windows' && matrix.phase == 'rust'
+        if: matrix.phase == 'rust'
         run: npm run build.mobile
-      - name: Rust tests
-        if: runner.os == 'Windows' && matrix.phase == 'rust'
-        run: cargo test --locked
+      - name: Rust tests and lint
+        if: matrix.phase == 'rust'
+        shell: bash
         working-directory: src-tauri
-      - name: Rust lint
-        if: runner.os == 'Windows' && matrix.phase == 'rust'
-        run: cargo clippy --locked --all-targets -- -D warnings
-        working-directory: src-tauri
+        run: |
+          rust_args=()
+          if [ "$RUNNER_OS" = macOS ]; then
+            rust_args=(--config 'profile.dev.package.jukebox.debug="line-tables-only"')
+          fi
+          cargo test --locked "${rust_args[@]}"
+          cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
       - name: Tauri build (Ubuntu and macOS)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.phase != 'rust'
         run: |
           # The path remapper passes TMPDIR to rustc. Random macOS paths invalidate every crate.
           if [ "$RUNNER_OS" = macOS ]; then export TMPDIR="$RUNNER_TEMP"; fi
           npm run tauri build -- --no-bundle -- --locked
       - name: Verify committed Tauri schemas against the macOS generator
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.phase == 'bundle'
         run: git diff --exit-code HEAD -- src-tauri/gen/schemas
-      - name: Package and verify (Ubuntu and macOS)
-        if: runner.os != 'Windows'
+      - name: Build macOS app and disk image
+        if: runner.os == 'macOS' && matrix.phase == 'bundle'
+        run: npm run tauri bundle -- --verbose --ci
+      - name: Package and verify (Ubuntu)
+        if: runner.os == 'Linux'
         run: |
-          bundle_args=()
-          rust_args=()
-          if [ "$RUNNER_OS" = Linux ]; then
-            # Use faster compression only for the disposable CI AppImage.
-            export LDAI_COMP=gzip
-            bundle_args=(-- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}')
-          else
-            # Line tables preserve source locations in macOS CI test failures.
-            rust_args=(--config 'profile.dev.package.jukebox.debug="line-tables-only"')
-          fi
-          npm run tauri bundle "${bundle_args[@]}" &
+          # Use faster compression only for the disposable CI AppImage.
+          export LDAI_COMP=gzip
+          npm run tauri bundle -- --config '{"bundle":{"linux":{"rpm":{"compression":{"type":"zstd","level":3}}}}}' &
           bundle_pid=$!
           rust_status=0
           (
             cd src-tauri &&
-              cargo test --locked "${rust_args[@]}" &&
-              cargo clippy --locked --all-targets "${rust_args[@]}" -- -D warnings
+              cargo test --locked &&
+              cargo clippy --locked --all-targets -- -D warnings
           ) || rust_status=$?
           bundle_status=0
           wait "$bundle_pid" || bundle_status=$?
