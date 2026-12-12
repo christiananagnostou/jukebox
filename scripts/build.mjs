@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { build } from 'vite'
 
-const { mode } = parseArgs({
-  options: { mode: { type: 'string' } },
+const { mode, 'desktop-only': desktopOnly } = parseArgs({
+  options: { mode: { type: 'string' }, 'desktop-only': { type: 'boolean' } },
 }).values
 const npm = process.env.npm_execpath
 if (!npm) throw new Error('Run the build with npm run build.')
@@ -26,9 +26,7 @@ async function buildDesktop() {
 
 const tasks = await Promise.allSettled([
   buildDesktop(),
-  runScript('build.mobile'),
-  runScript('build.types'),
-  runScript('lint'),
+  ...(desktopOnly ? [] : [runScript('build.mobile'), runScript('build.types'), runScript('lint')]),
 ])
 const failure = tasks.find((task) => task.status === 'rejected')
 if (failure) throw failure.reason
