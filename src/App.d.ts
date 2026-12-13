@@ -220,18 +220,6 @@ export type PlaybackPreparation = (
   signal: AbortSignal
 ) => PlaybackRequest | undefined | Promise<PlaybackRequest | undefined>
 
-export interface Metadata {
-  id: string
-  codec: string
-  duration: string
-  sample_rate: number
-  meta_tags: { [key: string]: string }
-  visual_info: {
-    media_type: string
-    image_path: string
-  }
-}
-
 export type ListItemStyle = {
   position: 'absolute' | 'relative'
   top: string

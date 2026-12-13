@@ -1,5 +1,5 @@
 use super::query::LibraryError;
-use crate::metadata::{extract_metadata, hash_string};
+use crate::metadata::{extract_metadata, Metadata};
 use serde::Serialize;
 use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::HashMap;
@@ -49,25 +49,9 @@ struct ObservedFile {
 #[derive(Debug)]
 struct PreparedMetadata {
     normalized_path: String,
-    candidate_id: String,
     quick_fingerprint: String,
     path: String,
-    file: String,
-    title: String,
-    album: String,
-    artist: String,
-    genre: String,
-    bpm: i64,
-    compilation: i64,
-    date: String,
-    encoder: String,
-    track_total: i64,
-    track_number: i64,
-    codec: String,
-    duration: String,
-    sample_rate: String,
-    side: i64,
-    visuals_path: String,
+    song: Metadata,
     music_identity: String,
 }
 
@@ -927,27 +911,28 @@ impl ReconciliationService {
              ) ",
         );
         query.push_values(batch, |mut row, metadata| {
+            let song = &metadata.song;
             row.push_bind(scan_id)
                 .push_bind(&metadata.normalized_path)
-                .push_bind(&metadata.candidate_id)
+                .push_bind(&song.id)
                 .push_bind(&metadata.quick_fingerprint)
                 .push_bind(&metadata.path)
-                .push_bind(&metadata.file)
-                .push_bind(&metadata.title)
-                .push_bind(&metadata.album)
-                .push_bind(&metadata.artist)
-                .push_bind(&metadata.genre)
-                .push_bind(metadata.bpm)
-                .push_bind(metadata.compilation)
-                .push_bind(&metadata.date)
-                .push_bind(&metadata.encoder)
-                .push_bind(metadata.track_total)
-                .push_bind(metadata.track_number)
-                .push_bind(&metadata.codec)
-                .push_bind(&metadata.duration)
-                .push_bind(&metadata.sample_rate)
-                .push_bind(metadata.side)
-                .push_bind(&metadata.visuals_path)
+                .push_bind(&song.file)
+                .push_bind(&song.title)
+                .push_bind(&song.album)
+                .push_bind(&song.artist)
+                .push_bind(&song.genre)
+                .push_bind(song.bpm)
+                .push_bind(song.compilation)
+                .push_bind(&song.date)
+                .push_bind(&song.encoder)
+                .push_bind(song.track_total)
+                .push_bind(song.track_number)
+                .push_bind(&song.codec)
+                .push_bind(&song.duration)
+                .push_bind(&song.sample_rate)
+                .push_bind(song.side)
+                .push_bind(&song.visuals_path)
                 .push_bind(&metadata.music_identity);
         });
         query
@@ -1060,49 +1045,17 @@ fn prepare_file(
     let extracted = extract_metadata(&path).map_err(|_| ())?;
     verify_observation(&path, &observation)?;
     let path_string = path.to_string_lossy().into_owned();
-    let candidate_id = hash_string(&path_string);
-    let visuals_path = app
-        .map(|app| extracted.cache_visual_path(app))
-        .transpose()
-        .map_err(|_| ())?
-        .unwrap_or_default();
-    let file = path
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .filter(|value| !value.is_empty())
-        .ok_or(())?;
-    let title = tag(&extracted.meta_tags, "TrackTitle")
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| file.clone());
-
+    let music_identity = serde_json::to_string(&super::music_identity::MusicIdentity::from_tags(
+        &extracted.meta_tags,
+    ))
+    .map_err(|_| ())?;
+    let song = extracted.into_metadata(&path_string, app).map_err(|_| ())?;
     Ok(PreparedMetadata {
         normalized_path: observation.normalized_path,
-        candidate_id,
         quick_fingerprint,
         path: path_string,
-        file,
-        title,
-        album: tag(&extracted.meta_tags, "Album").unwrap_or_default(),
-        artist: tag(&extracted.meta_tags, "Artist").unwrap_or_default(),
-        genre: tag(&extracted.meta_tags, "Genre").unwrap_or_default(),
-        bpm: integer_tag(&extracted.meta_tags, "Bpm"),
-        compilation: integer_tag(&extracted.meta_tags, "Compilation"),
-        date: tag(&extracted.meta_tags, "Date").unwrap_or_default(),
-        encoder: tag(&extracted.meta_tags, "Encoder").unwrap_or_default(),
-        track_total: integer_tag(&extracted.meta_tags, "TrackTotal"),
-        track_number: integer_tag(&extracted.meta_tags, "TrackNumber"),
-        codec: extracted.codec,
-        duration: extracted.duration,
-        sample_rate: extracted.sample_rate.to_string(),
-        side: tag(&extracted.meta_tags, "DiscNumber")
-            .or_else(|| tag(&extracted.meta_tags, "Side"))
-            .and_then(|value| value.parse().ok())
-            .unwrap_or_default(),
-        visuals_path,
-        music_identity: serde_json::to_string(&super::music_identity::MusicIdentity::from_tags(
-            &extracted.meta_tags,
-        ))
-        .map_err(|_| ())?,
+        song,
+        music_identity,
     })
 }
 
@@ -1174,20 +1127,11 @@ fn quick_fingerprint(path: &Path, file_size: i64) -> Result<String, ()> {
     Ok(format!("{:x}", context.finalize()))
 }
 
-fn tag(tags: &HashMap<String, String>, key: &str) -> Option<String> {
-    tags.get(key).cloned()
-}
-
-fn integer_tag(tags: &HashMap<String, String>, key: &str) -> i64 {
-    tags.get(key)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::library::write_wav;
+    use crate::metadata::hash_string;
     use std::sync::{mpsc as std_mpsc, Condvar};
 
     struct BlockingMetadata {

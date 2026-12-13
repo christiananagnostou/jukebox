@@ -1,7 +1,6 @@
 import { $ } from '@builder.io/qwik'
-import { basename } from '@tauri-apps/api/path'
 
-import type { Metadata, Song, Store } from '~/App'
+import type { Song, Store } from '~/App'
 import { upsertSongs } from '~/services/library-db'
 import { addLibraryRoot } from '~/services/library-refresh'
 import { invoke } from '~/services/native-command'
@@ -9,11 +8,6 @@ import { getErrorMessage } from '~/utils/Errors'
 import { isAudioFile } from '~/utils/Files'
 
 const IMPORT_CONCURRENCY = 4
-
-interface ImportFile {
-  name: string
-  path: string
-}
 
 interface ImportResult {
   error?: string
@@ -29,21 +23,6 @@ export interface ImportSummary {
   errors: string[]
   folders: number
   imported: number
-}
-
-const parseInteger = (value?: string): number => {
-  const parsed = Number.parseInt(value || '', 10)
-  return Number.isFinite(parsed) ? parsed : 0
-}
-
-async function collectImportFiles(paths: string[]): Promise<ImportFile[]> {
-  const files: ImportFile[] = []
-
-  for (const path of paths) {
-    if (isAudioFile(path)) files.push({ name: await basename(path), path })
-  }
-
-  return files
 }
 
 async function mapWithConcurrency<T, R>(
@@ -68,34 +47,7 @@ async function mapWithConcurrency<T, R>(
   return results
 }
 
-async function readSong(file: ImportFile): Promise<Song> {
-  const metadata = await invoke<Metadata>('get_metadata', { filePath: file.path })
-  const tags = metadata.meta_tags
-
-  return {
-    id: metadata.id,
-    path: file.path,
-    file: file.name,
-    title: tags.TrackTitle || file.name,
-    trackNumber: parseInteger(tags.TrackNumber),
-    side: parseInteger(tags.DiscNumber || tags.Side),
-    album: tags.Album || '',
-    artist: tags.Artist || '',
-    genre: tags.Genre || '',
-    bpm: parseInteger(tags.Bpm),
-    compilation: parseInteger(tags.Compilation),
-    date: tags.Date || '',
-    encoder: tags.Encoder || '',
-    trackTotal: parseInteger(tags.TrackTotal),
-    codec: metadata.codec,
-    duration: metadata.duration,
-    sampleRate: String(metadata.sample_rate),
-    startTime: 0,
-    favorRating: 0,
-    dateAdded: new Date().toISOString(),
-    visualsPath: metadata.visual_info.image_path,
-  }
-}
+type ImportedMetadata = Omit<Song, 'path' | 'startTime' | 'favorRating' | 'dateAdded'>
 
 export function useLibraryImporter(store: Store) {
   const importPaths = $(async (paths: string[]): Promise<ImportSummary> => {
@@ -122,7 +74,7 @@ export function useLibraryImporter(store: Store) {
         })
       )
       const rootErrors = rootResults.filter(Boolean)
-      const files = await collectImportFiles(filePaths)
+      const files = filePaths.filter(isAudioFile)
       if (!files.length) {
         store.sync.status = rootErrors.length ? 'error' : directories.length ? 'scanning' : 'idle'
         store.sync.message = rootErrors.length
@@ -133,17 +85,19 @@ export function useLibraryImporter(store: Store) {
         return { errors: rootErrors, folders: directories.length - rootErrors.length, imported: 0 }
       }
       store.sync.total = files.length
-      store.sync.message = files.length ? 'Reading metadata' : 'No audio files found'
+      store.sync.message = 'Reading metadata'
 
       const results = await mapWithConcurrency(
         files,
         IMPORT_CONCURRENCY,
-        async (file): Promise<ImportResult> => {
+        async (filePath): Promise<ImportResult> => {
           try {
-            const song = await readSong(file)
-            return { song }
+            const metadata = await invoke<ImportedMetadata>('get_metadata', { filePath })
+            return {
+              song: { ...metadata, path: filePath, startTime: 0, favorRating: 0, dateAdded: new Date().toISOString() },
+            }
           } catch (error) {
-            return { error: `${file.path}: ${getErrorMessage(error)}` }
+            return { error: `${filePath}: ${getErrorMessage(error)}` }
           }
         },
         (processed) => {

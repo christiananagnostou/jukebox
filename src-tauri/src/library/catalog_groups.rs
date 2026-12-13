@@ -201,6 +201,15 @@ impl Selection {
     }
 }
 
+fn cached<K: PartialEq, V>(entries: &mut VecDeque<(K, Arc<V>)>, key: &K) -> Option<Arc<V>> {
+    let index = entries.iter().position(|(saved, _)| saved == key)?;
+    if index != 0 {
+        let entry = entries.remove(index)?;
+        entries.push_front(entry);
+    }
+    Some(Arc::clone(&entries.front()?.1))
+}
+
 impl ScopeIndex {
     async fn ordered(
         &self,
@@ -217,12 +226,7 @@ impl ScopeIndex {
             sort: query.sort,
         };
         let mut orders = self.orders.lock().await;
-        if let Some((index, rows)) = orders
-            .iter()
-            .enumerate()
-            .find_map(|(index, (saved, rows))| (*saved == key).then(|| (index, Arc::clone(rows))))
-        {
-            orders.rotate_left(index);
+        if let Some(rows) = cached(&mut orders, &key) {
             return Ok(rows);
         }
         let hits = search_hits(connection, revision, query).await?;
@@ -785,8 +789,8 @@ impl LibraryState {
         }
         let index = {
             let mut catalog = self.catalog_groups.0.lock().await;
-            match catalog.iter().find(|(key, _)| &revision == key) {
-                Some((_, index)) => Arc::clone(index),
+            match cached(&mut catalog, &revision) {
+                Some(index) => index,
                 None => {
                     let index = Arc::new(ScopeIndex {
                         index: Arc::new(
@@ -937,8 +941,29 @@ pub(crate) async fn query_grouped_catalog(
 }
 
 #[cfg(test)]
-mod count_tests {
-    use super::GroupCounter;
+mod tests {
+    use super::{cached, Arc, GroupCounter, VecDeque, RETAINED_ORDERS};
+
+    #[test]
+    fn hits_promote_only_the_requested_order_before_eviction() {
+        let mut cache = VecDeque::new();
+        let mut misses = Vec::new();
+        for key in ['A', 'B', 'C', 'D', 'C', 'E', 'D'] {
+            let value = cached(&mut cache, &key).unwrap_or_else(|| {
+                misses.push(key);
+                let value = Arc::new(key);
+                cache.push_front((key, value.clone()));
+                cache.truncate(RETAINED_ORDERS);
+                value
+            });
+            assert_eq!(*value, key);
+        }
+        assert_eq!(misses, ['A', 'B', 'C', 'D', 'E']);
+        assert_eq!(
+            cache.iter().map(|entry| entry.0).collect::<String>(),
+            "DECB"
+        );
+    }
 
     #[test]
     fn counting_singletons_and_expanded_albums_needs_no_deduplication_storage() {
