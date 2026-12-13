@@ -1,18 +1,17 @@
-import { $, component$, useComputed$, useContext, useStore } from '@builder.io/qwik'
+import { $, component$, useComputed$, useContext, useStore, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
 import type { PlaybackTrackView, Song } from '~/App'
 import { ArtistCredits } from '~/components/library/ArtistCredits'
 import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { artistCredits } from '~/services/library-destination'
-import { playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
+import { VISIBLE_QUEUE_LIMIT, playbackSong, playbackTrackStatus, playbackTrackTitle } from '~/services/playback-view'
 import { playbackSourceCopy } from '~/utils/PlaybackSource'
 
 import Cover from './cover'
 import PlaybackLink from './playback-link'
 
 const QUEUE_ERROR_MESSAGE = 'Jukebox could not update the queue.'
-const VISIBLE_QUEUE_LIMIT = 100
 const ACTION_CLASS = 'playback-interactive rounded px-2 py-1 text-[11px]'
 const PLAYBACK_ERROR_MESSAGE = 'Jukebox could not play that track.'
 
@@ -67,15 +66,37 @@ export default component$(() => {
   const upcomingSelections = useComputed$(() =>
     store.playback.upcomingIndices.map((contextIndex) => ({ contextIndex, song: store.playback.context[contextIndex] }))
   )
-  const sourceCopy = useComputed$(() =>
-    playbackSourceCopy(
-      store.playback.source,
-      store.playback.context.flatMap((track) => playbackSong(track) ?? [])
-    )
-  )
+  const sourceCopy = useComputed$(() => {
+    const { source, context } = store.playback
+    if (source && source.kind !== 'artist' && source.kind !== 'album') return playbackSourceCopy(source, [])
+    const songs: Song[] = []
+    for (const track of context) {
+      const song = playbackSong(track)
+      if (!song) return playbackSourceCopy(source, [])
+      songs.push(song)
+    }
+    return playbackSourceCopy(source, songs)
+  })
   const continuationNotice = useComputed$(() => store.playback.source?.continuationNotice)
   const hasExplicitQueue = useComputed$(() => store.playback.queue.length > 0)
   const visibleQueue = useComputed$(() => store.playback.queue.slice(0, VISIBLE_QUEUE_LIMIT))
+  const list = useSignal<HTMLOListElement>()
+  useVisibleTask$(({ track, cleanup }) => {
+    const root = track(() => list.value)
+    const entries = track(() => visibleQueue.value)
+    if (!root || !entries.some((e) => e.track.state === 'unresolved')) return
+    const observer = new IntersectionObserver(
+      (changes) => {
+        const indices = changes
+          .filter((e) => e.isIntersecting)
+          .map((e) => Number((e.target as HTMLElement).dataset.queueIndex))
+        if (indices.length) void storeActions.loadQueueThrough(Math.max(...indices))
+      },
+      { root: root.closest('.playback-pane'), rootMargin: '60px 0px' }
+    )
+    for (const row of root.querySelectorAll('[data-queue-index]')) observer.observe(row)
+    cleanup(() => observer.disconnect())
+  })
   const busy = useComputed$(() => Boolean(state.action))
 
   const clearQueue = $(async () => {
@@ -189,18 +210,23 @@ export default component$(() => {
       )}
 
       {hasExplicitQueue.value ? (
-        <ol>
+        <ol ref={list}>
           {visibleQueue.value.map((entry, index) => {
             const title = playbackTrackTitle(entry.track)
             return (
-              <li class="playback-manual-row" key={entry.entryId}>
+              <li
+                class="playback-manual-row"
+                key={entry.entryId}
+                data-queue-index={entry.track.state === 'unresolved' ? index : undefined}
+                onFocusin$={() => entry.track.state === 'unresolved' && storeActions.loadQueueThrough(index)}
+              >
                 {queueTrack(entry.track)}
                 <details>
                   <summary class="playback-interactive" aria-label={`Actions for ${title}`} title="Queue actions">
                     <span aria-hidden="true">•••</span>
                   </summary>
                   <div class="mt-1 flex justify-end gap-1" aria-label={`Queue actions for ${title}`}>
-                    {entry.track.state !== 'ready' && (
+                    {entry.track.state === 'unavailable' && (
                       <button class={ACTION_CLASS} onClick$={() => storeActions.retryTrackMetadata(entry.track.id)}>
                         Retry
                       </button>

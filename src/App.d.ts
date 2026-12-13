@@ -14,6 +14,7 @@ export interface Store {
   libraryCatalog: { refreshKey: number; folderErrors: Record<string, string> }
   playback: PlaybackViewState
   equalizer: { preset: EqualizerPreset; message: string }
+  pendingRatings: Record<string, Song['favorRating']>
   jellyfinRatingsRevision: number
   listeningHistoryRevision: number
   catalogSearch: string
@@ -246,6 +247,7 @@ export interface StoreActions {
   enqueueSong: QRL<(song: Song) => Promise<void>>
   moveQueuedSong: QRL<(entryId: string, beforeEntryId?: string | null) => Promise<void>>
   playContextTrack: QRL<(index: number) => Promise<void> | undefined>
+  loadQueueThrough: QRL<(index: number) => Promise<void> | undefined>
   retryTrackMetadata: QRL<(id: string) => Promise<void> | undefined>
   playSong: QRL<(song: Song, index: number, source?: PlaybackSource) => Promise<void> | undefined>
   playSelection: QRL<(prepare: QRL<PlaybackPreparation>) => Promise<void>>
@@ -261,7 +263,7 @@ export interface StoreActions {
   setEqualizerPreset: QRL<(preset: EqualizerPreset) => void>
   setRepeatMode: QRL<(repeatMode: 'off' | 'one' | 'all') => Promise<void>>
   setShuffleEnabled: QRL<(enabled: boolean) => Promise<void>>
-  setVolumePercent: QRL<(volumePercent: number) => Promise<void>>
+  setVolumePercent: QRL<(volumePercent: number, mode?: 'preview' | 'flush') => Promise<void>>
   undoQueueEdit: QRL<() => Promise<void>>
 }
 

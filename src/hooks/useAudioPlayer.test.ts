@@ -853,6 +853,10 @@ describe('native-backed playback controller', () => {
     ])
     expect(store.playback.queue).toHaveLength(1_000)
     expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(31)
+    await Promise.all([controller.loadQueueThrough(99), controller.loadQueueThrough(99)])
+    expect(lookupRemote.mock.calls.map(([ids]) => ids.length)).toEqual([32, 32, 32, 5])
+    expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(100)
+    expect(store.playback.queue[100].track.state).toBe('unresolved')
     expect(store.playback.isPaused).toBe(true)
   })
 
@@ -899,6 +903,63 @@ describe('native-backed playback controller', () => {
       { type: 'setRepeat', repeatMode: 'one' },
       { type: 'setShuffle', enabled: false, seed: 42 },
     ])
+  })
+
+  it('previews volume synchronously and commits once without losing a newer drag', async () => {
+    const { controller, store, bridge, transport } = setup()
+    await controller.initialize()
+    for (let n = 99; n >= 80; n--) {
+      void controller.setVolumePercent(n, 'preview')
+      expect(transport.volume).toBe(n / 100)
+    }
+    expect(bridge.commands).toHaveLength(0)
+    await controller.setVolumePercent(80, 'flush')
+    await controller.setVolumePercent(80, 'flush')
+    expect(bridge.commands).toEqual([{ type: 'setVolume', muted: false, volumePercent: 80 }])
+    const held = deferred()
+    const dispatch = bridge.dispatch.bind(bridge)
+    vi.spyOn(bridge, 'dispatch').mockImplementationOnce(async (command) => {
+      const snapshot = await dispatch(command)
+      await held.promise
+      return snapshot
+    })
+    const saving = controller.setVolumePercent(70)
+    await flushPromises()
+    await controller.setVolumePercent(0, 'preview')
+    held.resolve()
+    await saving
+    expect(store.playback.volumePercent).toBe(0)
+    expect(transport.muted).toBe(true)
+    vi.mocked(bridge.dispatch).mockRejectedValueOnce(new Error('save'))
+    await controller.setVolumePercent(0, 'flush')
+    expect(transport.volume).toBe(0.7)
+    expect(transport.muted).toBe(false)
+    expect(store.playback.error).toContain('Volume')
+  })
+
+  it('restores a large local context with only its playback window and keeps the reactive object', async () => {
+    const snapshot = emptySnapshot()
+    const ids = Array.from({ length: 10000 }, (_, i) => String(i))
+    snapshot.context = { trackIds: ids, order: ids.map((_, i) => i), cursor: 0 }
+    snapshot.current = { trackId: '0', contextIndex: 0 }
+    snapshot.status = 'paused'
+    const store = playbackStore()
+    const view = store.playback
+    const resolve = vi.fn(async (keys: string[]) => keys.map((key) => song(key)))
+    const controller = createPlaybackController(
+      store,
+      new FakeAudioTransport(),
+      async (track) => track.id,
+      new FakePlaybackBridge(snapshot),
+      { metadata: new PlaybackMetadata(resolve) }
+    )
+    await controller.initialize()
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(ids.slice(0, 11))
+    expect(store.playback).toBe(view)
+    expect(view.context).toHaveLength(10000)
+    expect(view.context[11].state).toBe('unresolved')
+    await controller.playContextTrack(9999)
+    expect(view.current?.id).toBe('9999')
   })
 
   it('mutes at zero volume and unmutes when the volume is raised', async () => {

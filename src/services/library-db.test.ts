@@ -6,7 +6,8 @@ const invokeMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 
-import { clearLibrarySongs, deleteSongs, updateFavoriteRating, upsertSongs } from './library-db'
+import { rateLocalSong, clearLibrarySongs, deleteSongs, updateFavoriteRating, upsertSongs } from './library-db'
+import { createPlaybackViewState, readyPlaybackTrack } from './playback-view'
 
 const song = (id: string): Song => ({
   id,
@@ -53,6 +54,33 @@ describe('library mutation wrappers', () => {
 
     expect(invokeMock).toHaveBeenNthCalledWith(1, 'delete_songs', { ids: ['one', 'two'] })
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'clear_library_songs')
+  })
+
+  it('shares one optimistic rating across restored copies, rejects repeats and rolls back failed saves', async () => {
+    const current = song('id')
+    const row = song('id')
+    const store = {
+      pendingRatings: {},
+      libraryCatalog: { folderErrors: {}, refreshKey: 0 },
+      playback: {
+        ...createPlaybackViewState(),
+        current: readyPlaybackTrack(current),
+        context: [readyPlaybackTrack(song('id')), readyPlaybackTrack(song('other'))],
+      },
+    }
+    const write = rateLocalSong(store, row, 1)
+    expect(store.pendingRatings).toEqual({ id: 1 })
+    await Promise.all([write, rateLocalSong(store, current, 2)])
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+    expect(current.favorRating).toBe(1)
+    expect(row.favorRating).toBe(1)
+    expect(store.playback.context[0]).toMatchObject({ song: { favorRating: 1 } })
+    expect(store.playback.context[1]).toMatchObject({ song: { favorRating: 0 } })
+    invokeMock.mockRejectedValueOnce(new Error('save'))
+    await expect(rateLocalSong(store, current, 2)).rejects.toThrow('save')
+    expect(current.favorRating).toBe(1)
+    expect(store.pendingRatings).toEqual({})
+    expect(store.libraryCatalog.refreshKey).toBe(1)
   })
 
   it('sends favorite updates through a native validated command', async () => {

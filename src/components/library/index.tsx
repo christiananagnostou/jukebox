@@ -11,7 +11,7 @@ import { groupSong, type CatalogCopy, type GroupCollection, type GroupTrack } fr
 import { prepareGroupedPlayback } from '~/services/grouped-playback'
 import { jellyfinError, parseJellyfinId } from '~/services/jellyfin'
 import { AGGREGATE_PAGE_SIZE, aggregateItemAt } from '~/services/library-client'
-import { updateFavoriteRating } from '~/services/library-db'
+import { rateLocalSong } from '~/services/library-db'
 
 import type { ArtistView } from './CollectionControls'
 import { CopyChoices } from './CopyChoices'
@@ -90,9 +90,7 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
 
     const rate = $(async (song: Song, rating: Song['favorRating']) => {
       try {
-        await updateFavoriteRating(song.id, rating)
-        store.libraryCatalog.refreshKey += 1
-        song.favorRating = rating
+        await rateLocalSong(store, song, rating)
         actionError.value = ''
       } catch {
         actionError.value = 'Could not update this favorite rating.'

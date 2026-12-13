@@ -185,7 +185,10 @@ export default component$(() => {
           class="playback-range min-w-0 flex-1"
           data-muted={store.playback.muted ? 'true' : 'false'}
           style={`--range-progress: ${store.playback.volumePercent}%`}
-          onInput$={(_, element) => storeActions.setVolumePercent(Number(element.value))}
+          onInput$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'preview')}
+          onChange$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
+          onBlur$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
+          onPointerCancel$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
         />
         <button
           type="button"

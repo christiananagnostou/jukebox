@@ -2,6 +2,7 @@ import { component$, Slot, useComputed$, useContext, type QRL } from '@builder.i
 
 import type { ListItemStyle, Song } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/identity.js'
+import { StoreContext } from '~/routes/layout'
 import { artistCredits, trackMetadataDestinations, type GroupDestination } from '~/services/library-destination'
 
 import { PlaybackIndicator } from '../Shared/PlaybackIndicator'
@@ -60,7 +61,9 @@ export const SongRow = component$<SongRowProps>(
   }) => {
     const columns = useContext(VisibleSongColumns)
     const openMenu = useContext(TrackMenu)
-    const nextRating = useComputed$(() => (((song.favorRating ?? 0) + 1) % 3) as Song['favorRating'])
+    const store = useContext(StoreContext)
+    const rating = useComputed$(() => store.pendingRatings?.[song.id] ?? song.favorRating ?? 0)
+    const nextRating = useComputed$(() => ((rating.value + 1) % 3) as Song['favorRating'])
     const albumLink = useComputed$(() => albumDestination ?? trackMetadataDestinations(song).album)
 
     return (
@@ -125,13 +128,14 @@ export const SongRow = component$<SongRowProps>(
                   type="button"
                   class="songs-favorite"
                   aria-label={`Set favorite rating to ${nextRating.value}`}
-                  title={`Favorite rating: ${song.favorRating ?? 0}`}
+                  disabled={store.pendingRatings?.[song.id] !== undefined}
+                  title={`Favorite rating: ${rating.value}`}
                   onClick$={(event) => {
                     event.stopPropagation()
                     return onRate$(nextRating.value)
                   }}
                 >
-                  <RatingIcon rating={song.favorRating ?? 0} />
+                  <RatingIcon rating={rating.value} />
                 </button>
               ) : song.favorRating !== undefined && (!parseJellyfinId(song.id) || song.favorRating > 0) ? (
                 <span class="songs-favorite" role="img" aria-label={`Favorite rating: ${song.favorRating}`}>
