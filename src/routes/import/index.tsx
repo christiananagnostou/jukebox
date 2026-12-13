@@ -1,9 +1,10 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
-import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { SettingsShell } from '~/components/settings/SettingsShell'
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { useLibraryImporter } from '~/hooks/useLibraryImporter'
-import { listenForMusicDrops, pickMusicFolders } from '~/services/dialog-client'
+import { listenForMusicDrops, pickMusicFiles, pickMusicFolders } from '~/services/dialog-client'
 import { getErrorMessage } from '~/utils/Errors'
 
 import { StoreContext } from '../layout'
@@ -12,7 +13,7 @@ export default component$(() => {
   const store = useContext(StoreContext)
   const { importPaths } = useLibraryImporter(store)
   const state = useStore({
-    action: '',
+    action: '' as '' | 'files' | 'folders' | 'import',
     error: '',
     errors: [] as string[],
     folders: 0,
@@ -40,15 +41,14 @@ export default component$(() => {
     }
   })
 
-  const chooseFolders = $(async () => {
+  const choose = $(async (kind: 'files' | 'folders') => {
     if (state.action) return
-    state.action = 'picker'
+    state.action = kind
     state.error = ''
     try {
-      const selected = await pickMusicFolders({
-        multiple: true,
-        defaultPath: store.settings.musicFolder || undefined,
-      })
+      const defaultPath = store.settings.musicFolder || undefined
+      const selected =
+        kind === 'files' ? await pickMusicFiles(defaultPath) : await pickMusicFolders({ multiple: true, defaultPath })
       state.action = ''
       if (selected.length) await runImport(selected)
     } catch (error) {
@@ -61,8 +61,8 @@ export default component$(() => {
     cleanup(
       listenForMusicDrops(
         (paths) => void runImport(paths),
-        (error) => {
-          state.error = getErrorMessage(error) || 'Drag and drop is unavailable. Choose folders to import.'
+        () => {
+          state.error = 'Drag and drop is unavailable. Choose folders or files instead.'
         }
       )
     )
@@ -75,126 +75,117 @@ export default component$(() => {
   )
 
   return (
-    <section class="desktop-page" aria-labelledby="import-heading">
-      <PageToolbar title="Import music" id="import-heading">
-        <div class="page-toolbar-strip">
-          <button type="button" onClick$={chooseFolders} disabled={busy.value}>
-            {state.action === 'picker' ? 'Opening…' : busy.value ? 'Importing…' : 'Choose folders'}
-          </button>
-          <Link class="workspace-link" href="/settings/library/">
-            Manage music folders
-          </Link>
-        </div>
-      </PageToolbar>
-      <div class="workspace-page">
-        <div class="import-layout">
-          <section
-            class="import-drop-zone"
-            aria-labelledby="choose-music-heading"
-            data-busy={busy.value ? 'true' : 'false'}
+    <SettingsShell title="Import music">
+      <Link
+        q:slot="actions"
+        class="workspace-link"
+        href="/settings/library/#music-folders-heading"
+        aria-label="Manage music folders"
+        title="Manage music folders"
+      >
+        <NavigationIcon name="folder" />
+        <span>Manage music folders</span>
+      </Link>
+      <section class="import-drop-zone" aria-labelledby="choose-music-heading" aria-busy={busy.value}>
+        <NavigationIcon name="import" />
+        <h2 id="choose-music-heading">Drop music here</h2>
+        <p>Drag in audio files or folders. Your music stays where it is.</p>
+        <div class="settings-action-row">
+          <button
+            class="workspace-primary-action"
+            type="button"
+            onClick$={() => choose('folders')}
+            disabled={busy.value}
           >
-            <span class="import-drop-mark" aria-hidden="true">
-              +
-            </span>
-            <div>
-              <h2 id="choose-music-heading">Choose music folders</h2>
-              <p>
-                Selected folders become managed library sources. You can also drag supported files or folders anywhere
-                onto this window.
-              </p>
-            </div>
-            <p class="import-formats">MP3 · FLAC · ALAC/M4A · AAC · OGG · WAV</p>
-          </section>
-
-          <aside class="import-process" aria-labelledby="import-process-heading">
-            <h2 id="import-process-heading">What happens</h2>
-            <ol>
-              <li>
-                <span>1</span>
-                <p>
-                  <strong>Inspect</strong>
-                  Jukebox validates dropped paths and supported audio types natively.
-                </p>
-              </li>
-              <li>
-                <span>2</span>
-                <p>
-                  <strong>Index</strong>
-                  Metadata and artwork are read without loading your complete library into the interface.
-                </p>
-              </li>
-              <li>
-                <span>3</span>
-                <p>
-                  <strong>Keep current</strong>
-                  Managed folders remain watched and can be refreshed or disabled later.
-                </p>
-              </li>
-            </ol>
-          </aside>
+            <NavigationIcon name="folder" />
+            {state.action === 'folders' ? 'Opening…' : 'Choose folders'}
+          </button>
+          <button
+            class="workspace-secondary-action"
+            type="button"
+            onClick$={() => choose('files')}
+            disabled={busy.value}
+          >
+            <NavigationIcon name="songs" />
+            {state.action === 'files' ? 'Opening…' : 'Choose files'}
+          </button>
         </div>
+        <p class="import-formats">MP3 · FLAC · ALAC/M4A · AAC · OGG · WAV</p>
+      </section>
 
-        {busy.value && (
-          <section class="import-status" aria-live="polite" aria-label="Import progress">
-            <div>
-              <strong>{store.sync.message || 'Preparing import'}</strong>
-              <span>
-                {store.sync.total
-                  ? `${store.sync.processed.toLocaleString()} of ${store.sync.total.toLocaleString()}`
-                  : 'Working'}
-              </span>
-            </div>
-            <progress value={store.sync.total ? store.sync.processed : undefined} max={store.sync.total || undefined}>
-              {progress.value}%
-            </progress>
-          </section>
-        )}
+      {(state.action === 'import' || store.sync.status === 'importing') && (
+        <section class="import-status" aria-live="polite" aria-label="Import progress">
+          <div>
+            <strong>{store.sync.message || 'Preparing import'}</strong>
+            <span>
+              {store.sync.total
+                ? `${store.sync.processed.toLocaleString()} of ${store.sync.total.toLocaleString()}`
+                : 'Working'}
+            </span>
+          </div>
+          <progress value={store.sync.total ? store.sync.processed : undefined} max={store.sync.total || undefined}>
+            {progress.value}%
+          </progress>
+        </section>
+      )}
 
-        {state.error && (
-          <p class="workspace-error" role="alert">
-            {state.error}
-          </p>
-        )}
+      {state.error && (
+        <p class="workspace-error" role="alert">
+          {state.error}
+        </p>
+      )}
 
-        {hasSummary.value && (
-          <section class="import-summary" aria-labelledby="import-summary-heading">
-            <div>
-              <h2 id="import-summary-heading">
-                {state.imported || state.folders
+      {hasSummary.value && (
+        <section class="import-summary" aria-labelledby="import-summary-heading">
+          <div>
+            <h2 id="import-summary-heading">
+              {state.errors.length
+                ? 'Some items need attention'
+                : state.folders
                   ? 'Your library is updating'
-                  : state.errors.length
-                    ? 'Some items need attention'
+                  : state.imported
+                    ? 'Import complete'
                     : 'No supported music was found'}
-              </h2>
-              <p>
-                {state.folders.toLocaleString()} {state.folders === 1 ? 'folder' : 'folders'} added ·{' '}
-                {state.imported.toLocaleString()} {state.imported === 1 ? 'file' : 'files'} imported
-                {state.errors.length ? ` · ${state.errors.length.toLocaleString()} failed` : ''}
-              </p>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <Link class="workspace-primary-action" href="/songs/">
-                Browse songs
-              </Link>
-              <button class="workspace-secondary-action" type="button" onClick$={chooseFolders}>
-                Add more
-              </button>
-            </div>
-            {state.errors.length > 0 && (
-              <details class="import-errors">
-                <summary>Show {state.errors.length.toLocaleString()} import issues</summary>
-                <ul>
-                  {state.errors.slice(0, 20).map((error, index) => (
-                    <li key={`${index}:${error}`}>{error}</li>
-                  ))}
-                </ul>
-                {state.errors.length > 20 && <p>Showing the first 20 issues.</p>}
-              </details>
-            )}
-          </section>
-        )}
+            </h2>
+            <p>
+              {state.folders.toLocaleString()} {state.folders === 1 ? 'folder' : 'folders'} added ·{' '}
+              {state.imported.toLocaleString()} {state.imported === 1 ? 'file' : 'files'} imported
+              {state.errors.length ? ` · ${state.errors.length.toLocaleString()} failed` : ''}
+            </p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <Link class="workspace-primary-action" href="/songs/">
+              Browse songs
+            </Link>
+          </div>
+          {state.errors.length > 0 && (
+            <details class="import-errors">
+              <summary>Show {state.errors.length.toLocaleString()} import issues</summary>
+              <ul>
+                {state.errors.slice(0, 20).map((error, index) => (
+                  <li key={`${index}:${error}`}>{error}</li>
+                ))}
+              </ul>
+              {state.errors.length > 20 && <p>Showing the first 20 issues.</p>}
+            </details>
+          )}
+        </section>
+      )}
+      <div class="import-methods">
+        <div>
+          <NavigationIcon name="folder" />
+          <p>
+            <strong>Folders</strong>Jukebox watches for changes and adds new music automatically.
+          </p>
+        </div>
+        <div>
+          <NavigationIcon name="songs" />
+          <p>
+            <strong>Files</strong>Only the songs you choose are added. The rest of the folder stays out of your library.
+          </p>
+        </div>
       </div>
-    </section>
+    </SettingsShell>
   )
 })
 

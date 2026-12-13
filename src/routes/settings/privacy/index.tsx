@@ -2,6 +2,7 @@ import { $, component$, useStore } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
 
 import { SettingsShell } from '~/components/settings/SettingsShell'
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { clearPlayHistory } from '~/services/history-client'
 import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
@@ -49,23 +50,13 @@ export default component$(() => {
   })
 
   return (
-    <SettingsShell
-      current="privacy"
-      title="Privacy & diagnostics"
-      hasActions
-      description="Review the small amount of local activity data Jukebox keeps and troubleshoot without exposing music paths."
-    >
-      <div q:slot="actions" class="page-toolbar-menu-list">
-        <button type="button" disabled={Boolean(state.diagnosticsAction)} onClick$={() => runDiagnosticsAction('copy')}>
-          {state.diagnosticsAction === 'copy' ? 'Copying…' : 'Copy summary'}
-        </button>
-        <button type="button" disabled={Boolean(state.diagnosticsAction)} onClick$={() => runDiagnosticsAction('open')}>
-          {state.diagnosticsAction === 'open' ? 'Opening…' : 'Open diagnostics folder'}
-        </button>
-      </div>
+    <SettingsShell title="Privacy & diagnostics">
       <section class="settings-control-group" aria-labelledby="listening-history-heading">
         <header>
-          <h2 id="listening-history-heading">Listening history</h2>
+          <h2 id="listening-history-heading">
+            <NavigationIcon name="clock" />
+            Listening history
+          </h2>
           <p>
             Jukebox keeps up to 10,000 plays for recent and frequently played views. Track paths are never stored in
             history.
@@ -112,13 +103,36 @@ export default component$(() => {
 
       <section class="settings-control-group" aria-labelledby="diagnostics-heading">
         <header>
-          <h2 id="diagnostics-heading">Diagnostics</h2>
+          <h2 id="diagnostics-heading">
+            <NavigationIcon name="privacy" />
+            Diagnostics
+          </h2>
           <p>
-            Bounded local logs categorize errors while excluding music paths, filenames, device names, and private
-            network addresses.
+            Copy a summary for a bug report or inspect the logs on this device. They exclude music paths, filenames,
+            device names and private network addresses.
           </p>
         </header>
 
+        <div class="settings-action-row">
+          <button
+            class="workspace-secondary-action"
+            type="button"
+            disabled={Boolean(state.diagnosticsAction)}
+            onClick$={() => runDiagnosticsAction('copy')}
+          >
+            <NavigationIcon name="copy" />
+            {state.diagnosticsAction === 'copy' ? 'Copying…' : 'Copy summary'}
+          </button>
+          <button
+            class="workspace-secondary-action"
+            type="button"
+            disabled={Boolean(state.diagnosticsAction)}
+            onClick$={() => runDiagnosticsAction('open')}
+          >
+            <NavigationIcon name="folder" />
+            {state.diagnosticsAction === 'open' ? 'Opening…' : 'Open diagnostics folder'}
+          </button>
+        </div>
         {state.diagnosticsMessage && (
           <p class="settings-message" data-tone="success" aria-live="polite">
             {state.diagnosticsMessage}

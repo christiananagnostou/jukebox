@@ -141,6 +141,7 @@ export const SongTableHeader = component$<{ available: readonly SongColumn[]; so
           {props.available.map((column) => (
             <label key={column.id}>
               <input
+                class="app-checkbox"
                 type="checkbox"
                 checked={settings.preferences[column.id].visible}
                 disabled={column.id === 'title'}

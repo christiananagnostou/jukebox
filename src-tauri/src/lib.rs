@@ -6,7 +6,7 @@ use crate::diagnostics::{
     copy_diagnostics_summary, open_diagnostics_directory, record_playback_client_event,
     DiagnosticsState,
 };
-use crate::import_paths::{classify_import_paths, pick_import_directories};
+use crate::import_paths::{classify_import_paths, pick_import_directories, pick_import_files};
 use crate::library::{
     add_library_root, add_playlist_entries, apply_m3u_import, cancel_library_refresh,
     create_playlist, create_smart_playlist, delete_playlist, delete_smart_playlist,
@@ -278,6 +278,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             get_metadata,
             classify_import_paths,
             pick_import_directories,
+            pick_import_files,
             copy_diagnostics_summary,
             open_diagnostics_directory,
             record_playback_client_event,

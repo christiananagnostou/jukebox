@@ -3,9 +3,12 @@ import { Link, type DocumentHead } from '@builder.io/qwik-city'
 import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
 
-import type { PreferenceChanges, SettingsSnapshot } from '~/App'
 import { JellyfinConnection } from '~/components/settings/JellyfinConnection'
 import { SettingsShell } from '~/components/settings/SettingsShell'
+import { Switch } from '~/components/Shared/Switch'
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { RefreshIcon } from '~/components/svg/RefreshIcon'
+import { savePreferences } from '~/services/bootstrap'
 import { pickMusicFolders } from '~/services/dialog-client'
 import { clearLibrarySongs } from '~/services/library-db'
 import {
@@ -23,7 +26,6 @@ import {
   type LibraryRefresh,
   type LibraryRoot,
 } from '~/services/library-refresh'
-import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
 
 import { StoreActionsContext, StoreContext } from '../../layout'
@@ -33,6 +35,9 @@ export default component$(() => {
   const storeActions = useContext(StoreActionsContext)
   const state = useStore({
     confirmClear: false,
+    loading: true,
+    updatingRoot: null as number | null,
+    displayError: '',
     savingDisplay: false,
     error: '',
     refreshes: {} as Record<string, LibraryRefresh>,
@@ -47,58 +52,51 @@ export default component$(() => {
   )
   const isBusy = useComputed$(() => store.sync.status === 'scanning' || store.sync.status === 'importing')
 
-  useVisibleTask$(({ cleanup }) => {
-    let disposed = false
-    let unlisten: (() => void) | undefined
-    const loadState = async () => {
-      try {
-        const [roots, refreshes] = await Promise.all([listLibraryRoots(), listLibraryRefreshes()])
-        if (disposed) return
-        state.roots = roots
-        for (const refresh of refreshes) recordLibraryRefresh(state.refreshes, refresh)
-      } catch (error) {
-        if (!disposed) state.error = getErrorMessage(error)
-      }
-    }
-
-    void listen<LibraryRefresh>(LIBRARY_REFRESH_EVENT, ({ payload }) => {
-      if (disposed) return
-      if (!recordLibraryRefresh(state.refreshes, payload) || isLibraryRefreshActive(payload)) return
-      void listLibraryRoots()
-        .then((roots) => {
-          if (!disposed) state.roots = roots
-        })
-        .catch((error) => {
+  useVisibleTask$(
+    ({ cleanup }) => {
+      let disposed = false
+      let unlisten: (() => void) | undefined
+      const loadState = async () => {
+        try {
+          const [roots, refreshes] = await Promise.all([listLibraryRoots(), listLibraryRefreshes()])
+          if (disposed) return
+          state.roots = roots
+          for (const refresh of refreshes) recordLibraryRefresh(state.refreshes, refresh)
+        } catch (error) {
           if (!disposed) state.error = getErrorMessage(error)
-        })
-    })
-      .then((stop) => {
-        if (disposed) return stop()
-        unlisten = stop
-        void loadState()
+        } finally {
+          if (!disposed) state.loading = false
+        }
+      }
+
+      void listen<LibraryRefresh>(LIBRARY_REFRESH_EVENT, ({ payload }) => {
+        if (disposed) return
+        if (!recordLibraryRefresh(state.refreshes, payload) || isLibraryRefreshActive(payload)) return
+        void listLibraryRoots()
+          .then((roots) => {
+            if (!disposed) state.roots = roots
+          })
+          .catch((error) => {
+            if (!disposed) state.error = getErrorMessage(error)
+          })
       })
-      .catch(() => void loadState())
+        .then((stop) => {
+          if (disposed) return stop()
+          unlisten = stop
+          void loadState()
+        })
+        .catch(() => void loadState())
 
-    cleanup(() => {
-      disposed = true
-      unlisten?.()
-    })
-  })
-
-  const saveSettings = $(async (settings: PreferenceChanges): Promise<boolean> => {
-    try {
-      const snapshot = await invoke<SettingsSnapshot>('set_settings', { settings })
-      Object.assign(store.settings, settings)
-      store.bootstrap.settingsWarning = snapshot.warning?.message || ''
-      return true
-    } catch (error) {
-      state.error = getErrorMessage(error)
-      return false
-    }
-  })
+      cleanup(() => {
+        disposed = true
+        unlisten?.()
+      })
+    },
+    { strategy: 'document-ready' }
+  )
 
   const registerFolder = $(async (path: string) => {
-    if (!(await saveSettings({ musicFolder: path }))) return
+    await savePreferences(store, { musicFolder: path })
     const root = await addLibraryRoot(path)
     state.roots = [...state.roots.filter((item) => item.id !== root.id), root]
     state.error = ''
@@ -145,6 +143,8 @@ export default component$(() => {
   })
 
   const toggleRoot = $(async (root: LibraryRoot) => {
+    if (state.updatingRoot !== null) return
+    state.updatingRoot = root.id
     try {
       const updated = await setLibraryRootEnabled(root.id, !root.enabled)
       state.roots = state.roots.map((item) => (item.id === updated.id ? updated : item))
@@ -152,6 +152,8 @@ export default component$(() => {
       state.error = ''
     } catch (error) {
       state.error = getErrorMessage(error)
+    } finally {
+      state.updatingRoot = null
     }
   })
 
@@ -181,54 +183,26 @@ export default component$(() => {
   })
 
   return (
-    <SettingsShell
-      current="library"
-      title="Library settings"
-      hasActions
-      description="Control the folders Jukebox watches and the local catalog built from them."
-    >
-      <div q:slot="actions" class="page-toolbar-menu-list">
-        <button type="button" onClick$={chooseMusicFolder} disabled={isBusy.value}>
-          Add folder
-        </button>
-        <button type="button" onClick$={restoreDefaultFolder} disabled={isBusy.value}>
-          Add system music folder
-        </button>
-        <Link href="/import/">Import music</Link>
-      </div>
-      <JellyfinConnection />
-      <section class="settings-control-group" aria-labelledby="library-display-heading">
-        <header class="settings-group-header">
-          <div>
-            <h2 id="library-display-heading">Library display</h2>
-            <p>Show matching album editions and songs once. You can still pick a specific copy.</p>
-          </div>
-        </header>
-        <label class="settings-action-row">
-          <input
-            type="checkbox"
-            checked={store.settings.collapseDuplicateCopies}
-            disabled={!store.bootstrap.settingsReady || state.savingDisplay}
-            onChange$={async (_, input) => {
-              const collapseDuplicateCopies = !store.settings.collapseDuplicateCopies
-              state.savingDisplay = true
-              state.error = ''
-              if (!(await saveSettings({ collapseDuplicateCopies })))
-                input.checked = store.settings.collapseDuplicateCopies
-              state.savingDisplay = false
-            }}
-          />
-          Collapse duplicate copies
-        </label>
-      </section>
+    <SettingsShell title="Library settings">
       <section class="settings-control-group" aria-labelledby="music-folders-heading">
         <header class="settings-group-header">
           <div>
-            <h2 id="music-folders-heading">Music folders</h2>
-            <p>Enabled folders are indexed natively and watched for changes.</p>
+            <h2 id="music-folders-heading">
+              <NavigationIcon name="folder" />
+              Music folders
+            </h2>
+            <p>Jukebox watches enabled folders for new and changed music.</p>
           </div>
+          <button
+            class="workspace-primary-action"
+            type="button"
+            onClick$={chooseMusicFolder}
+            disabled={isBusy.value || state.loading}
+          >
+            <NavigationIcon name="plus" />
+            Add folder
+          </button>
         </header>
-
         {store.sync.status === 'error' && store.sync.message && (
           <p class="settings-message" data-tone="error" role="alert">
             {store.sync.message}
@@ -240,7 +214,11 @@ export default component$(() => {
           </p>
         )}
 
-        {state.roots.length ? (
+        {state.loading ? (
+          <p class="settings-empty" role="status">
+            Checking folders…
+          </p>
+        ) : state.roots.length ? (
           <ul class="settings-root-list" aria-label="Music folders">
             {sortedRoots.value.map((root) => {
               const refresh = state.refreshes[String(root.id)]
@@ -281,21 +259,19 @@ export default component$(() => {
                           class="workspace-secondary-action"
                           type="button"
                           aria-label={`${errorSummary ? 'Retry scan for' : 'Refresh'} ${root.path}`}
-                          disabled={!root.enabled || isBusy.value}
+                          disabled={!root.enabled || isBusy.value || state.updatingRoot === root.id}
                           onClick$={() => refreshRoot(root.id)}
                         >
-                          {errorSummary ? 'Retry scan' : 'Refresh'}
+                          <RefreshIcon /> {errorSummary ? 'Retry scan' : 'Refresh'}
                         </button>
                       )}
-                      <button
-                        class="workspace-secondary-action"
-                        type="button"
-                        aria-label={`${root.enabled ? 'Disable' : 'Enable'} ${root.path}`}
-                        disabled={active}
-                        onClick$={() => toggleRoot(root)}
-                      >
-                        {root.enabled ? 'Disable' : 'Enable'}
-                      </button>
+                      <Switch
+                        label={`Watch ${root.path}`}
+                        checked={root.enabled}
+                        busy={state.updatingRoot === root.id}
+                        disabled={active || isBusy.value || state.updatingRoot !== null}
+                        onToggle$={() => toggleRoot(root)}
+                      />
                     </div>
                   </div>
                   {active && progress && (
@@ -317,21 +293,80 @@ export default component$(() => {
             })}
           </ul>
         ) : (
-          <p class="settings-empty">No music folders are registered yet.</p>
+          !state.error && <p class="settings-empty">Add a folder to start watching it for music.</p>
+        )}
+        <div class="settings-action-row">
+          <button
+            class="workspace-link"
+            type="button"
+            onClick$={restoreDefaultFolder}
+            disabled={isBusy.value || state.loading}
+          >
+            Add system music folder
+          </button>
+          <Link class="workspace-link" href="/import/">
+            <NavigationIcon name="import" />
+            Import music
+          </Link>
+        </div>
+      </section>
+
+      <JellyfinConnection />
+      <section class="settings-control-group" aria-labelledby="library-display-heading">
+        <label class="settings-control-row">
+          <span>
+            <strong id="library-display-heading">Collapse duplicate copies</strong>
+            <span>Show matching albums and songs once. You can still choose which copy to play.</span>
+          </span>
+          <input
+            class="app-checkbox"
+            aria-labelledby="library-display-heading"
+            type="checkbox"
+            checked={store.settings.collapseDuplicateCopies}
+            disabled={!store.bootstrap.settingsReady || state.savingDisplay}
+            onChange$={async (_, input) => {
+              state.savingDisplay = true
+              state.displayError = ''
+              try {
+                await savePreferences(store, { collapseDuplicateCopies: input.checked })
+              } catch (error) {
+                input.checked = store.settings.collapseDuplicateCopies
+                state.displayError = getErrorMessage(error)
+              } finally {
+                state.savingDisplay = false
+              }
+            }}
+          />
+        </label>
+        {state.displayError && (
+          <p class="settings-message" role="alert" data-tone="error">
+            {state.displayError}
+          </p>
         )}
       </section>
 
-      <section class="settings-control-group settings-danger-zone" aria-labelledby="clear-library-heading">
-        <header>
-          <h2 id="clear-library-heading">Clear library</h2>
-          <p>Disable every folder and remove indexed tracks. Your music files are never deleted.</p>
-        </header>
+      <details
+        class="settings-control-group settings-reset"
+        onToggle$={(_, panel) => {
+          if (!panel.open) state.confirmClear = false
+        }}
+      >
+        <summary>Reset local library</summary>
+        <p>
+          Clearing the library disables folder watching and clears the index and playback queue. Your music files stay
+          in place.
+        </p>
 
         {isBusy.value && <progress class="settings-progress">Working</progress>}
         <div class="settings-action-row">
           {state.confirmClear ? (
             <>
-              <button class="settings-danger-action" type="button" onClick$={clearLibrary} disabled={isBusy.value}>
+              <button
+                class="settings-danger-action"
+                type="button"
+                onClick$={clearLibrary}
+                disabled={isBusy.value || state.loading || state.updatingRoot !== null || !!state.error}
+              >
                 Disable folders and clear library
               </button>
               <button class="workspace-secondary-action" type="button" onClick$={() => (state.confirmClear = false)}>
@@ -343,13 +378,13 @@ export default component$(() => {
               class="settings-danger-action"
               type="button"
               onClick$={() => (state.confirmClear = true)}
-              disabled={isBusy.value}
+              disabled={isBusy.value || state.loading || state.updatingRoot !== null || !!state.error}
             >
               Clear library…
             </button>
           )}
         </div>
-      </section>
+      </details>
     </SettingsShell>
   )
 })

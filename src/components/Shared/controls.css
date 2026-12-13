@@ -1,0 +1,83 @@
+.app-checkbox,
+.app-switch {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  appearance: none;
+  background: var(--app-control-surface);
+  border: 1px solid color-mix(in srgb, var(--app-text-muted) 65%, var(--app-border));
+  cursor: pointer;
+}
+
+.app-checkbox {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+}
+
+.app-switch {
+  width: 38px;
+  height: 22px;
+  border-radius: 12px;
+}
+
+.app-checkbox:checked,
+.app-switch[aria-checked='true'] {
+  background: var(--app-accent-strong);
+  border-color: var(--app-accent-strong);
+}
+
+.app-checkbox:checked::after {
+  content: '';
+  width: 9px;
+  height: 5px;
+  transform: translateY(-1px) rotate(-45deg);
+  border-bottom: 2px solid var(--app-content-surface);
+  border-left: 2px solid var(--app-content-surface);
+}
+
+.app-switch::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--app-text-muted);
+  transform: translateX(-8px);
+}
+
+.app-switch[aria-checked='true']::after {
+  background: var(--app-content-surface);
+  transform: translateX(8px);
+}
+
+:is(.app-checkbox, .app-switch):enabled:hover {
+  border-color: var(--app-text);
+}
+
+:is(.app-checkbox, .app-switch):disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+:is(.app-checkbox, .app-switch):focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app-switch::after {
+    transition: transform 130ms ease-out;
+  }
+}
+
+@media (forced-colors: active) {
+  .app-checkbox {
+    appearance: auto;
+  }
+  .app-checkbox:checked::after {
+    content: none;
+  }
+  .app-switch::after {
+    background: ButtonText;
+  }
+}

@@ -52,6 +52,7 @@ export type NativeCommand =
   | 'observe_playback_position'
   | 'open_diagnostics_directory'
   | 'pick_import_directories'
+  | 'pick_import_files'
   | 'pick_m3u_export'
   | 'pick_m3u_import'
   | 'preview_m3u_export'

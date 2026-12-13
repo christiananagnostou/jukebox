@@ -9,7 +9,7 @@ describe('settings panel layout', () => {
   it('keeps the title, section navigation and utilities above scrollable settings', async () => {
     const { render, screen } = await createDOM()
     await render(
-      <SettingsShell title="Library settings" description="Manage sources." current="library" hasActions>
+      <SettingsShell title="Library settings">
         <div q:slot="actions">
           <button>Add folder</button>
         </div>
@@ -18,7 +18,8 @@ describe('settings panel layout', () => {
     )
     expect(screen.querySelectorAll('h1').length).toBe(1)
     expect(screen.querySelector('.page-toolbar h1')?.textContent).toBe('Library settings')
-    expect(screen.querySelector('.page-toolbar nav')).toBeTruthy()
+    expect(screen.querySelector('.page-toolbar')?.textContent).toContain('All settings')
+    expect(screen.querySelector('.page-toolbar details')).toBeFalsy()
     expect(screen.querySelector('.page-toolbar button')?.textContent).toBe('Add folder')
     expect(screen.querySelector('.workspace-page #settings-body')).toBeTruthy()
     expect(screen.querySelector('.workspace-page h1')).toBeFalsy()
