@@ -1,8 +1,8 @@
 import { $, component$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
-import { renderSVG } from 'uqr'
 
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
+import { PairingCode } from '~/components/settings/PairingCode'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
@@ -18,15 +18,6 @@ import {
 import { getErrorMessage } from '~/utils/Errors'
 
 import { StoreContext } from '../layout'
-
-const PairingCode = component$(({ address }: { address: string }) => (
-  <img
-    width="156"
-    height="156"
-    alt="Scan to open Jukebox on your phone"
-    src={`data:image/svg+xml,${encodeURIComponent(renderSVG(address, { border: 4 }))}`}
-  />
-))
 
 export default component$(() => {
   const store = useContext(StoreContext)
