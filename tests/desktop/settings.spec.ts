@@ -197,3 +197,13 @@ test('shares the live player controls and saves the compact layout and EQ across
   await player.getByRole('button', { name: 'Expand artwork' }).click()
   await expect(compact).not.toBeChecked()
 })
+
+test('keeps copy available when a custom private address cannot fit in a QR code', async ({ page }) => {
+  const serveUrl = 'https://music.example.test/' + 'x'.repeat(1274)
+  await mockDesktop(page, { serveUrl })
+  await page.goto('/remote/')
+  await expect(page.getByText(serveUrl, { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy address' })).toBeEnabled()
+  await expect(page.getByText(/too long for a QR code/)).toBeVisible()
+  await expect(page.getByRole('img', { name: 'Scan to open Jukebox on your phone' })).toHaveCount(0)
+})

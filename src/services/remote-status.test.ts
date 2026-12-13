@@ -55,6 +55,16 @@ describe('remote listening setup', () => {
     url: 'https://music.example.test:8443',
   }
 
+  it('uses the active machine, tailnet, port and existing Serve path without rewriting them', () => {
+    for (const url of [
+      'https://laptop.first.example.test:8443',
+      'https://desktop.second.example.test:9443',
+      'https://music.example.test/listen/',
+    ]) {
+      expect(listeningStatus(player, { ...route, url }).address).toBe(url)
+    }
+  })
+
   it('only offers an address for a running player on a connected, healthy route', () => {
     expect(listeningStatus(player, route).address).toBe(route.url)
     for (const local of [

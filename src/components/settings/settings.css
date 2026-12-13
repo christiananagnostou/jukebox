@@ -292,6 +292,8 @@ label.settings-control-row {
   max-width: 100%;
   aspect-ratio: 1;
   flex: none;
+  border-radius: 10px;
+  outline: 0.5rem solid var(--app-content-surface);
   background: var(--app-content-surface);
   color: var(--app-accent-strong);
 }
@@ -305,7 +307,7 @@ label.settings-control-row {
   inset: 0;
   margin: auto;
   border-radius: 24%;
-  box-shadow: 0 0 0 1px var(--app-accent);
+  box-shadow: 0 0 0 1.3px var(--app-accent);
 }
 
 .remote-address {

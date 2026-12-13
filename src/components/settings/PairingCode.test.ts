@@ -8,12 +8,12 @@ it('keeps all alignment marks and a quiet border even when the address length ch
   for (const length of [1, 7, 15, 25, 32, 37, 42, 52, 63]) {
     const address = `https://${'a'.repeat(length)}.example.test:8443`
     const code = pairingCode(address)
-    const { types, data, size } = encode(address, { ecc: 'H', border: 4, minVersion: 4 })
+    const { types, data, size } = encode(address, { ecc: 'H', border: 2, minVersion: 4 })
     expect(code.size).toBe(size)
     expect(code.corners).toEqual([
-      [4, 4],
-      [size - 11, 4],
-      [4, size - 11],
+      [2, 2],
+      [size - 9, 2],
+      [2, size - 9],
     ])
     cases.add(code.logoSize > 0)
     const drawn = new Set(

@@ -140,6 +140,8 @@ export default component$(() => {
   const player = state.remoteAccess
   const enabled = player?.enabled ?? store.settings.remoteAccessEnabled
   const address = !state.remoteAccessBusy && !changing ? status.address : undefined
+  // Custom Serve paths can exceed the byte capacity of a high-correction QR code.
+  const showCode = address && new TextEncoder().encode(address).length <= 1273
   return (
     <SettingsShell title="Remote listening">
       <button
@@ -241,12 +243,15 @@ export default component$(() => {
                 </button>
               </div>
               <p role="status">
-                {state.copyMessage || 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'}
+                {state.copyMessage ||
+                  (showCode
+                    ? 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'
+                    : 'This address is too long for a QR code. Copy it to your phone instead.')}
               </p>
             </>
           )}
         </div>
-        {address && <PairingCode address={address} />}
+        {showCode && <PairingCode address={address} />}
       </section>
     </SettingsShell>
   )

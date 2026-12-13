@@ -1,7 +1,8 @@
 import { component$ } from '@builder.io/qwik'
 import { encode, QrCodeDataType } from 'uqr'
 
-const margin = 4
+// Two modules here plus the surrounding panel clearance form the quiet zone.
+const margin = 2
 const badge = 9
 
 export function pairingCode(address: string) {
