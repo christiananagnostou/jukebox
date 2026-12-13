@@ -38,8 +38,10 @@ test('lists watched folders on a direct visit without opening any disclosure', a
   await expect(page.getByRole('button', { name: 'Add folder', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Refresh /music' })).toBeEnabled()
   const collapse = page.getByRole('checkbox', { name: 'Collapse duplicate copies' })
+  await expect(collapse).toBeEnabled()
   await expect(collapse).toBeChecked()
   await collapse.press('Space')
+  await expect(collapse).not.toBeChecked()
   await expect
     .poll(async () => (await recordedCalls(page)).some((c) => c.command === 'set_settings' && c.done))
     .toBeTruthy()
