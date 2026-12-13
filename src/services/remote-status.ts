@@ -45,7 +45,7 @@ export const privateRouteStatus = new RecentStatus(() => invoke<TailscaleStatus>
 function isPrivatePlayerAddress(value: string) {
   if (!URL.canParse(value)) return false
   const url = new URL(value)
-  return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/'
+  return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
 }
 
 export function listeningStatus(player?: RemoteAccessStatus, route?: TailscaleStatus) {

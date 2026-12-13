@@ -282,13 +282,34 @@ label.settings-control-row {
   padding: 1.25rem 0.5rem;
   border-top: 1px solid var(--app-border);
 }
-.remote-overview > div {
+.remote-overview > div:first-child {
   min-width: 0;
   flex: 1;
 }
-.remote-overview img {
+.pairing-code {
+  position: relative;
+  width: 9rem;
+  max-width: 100%;
+  aspect-ratio: 1;
   flex: none;
+  border-radius: 10px;
+  outline: 0.5rem solid var(--app-content-surface);
+  background: var(--app-content-surface);
+  color: var(--app-accent-strong);
 }
+.pairing-code svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.pairing-code img {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 24%;
+  box-shadow: 0 0 0 1.3px var(--app-accent);
+}
+
 .remote-address {
   margin-block: 0.875rem;
 }
@@ -361,7 +382,7 @@ label.settings-control-row {
   .remote-overview {
     flex-direction: column;
   }
-  .remote-overview img {
+  .pairing-code {
     align-self: center;
   }
   .settings-control-group {

@@ -1,8 +1,8 @@
 import { $, component$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
-import { renderSVG } from 'uqr'
 
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
+import { PairingCode } from '~/components/settings/PairingCode'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
@@ -18,15 +18,6 @@ import {
 import { getErrorMessage } from '~/utils/Errors'
 
 import { StoreContext } from '../layout'
-
-const PairingCode = component$(({ address }: { address: string }) => (
-  <img
-    width="156"
-    height="156"
-    alt="Scan to open Jukebox on your phone"
-    src={`data:image/svg+xml,${encodeURIComponent(renderSVG(address, { border: 4 }))}`}
-  />
-))
 
 export default component$(() => {
   const store = useContext(StoreContext)
@@ -149,6 +140,8 @@ export default component$(() => {
   const player = state.remoteAccess
   const enabled = player?.enabled ?? store.settings.remoteAccessEnabled
   const address = !state.remoteAccessBusy && !changing ? status.address : undefined
+  // Custom Serve paths can exceed the byte capacity of a high-correction QR code.
+  const showCode = address && new TextEncoder().encode(address).length <= 1273
   return (
     <SettingsShell title="Remote listening">
       <button
@@ -250,12 +243,15 @@ export default component$(() => {
                 </button>
               </div>
               <p role="status">
-                {state.copyMessage || 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'}
+                {state.copyMessage ||
+                  (showCode
+                    ? 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'
+                    : 'This address is too long for a QR code. Copy it to your phone instead.')}
               </p>
             </>
           )}
         </div>
-        {address && <PairingCode address={address} />}
+        {showCode && <PairingCode address={address} />}
       </section>
     </SettingsShell>
   )

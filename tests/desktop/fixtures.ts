@@ -24,6 +24,7 @@ type FixtureWindow = Window & {
 }
 type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
+  serveUrl?: string
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
   pausedLocal?: boolean
@@ -1336,6 +1337,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             await wait(20)
             return { enabled: true, running: true, url: 'http://127.0.0.1:45321', port: 45321 }
           case 'get_tailscale_status':
+            if (options.serveUrl)
+              return {
+                installed: true,
+                connected: true,
+                serveConfigured: true,
+                serveManaged: false,
+                url: options.serveUrl,
+              }
             if (holdFirstRouteCheck) {
               holdFirstRouteCheck = false
               await new Promise<void>((resolve) => {
