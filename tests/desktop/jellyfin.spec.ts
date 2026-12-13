@@ -26,6 +26,8 @@ test('uses the same edge-to-edge virtual album grid and restores covers on scrol
   await expect(page.getByRole('checkbox', { name: 'Fixture music' })).toBeVisible()
   await localOnly.press('Space')
   await localOnly.press('Escape')
+  await expect(localOnly).toBeHidden()
+  await expect(page.getByLabel('Sources, On this device', { exact: true })).toBeFocused()
   await expect(page.getByRole('link', { name: 'Open album Local Album 1', exact: true })).toBeVisible()
   const grid = page.locator('.album-grid')
   const { rowGap: localRowGap, rowSpacing: localRowSpacing, ...local } = await albumGridGeometry(grid)
