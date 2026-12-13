@@ -93,7 +93,7 @@ export const MusicSourcePicker = component$(() => {
           {warning.value ? (
             <div class="nav-source-status">
               <Link
-                href="/settings/library/#jellyfin-heading"
+                href="/settings/jellyfin/"
                 onClick$={() => {
                   if (disclosure.value) disclosure.value.open = false
                 }}
@@ -108,7 +108,7 @@ export const MusicSourcePicker = component$(() => {
                   <span role="status">Checking Jellyfin</span>
                 ) : (
                   <Link
-                    href="/settings/library/#jellyfin-heading"
+                    href="/settings/jellyfin/"
                     onClick$={() => {
                       if (disclosure.value) disclosure.value.open = false
                     }}
@@ -123,7 +123,7 @@ export const MusicSourcePicker = component$(() => {
       </details>
       {warning.value && (
         <Link
-          href="/settings/library/#jellyfin-heading"
+          href="/settings/jellyfin/"
           class="source-warning-link"
           title={warning.value}
           aria-label={`${warning.value}. Open Jellyfin settings`}

@@ -407,7 +407,7 @@ export default component$<{
           </form>
         ) : null}
         {view.value.state === 'signIn' && (
-          <Link class="playback-accent-text mt-2 inline-block text-sm" href="/settings/library/#jellyfin-heading">
+          <Link class="playback-accent-text mt-2 inline-block text-sm" href="/settings/jellyfin/">
             Reconnect Jellyfin
           </Link>
         )}

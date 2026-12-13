@@ -537,6 +537,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             return { ...playback }
           case 'dispatch_playback_command': {
             const { command } = args.request as { command: PlaybackCommand }
+            if (command.type === 'setRepeat') playback.repeatMode = command.repeatMode
+            if (command.type === 'setShuffle') playback.shuffle = { enabled: command.enabled, seed: command.seed }
             if (command.type === 'setVolume') {
               playback.muted = command.muted
               playback.volumePercent = command.volumePercent

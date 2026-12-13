@@ -17,7 +17,7 @@ test('an unreachable Jellyfin server links to settings and retries the original 
   await expect(player.getByRole('button',{name:'Pause',exact:true})).toHaveCount(0)
   await expect(page.getByRole('main').getByText('This track could not be played')).toHaveCount(0)
   await warning.click()
-  await expect(page).toHaveURL(/settings\/library\/#jellyfin-heading$/)
+  await expect(page).toHaveURL(/settings\/jellyfin\/$/)
   const settings = page.getByRole('region', {name:'Jellyfin',exact:true})
   await expect(settings.getByText('Jellyfin unreachable', {exact:true})).toBeVisible()
   await expect(settings.getByRole('button',{name:'Refresh Jellyfin index'})).toBeDisabled()

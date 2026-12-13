@@ -1,7 +1,8 @@
 import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
+import { EqualizerSelect } from '~/components/Shared/EqualizerSelect'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { EQUALIZER_PRESETS, equalizerPreset } from '~/services/desktop-equalizer'
+import { EQUALIZER_PRESETS } from '~/services/desktop-equalizer'
 import { DEFAULT_VOLUME_PERCENT, playbackSong } from '~/services/playback-view'
 
 import { NextTrack } from '../svg/NextTrack'
@@ -205,18 +206,10 @@ export default component$(() => {
           title={`Equalizer · ${EQUALIZER_PRESETS[store.equalizer.preset].label}`}
         >
           <Equalizer />
-          <select
-            aria-label="Equalizer preset"
+          <EqualizerSelect
+            label="Equalizer preset"
             class="absolute inset-0 h-full w-full cursor-pointer opacity-0 [color-scheme:dark]"
-            value={store.equalizer.preset}
-            onChange$={(_, element) => storeActions.setEqualizerPreset(equalizerPreset(element.value))}
-          >
-            {Object.entries(EQUALIZER_PRESETS).map(([value, preset]) => (
-              <option key={value} value={value}>
-                {preset.label}
-              </option>
-            ))}
-          </select>
+          />
         </label>
       </div>
       {store.equalizer.message && (

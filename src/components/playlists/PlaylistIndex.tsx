@@ -61,14 +61,14 @@ export default component$<{
         )}
         {catalog.access.value === 'signIn' && (
           <p class="playlist-index-message">
-            <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
+            <Link class="playback-accent-text" href="/settings/jellyfin/">
               Reconnect Jellyfin
             </Link>
           </p>
         )}
         {catalog.access.value === 'checking' && !catalog.search.value.trim() && (
           <PlaylistPending text="Waiting for Jellyfin. Check for a system sign-in prompt." delay={2000}>
-            <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
+            <Link class="playback-accent-text" href="/settings/jellyfin/">
               Connection settings
             </Link>
           </PlaylistPending>

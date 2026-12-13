@@ -54,7 +54,7 @@
   border-color: var(--app-text);
 }
 
-:is(.app-checkbox, .app-switch):disabled {
+:is(.app-checkbox, .app-switch):disabled:not([aria-busy='true']) {
   cursor: not-allowed;
   opacity: 0.55;
 }

@@ -78,9 +78,12 @@ test('loads local status independently, reuses it on return and rechecks both on
   await expect(page.getByText('Local player running', { exact: true })).toBeVisible()
   await expect(page.getByText('Checking Tailscale…', { exact: true })).toBeVisible()
   await expect(page.getByText('Install Tailscale', { exact: false })).toHaveCount(0)
+  const controls = page.getByRole('region', { name: 'Remote listening controls' })
+  const before = await controls.boundingBox()
   await finishRouteCheck(page)
   await expect(page.getByRole('button', { name: 'Start private listening' })).toBeEnabled()
 
+  expect(await controls.boundingBox()).toEqual(before)
   const statusCalls = async () =>
     (await recordedCalls(page)).filter((call) =>
       ['get_remote_access_status', 'get_tailscale_status'].includes(call.command)

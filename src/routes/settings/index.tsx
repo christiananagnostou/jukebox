@@ -1,10 +1,11 @@
-import { component$, useContext, useStore } from '@builder.io/qwik'
+import { component$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { savePreferences } from '~/services/bootstrap'
+import { readPreference, STARTUP_KEY, startupPages, startupPath, writePreference } from '~/services/desktop-preferences'
 import { connectionWarning } from '~/services/jellyfin-health'
 import { getErrorMessage } from '~/utils/Errors'
 
@@ -20,8 +21,14 @@ const destinations = [
   {
     icon: 'jellyfin',
     label: 'Jellyfin',
-    href: '/settings/library/#jellyfin-heading',
+    href: '/settings/jellyfin/',
     detail: 'Server sign-in, mobile sharing and search index',
+  },
+  {
+    icon: 'listen',
+    label: 'Playback',
+    href: '/settings/playback/',
+    detail: 'Equalizer, shuffle, repeat and player size',
   },
   { icon: 'import', label: 'Import music', href: '/import/', detail: 'Watch a folder or add individual audio files' },
   {
@@ -40,7 +47,10 @@ const destinations = [
 
 export default component$(() => {
   const store = useContext(StoreContext)
-  const state = useStore({ busy: false, error: '' })
+  const state = useStore({ busy: false, error: '', startup: '/', startupError: false })
+  useVisibleTask$(() => {
+    state.startup = startupPath(readPreference(STARTUP_KEY))
+  })
   const warnings: Record<string, string> = {
     jellyfin: connectionWarning(store.jellyfinHealth),
     folder: Object.keys(store.libraryCatalog.folderErrors).length ? 'A music folder needs attention' : '',
@@ -62,11 +72,40 @@ export default component$(() => {
         ))}
       </nav>
       <section class="settings-control-group" aria-labelledby="window-heading">
-        <header class="settings-group-header">
+        <div class="settings-control-row">
           <div>
-            <h2 id="window-heading">
-              <NavigationIcon name="window" /> Quit when the window closes
+            <h2>
+              <NavigationIcon name="window" />
+              Startup page
             </h2>
+            <p>Open here when Jukebox launches.</p>
+          </div>
+          <select
+            aria-label="Startup page"
+            class="settings-select"
+            value={state.startup}
+            onChange$={(_, el) => {
+              const next = startupPath(el.value)
+              state.startupError = !writePreference(STARTUP_KEY, next)
+              if (state.startupError) el.value = state.startup
+              else state.startup = next
+            }}
+          >
+            {startupPages.map(({ href, label }) => (
+              <option key={href} value={href}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        {state.startupError && (
+          <p class="settings-message" data-tone="error" role="alert">
+            Could not save the startup page on this device.
+          </p>
+        )}
+        <header class="settings-control-row">
+          <div>
+            <h2 id="window-heading">Quit when the window closes</h2>
             <p>Turn this off to keep music and remote listening running in the background.</p>
           </div>
           <Switch

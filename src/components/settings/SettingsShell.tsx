@@ -6,17 +6,18 @@ import { NavigationIcon } from '~/components/svg/NavigationIcon'
 
 export const SettingsShell = component$<{ title: string; overview?: boolean }>((props) => (
   <section class="desktop-page settings-page" aria-labelledby="settings-heading">
-    <PageToolbar title={props.title} id="settings-heading">
-      <Slot name="actions" />
-      {!props.overview && (
-        <Link class="workspace-link" href="/settings/" aria-label="All settings" title="All settings">
-          <NavigationIcon name="settings" />
-          <span>All settings</span>
-        </Link>
-      )}
-    </PageToolbar>
+    <PageToolbar title={props.title} id="settings-heading" />
     <div class="workspace-page settings-workspace">
       <div class="settings-section-content">
+        {!props.overview && (
+          <nav class="settings-return" aria-label="Settings navigation">
+            <Link href="/settings/">
+              <NavigationIcon name="chevron" />
+              All settings
+            </Link>
+            <Slot name="actions" />
+          </nav>
+        )}
         <Slot />
       </div>
     </div>

@@ -13,7 +13,7 @@ export const JellyfinTrackAvailability = component$(
       <span class="flex min-w-0 flex-col text-xs" title={track ? playbackTrackStatus(track) : undefined}>
         <span class="truncate text-slate-400">Jellyfin</span>
         {reason === 'signIn' ? (
-          <Link class="playback-accent-text" href="/settings/library/#jellyfin-heading">
+          <Link class="playback-accent-text" href="/settings/jellyfin/">
             Reconnect
           </Link>
         ) : reason === 'unreachable' && store.musicSources.jellyfin.state === 'ready' ? (

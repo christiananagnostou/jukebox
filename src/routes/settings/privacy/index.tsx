@@ -52,43 +52,42 @@ export default component$(() => {
   return (
     <SettingsShell title="Privacy & diagnostics">
       <section class="settings-control-group" aria-labelledby="listening-history-heading">
-        <header>
-          <h2 id="listening-history-heading">
-            <NavigationIcon name="clock" />
-            Listening history
-          </h2>
-          <p>
-            Jukebox keeps up to 10,000 plays for recent and frequently played views. Track paths are never stored in
-            history.
-          </p>
-        </header>
+        <div class="settings-control-row">
+          <header>
+            <h2 id="listening-history-heading">
+              <NavigationIcon name="clock" />
+              Listening history
+            </h2>
+            <p>Keeps up to 10,000 plays for Recently Played and Most Played. No file paths are saved.</p>
+          </header>
 
-        <div class="settings-action-row">
-          {state.historyAction === 'confirm' ? (
-            <>
-              <button class="settings-danger-action" type="button" onClick$={clearHistory}>
-                Confirm clear history
+          <div class="settings-action-row">
+            {state.historyAction === 'confirm' ? (
+              <>
+                <button class="settings-danger-action" type="button" onClick$={clearHistory}>
+                  Confirm clear history
+                </button>
+                <button class="workspace-secondary-action" type="button" onClick$={() => (state.historyAction = '')}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                aria-label="Clear listening history…"
+                class="workspace-secondary-action"
+                type="button"
+                disabled={state.historyAction === 'clear'}
+                onClick$={() => {
+                  state.historyAction = 'confirm'
+                  state.historyError = ''
+                  state.historyMessage = ''
+                }}
+              >
+                {state.historyAction === 'clear' ? 'Clearing…' : 'Clear history…'}
               </button>
-              <button class="workspace-secondary-action" type="button" onClick$={() => (state.historyAction = '')}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button
-              class="settings-danger-action"
-              type="button"
-              disabled={state.historyAction === 'clear'}
-              onClick$={() => {
-                state.historyAction = 'confirm'
-                state.historyError = ''
-                state.historyMessage = ''
-              }}
-            >
-              {state.historyAction === 'clear' ? 'Clearing…' : 'Clear listening history…'}
-            </button>
-          )}
+            )}
+          </div>
         </div>
-
         {state.historyMessage && (
           <p class="settings-message" data-tone="success" aria-live="polite">
             {state.historyMessage}
@@ -102,18 +101,17 @@ export default component$(() => {
       </section>
 
       <section class="settings-control-group" aria-labelledby="diagnostics-heading">
-        <header>
-          <h2 id="diagnostics-heading">
-            <NavigationIcon name="privacy" />
-            Diagnostics
-          </h2>
-          <p>
-            Copy a summary for a bug report or inspect the logs on this device. They exclude music paths, filenames,
-            device names and private network addresses.
-          </p>
-        </header>
-
-        <div class="settings-action-row">
+        <div class="settings-control-row">
+          <header>
+            <h2 id="diagnostics-heading">
+              <NavigationIcon name="privacy" />
+              Diagnostics
+            </h2>
+            <p>
+              Copy a summary for a bug report. It excludes music paths, filenames, device names and private network
+              addresses.
+            </p>
+          </header>
           <button
             class="workspace-secondary-action"
             type="button"
@@ -123,14 +121,23 @@ export default component$(() => {
             <NavigationIcon name="copy" />
             {state.diagnosticsAction === 'copy' ? 'Copying…' : 'Copy summary'}
           </button>
+        </div>
+        <div class="settings-control-row">
+          <header>
+            <h2>
+              <NavigationIcon name="folder" />
+              Log files
+            </h2>
+            <p>Inspect troubleshooting logs on this computer.</p>
+          </header>
           <button
             class="workspace-secondary-action"
             type="button"
+            aria-label="Open diagnostics folder"
             disabled={Boolean(state.diagnosticsAction)}
             onClick$={() => runDiagnosticsAction('open')}
           >
-            <NavigationIcon name="folder" />
-            {state.diagnosticsAction === 'open' ? 'Opening…' : 'Open diagnostics folder'}
+            {state.diagnosticsAction === 'open' ? 'Opening…' : 'Open folder'}
           </button>
         </div>
         {state.diagnosticsMessage && (

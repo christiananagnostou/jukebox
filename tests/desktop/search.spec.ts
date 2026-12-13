@@ -2,9 +2,9 @@ import { expect, test } from '@playwright/test'
 
 import { finishCatalogRefresh, finishSourceQuery, mockDesktop, recordedCalls } from './fixtures'
 
-test('refreshes the Jellyfin index from Library settings', async ({ page }) => {
+test('refreshes the Jellyfin index from Jellyfin settings', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true, holdCatalogRefresh: true })
-  await page.goto('/settings/library/')
+  await page.goto('/settings/jellyfin/')
   const refresh = page.getByRole('button', { name: 'Refresh Jellyfin index', exact: true })
   await expect(refresh).toHaveCount(1)
   await refresh.click()

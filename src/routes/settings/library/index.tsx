@@ -1,9 +1,8 @@
-import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
-import { Link, type DocumentHead } from '@builder.io/qwik-city'
+import { $, component$, useComputed$, useContext, useOnWindow, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { useNavigate, type DocumentHead } from '@builder.io/qwik-city'
 import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
 
-import { JellyfinConnection } from '~/components/settings/JellyfinConnection'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
@@ -31,6 +30,13 @@ import { getErrorMessage } from '~/utils/Errors'
 import { StoreActionsContext, StoreContext } from '../../layout'
 
 export default component$(() => {
+  const navigate = useNavigate()
+  useOnWindow(
+    'hashchange',
+    $(() => {
+      if (window.location.hash === '#jellyfin-heading') void navigate('/settings/jellyfin/', { replaceState: true })
+    })
+  )
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
   const state = useStore({
@@ -194,7 +200,7 @@ export default component$(() => {
             <p>Jukebox watches enabled folders for new and changed music.</p>
           </div>
           <button
-            class="workspace-primary-action"
+            class="workspace-secondary-action"
             type="button"
             onClick$={chooseMusicFolder}
             disabled={isBusy.value || state.loading}
@@ -238,41 +244,44 @@ export default component$(() => {
                       <p class="settings-root-path" title={root.path}>
                         {root.path}
                       </p>
+                    </div>
+                    <Switch
+                      label={`Watch ${root.path}`}
+                      checked={root.enabled}
+                      busy={state.updatingRoot === root.id}
+                      disabled={active || isBusy.value || state.updatingRoot !== null}
+                      onToggle$={() => toggleRoot(root)}
+                    />
+                  </div>
+                  <div class="settings-scan">
+                    <div>
+                      {' '}
                       <p class="settings-root-state">
                         {root.enabled ? watcherStatusLabel(root.watchStatus) : 'Disabled'}
                         {refresh && !summary ? ` · ${refresh.status.replaceAll('_', ' ')}` : ''}
                       </p>
                       {summary && <p class="settings-root-state">{summary}</p>}
                     </div>
-                    <div class="settings-action-row">
-                      {active && refresh ? (
-                        <button
-                          class="workspace-secondary-action"
-                          type="button"
-                          aria-label={`Cancel refresh for ${root.path}`}
-                          onClick$={() => cancelRefresh(refresh.scan.id)}
-                        >
-                          Cancel refresh
-                        </button>
-                      ) : (
-                        <button
-                          class="workspace-secondary-action"
-                          type="button"
-                          aria-label={`${errorSummary ? 'Retry scan for' : 'Refresh'} ${root.path}`}
-                          disabled={!root.enabled || isBusy.value || state.updatingRoot === root.id}
-                          onClick$={() => refreshRoot(root.id)}
-                        >
-                          <RefreshIcon /> {errorSummary ? 'Retry scan' : 'Refresh'}
-                        </button>
-                      )}
-                      <Switch
-                        label={`Watch ${root.path}`}
-                        checked={root.enabled}
-                        busy={state.updatingRoot === root.id}
-                        disabled={active || isBusy.value || state.updatingRoot !== null}
-                        onToggle$={() => toggleRoot(root)}
-                      />
-                    </div>
+                    {active && refresh ? (
+                      <button
+                        class="workspace-secondary-action"
+                        type="button"
+                        aria-label={`Cancel refresh for ${root.path}`}
+                        onClick$={() => cancelRefresh(refresh.scan.id)}
+                      >
+                        Cancel refresh
+                      </button>
+                    ) : (
+                      <button
+                        class="workspace-secondary-action"
+                        type="button"
+                        aria-label={`${errorSummary ? 'Retry scan for' : 'Refresh'} ${root.path}`}
+                        disabled={!root.enabled || isBusy.value || state.updatingRoot === root.id}
+                        onClick$={() => refreshRoot(root.id)}
+                      >
+                        <RefreshIcon /> {errorSummary ? 'Retry scan' : 'Refresh'}
+                      </button>
+                    )}
                   </div>
                   {active && progress && (
                     <progress
@@ -295,23 +304,22 @@ export default component$(() => {
         ) : (
           !state.error && <p class="settings-empty">Add a folder to start watching it for music.</p>
         )}
-        <div class="settings-action-row">
-          <button
-            class="workspace-link"
-            type="button"
-            onClick$={restoreDefaultFolder}
-            disabled={isBusy.value || state.loading}
-          >
-            Add system music folder
-          </button>
-          <Link class="workspace-link" href="/import/">
-            <NavigationIcon name="import" />
-            Import music
-          </Link>
-        </div>
+        <details class="settings-reset settings-folder-options">
+          <summary>More folder options</summary>
+          <div class="settings-control-row">
+            <p>Add the Music folder for this user account.</p>
+            <button
+              class="workspace-secondary-action"
+              type="button"
+              onClick$={restoreDefaultFolder}
+              disabled={isBusy.value || state.loading}
+            >
+              Add system music folder
+            </button>
+          </div>
+        </details>
       </section>
 
-      <JellyfinConnection />
       <section class="settings-control-group" aria-labelledby="library-display-heading">
         <label class="settings-control-row">
           <span>

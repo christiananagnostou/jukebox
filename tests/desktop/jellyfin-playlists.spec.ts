@@ -131,7 +131,7 @@ test('a slow account restore identifies the connection wait and resumes without 
   await page.goto('/playlists/')
   const index = page.getByRole('region', { name: 'Your playlists', exact: true })
   await expect(index.getByRole('button', { name: 'Local only 1' })).toBeEnabled()
-  await expect(index.getByRole('link', { name: 'Connection settings' })).toHaveAttribute('href', '/settings/library/#jellyfin-heading')
+  await expect(index.getByRole('link', { name: 'Connection settings' })).toHaveAttribute('href', '/settings/jellyfin/')
   await expect(index.getByRole('status')).toContainText('Check for a system sign-in prompt')
   await index.getByRole('button', { name: 'Refresh playlists' }).click()
   await expect(index.getByText('Playlists refreshed')).toHaveCount(0)

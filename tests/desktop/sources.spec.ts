@@ -53,7 +53,7 @@ test('refreshes the Jellyfin catalog without replacing the visible artist list',
   await expect.poll(reads).toBeGreaterThan(initialReads)
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
   const settings = page.getByRole('navigation', { name: 'Settings sections' })
-  await settings.getByRole('link', { name: 'Library', exact: true }).click()
+  await settings.getByRole('link', { name: 'Jellyfin', exact: true }).click()
   const refresh = page.getByRole('button', { name: 'Refresh Jellyfin index' })
   await refresh.click()
   await expect(refresh).toBeDisabled()

@@ -26,7 +26,7 @@ export interface PlaybackIssue {
 export function recoveryLink(reason: PlaybackReason) {
   if (reason === 'folder' || reason === 'file' || reason === 'unavailable')
     return { href: '/settings/library/#music-folders-heading', label: 'Music folders' }
-  if (reason === 'signIn') return { href: '/settings/library/#jellyfin-heading', label: 'Sign in' }
+  if (reason === 'signIn') return { href: '/settings/jellyfin/', label: 'Sign in' }
 }
 
 export class PlaybackFailure extends Error {

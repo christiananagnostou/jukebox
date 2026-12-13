@@ -72,6 +72,10 @@ describe('remote listening setup', () => {
       { ...route, error: 'Error' },
       { ...route, serveConfigured: false },
       { ...route, url: undefined },
+      { ...route, url: 'http://music.example.test' },
+      { ...route, url: 'https://music.example.test/?token=private' },
+      { ...route, url: 'https://user@music.example.test' },
+      { ...route, url: 'invalid' },
     ]) {
       expect(listeningStatus(player, remote).address).toBeUndefined()
     }
