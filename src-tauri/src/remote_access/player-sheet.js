@@ -1,6 +1,3 @@
-export const scrollBehavior = () =>
-  window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
-
 /** Native dialog semantics with an interruptible sheet transition and a drag handle. */
 export const createPlayerSheet = (panel, handle) => {
   const listeners = new AbortController()
@@ -36,7 +33,7 @@ export const createPlayerSheet = (panel, handle) => {
     const from = panel.open ? getComputedStyle(panel).transform : 'none'
     animation?.cancel()
     if (!panel.open) panel.showModal()
-    panel.scrollTop = 0
+    panel.scrollTo({ top: 0, behavior: 'instant' })
     // A repeated open during dismissal resumes from the current visual position.
     const offset =
       from !== 'none' && typeof DOMMatrixReadOnly !== 'undefined' ? `${new DOMMatrixReadOnly(from).m42}px` : '100%'

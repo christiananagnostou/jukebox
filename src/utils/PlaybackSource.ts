@@ -16,9 +16,9 @@ export function playbackSourceCopy(source: PlaybackSource | undefined, songs: So
   const remote = songs.length > 0 && songs.every((song) => song.id.startsWith('jf_'))
   const collectionHref = (kind: 'album' | 'artist') => {
     const tab = kind === 'album' ? 'albums' : 'artists'
-    if (!remote) return `/${tab}/`
     const explicit = source?.kind === kind ? jellyfinDestination(kind, source.jellyfinCollectionId) : undefined
     if (explicit) return libraryDestinationHref(explicit)
+    if (!remote) return `/${tab}/`
     const first = trackMetadataDestinations(songs[0])[kind]
     if (
       first &&

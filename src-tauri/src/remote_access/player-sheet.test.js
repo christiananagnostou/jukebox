@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createPlayerSheet, scrollBehavior } from './player-sheet.js'
+import { createPlayerSheet } from './player-sheet.js'
 
 let panel, handle, sheet
 beforeEach(() => {
   document.body.innerHTML = '<dialog><div id="handle"></div></dialog>'
   panel = document.querySelector('dialog')
   handle = document.querySelector('#handle')
+  panel.scrollTo = vi.fn()
   sheet = createPlayerSheet(panel, handle)
 })
 describe('Now Playing sheet', () => {
@@ -16,7 +17,7 @@ describe('Now Playing sheet', () => {
     await sheet.open()
     expect(panel.open).toBe(true)
     expect(panel.animate).not.toHaveBeenCalled()
-    expect(scrollBehavior()).toBe('instant')
+    expect(panel.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
     panel.dispatchEvent(new Event('cancel', { cancelable: true }))
     await Promise.resolve()
     expect(panel.open).toBe(false)

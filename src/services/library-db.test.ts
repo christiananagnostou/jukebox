@@ -6,7 +6,7 @@ const invokeMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 
-import { rateLocalSong, clearLibrarySongs, deleteSongs, updateFavoriteRating, upsertSongs } from './library-db'
+import { rateLocalSong, clearLibrarySongs, updateFavoriteRating, upsertSongs } from './library-db'
 import { createPlaybackViewState, readyPlaybackTrack } from './playback-view'
 
 const song = (id: string): Song => ({
@@ -48,12 +48,10 @@ describe('library mutation wrappers', () => {
     expect(invokeMock).toHaveBeenCalledWith('upsert_songs', { songs })
   })
 
-  it('sends delete and clear operations to their native boundaries', async () => {
-    await deleteSongs(['one', 'two'])
+  it('sends a clear operation to the native boundary', async () => {
     await clearLibrarySongs()
 
-    expect(invokeMock).toHaveBeenNthCalledWith(1, 'delete_songs', { ids: ['one', 'two'] })
-    expect(invokeMock).toHaveBeenNthCalledWith(2, 'clear_library_songs')
+    expect(invokeMock).toHaveBeenCalledExactlyOnceWith('clear_library_songs')
   })
 
   it('shares one optimistic rating across restored copies, rejects repeats and rolls back failed saves', async () => {
@@ -91,7 +89,6 @@ describe('library mutation wrappers', () => {
 
   it('does not invoke native commands for empty chunkable mutations', async () => {
     await upsertSongs([])
-    await deleteSongs([])
 
     expect(invokeMock).not.toHaveBeenCalled()
   })

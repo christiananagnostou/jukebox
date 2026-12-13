@@ -147,10 +147,6 @@ export function smartRuleNeedsValue(rule: SmartRuleDraft): boolean {
   return !DATE_FIELDS.has(rule.field) || !['is_set', 'is_not_set'].includes(rule.operator)
 }
 
-export function smartRuleWithField(field: SmartRuleField): SmartRuleDraft {
-  return defaultSmartRuleDraft(field)
-}
-
 function assertText(value: string, label: string): string {
   const normalized = value.trim()
   if (!normalized) throw new Error('Enter a value for ' + label.toLowerCase() + '.')

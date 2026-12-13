@@ -298,10 +298,31 @@ describe('persisted private PWA sessions', () => {
     }
     const session = persisted()
 
-    expect(savePersistedSession(storage, 'session', session)).toBe(true)
+    expect(
+      savePersistedSession(
+        storage,
+        'session',
+        restoreQueue(session),
+        session.positionMilliseconds,
+        session.savedAtMilliseconds
+      )
+    ).toBe(true)
     expect(loadPersistedSession(storage, 'session', NOW)).toEqual(session)
     expect(clearPersistedSession(storage, 'session')).toBe(true)
     expect(loadPersistedSession(storage, 'session', NOW)).toBeNull()
+  })
+
+  it('saves only verified queue shapes and never stores Jellyfin labels or artwork', () => {
+    const writes = []
+    const storage = { setItem: (_, value) => writes.push(JSON.parse(value)) }
+    const state = { queue: [track(remoteId, { title: 'Private name', artwork: 'Private art' })], currentIndex: 0 }
+    expect(savePersistedSession(storage, 'session', state, 42.5, NOW)).toBe(false)
+    expect(savePersistedSession(storage, 'session', { ...state, currentIndex: 9 }, 42, NOW)).toBe(false)
+    expect(writes).toHaveLength(0)
+    expect(savePersistedSession(storage, 'session', state, 42, NOW)).toBe(true)
+    expect(writes).toEqual([
+      persisted({ queue: [remote(remoteId)], positionMilliseconds: 42, savedAtMilliseconds: NOW }),
+    ])
   })
 
   it('discards malformed or stale storage without throwing', () => {
@@ -320,8 +341,8 @@ describe('persisted private PWA sessions', () => {
 
     expect(loadPersistedSession(storage, 'session', NOW)).toBeNull()
     expect(removed).toBe(1)
-    expect(savePersistedSession(storage, 'session', persisted())).toBe(false)
-    expect(savePersistedSession(storage, 'session', null)).toBe(false)
+    expect(savePersistedSession(storage, 'session', restoreQueue(persisted()), 0, NOW)).toBe(false)
+    expect(savePersistedSession(storage, 'session', null, 0, NOW)).toBe(false)
   })
 
   it('contains storage access failures', () => {
@@ -338,7 +359,7 @@ describe('persisted private PWA sessions', () => {
     }
 
     expect(loadPersistedSession(storage, 'session', NOW)).toBeNull()
-    expect(savePersistedSession(storage, 'session', persisted())).toBe(false)
+    expect(savePersistedSession(storage, 'session', restoreQueue(persisted()), 0, NOW)).toBe(false)
     expect(clearPersistedSession(storage, 'session')).toBe(false)
   })
 })

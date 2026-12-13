@@ -86,9 +86,15 @@ type PlaylistScreen = PlaylistLocation | { kind: 'import'; preview: M3uImportPre
 
 function rememberPlaylist(next: PlaylistLocation | null, replace = false) {
   const previous = history.state?.jukeboxPlaylist as PlaylistLocation | undefined
-  if (!replace && next?.kind === previous?.kind && next?.id === previous?.id) return
+  const same = next?.kind === previous?.kind && next?.id === previous?.id
+  if (!replace && same) return
   history[replace ? 'replaceState' : 'pushState'](
-    { ...history.state, jukeboxPlaylist: next, jukeboxPlaylistFilter: '', jukeboxCatalog: undefined },
+    {
+      ...history.state,
+      jukeboxPlaylist: next,
+      jukeboxPlaylistFilter: same ? history.state?.jukeboxPlaylistFilter : '',
+      jukeboxCatalog: undefined,
+    },
     ''
   )
 }
@@ -289,6 +295,7 @@ export default component$(() => {
   const smartPlaylistUpdated = $(async (playlist: PlaylistSummary) => {
     if (selection.value?.id === playlist.id) {
       selection.value.name = playlist.name
+      rememberPlaylist({ kind: 'smart', id: playlist.id, name: playlist.name }, true)
       state.notice = `Updated ${playlist.name}.`
     }
     await catalog.reloadSaved()
@@ -333,8 +340,8 @@ export default component$(() => {
     await catalog.reloadSaved()
   })
 
-  const m3uImportDiscarded = $(() => {
-    state.screen = null
+  const m3uImportDiscarded = $(async () => {
+    await showPlaylist(history.state?.jukeboxPlaylist)
     state.notice = 'Playlist import discarded.'
   })
 
@@ -362,7 +369,8 @@ export default component$(() => {
       const renamed = await renamePlaylist(selectedId.value, name)
       if (selection.value?.id !== renamed.id) return
       selection.value.name = renamed.name
-      state.draftName = renamed.name
+      rememberPlaylist({ kind: 'manual', id: renamed.id, name: renamed.name }, true)
+      state.draftName = ''
       state.editor = ''
       state.notice = `Renamed playlist to ${renamed.name}.`
       await catalog.reloadSaved()
@@ -385,8 +393,6 @@ export default component$(() => {
       if (selectedId.value !== id) return
       rememberPlaylist(null, true)
       state.screen = null
-      state.draftName = ''
-      state.editor = ''
       state.notice = `Deleted ${deletedName}.`
       await catalog.reloadSaved()
     } catch (error) {
@@ -585,7 +591,8 @@ export default component$(() => {
     Boolean(exportPreview.value || state.editor || selectedStatus.value || state.notice)
   )
 
-  const browsing = !state.screen
+  const screen = state.screen
+  const browsing = !screen
   const noMatches = browsing && catalog.empty.value && !visibleBuiltIns.value.length
   const entryPending = useComputed$(
     () => entries.status === 'loading' || normalizeCatalogSearch(entrySearch.value) !== entryQuery.value
@@ -613,7 +620,7 @@ export default component$(() => {
             </summary>
             <div aria-label="Built-in collections">
               {visibleBuiltIns.value.map((collection) => {
-                const selected = state.screen?.kind === 'builtIn' && collection.kind === state.screen.id
+                const selected = screen?.kind === 'builtIn' && collection.kind === screen.id
                 const count = catalog.saved.metadata?.[collection.kind]
                 return (
                   <button
@@ -677,7 +684,7 @@ export default component$(() => {
               value={catalog.search.value}
               onChange$={catalog.setTerm}
               pending={catalog.pending.value}
-              secondary={state.screen?.kind === 'builtIn' || Boolean(selection.value)}
+              secondary={screen?.kind === 'builtIn' || Boolean(selection.value)}
               label="Search playlists and their tracks"
               placeholder="Search playlists and their tracks"
               clearLabel="Clear library search"
@@ -687,7 +694,7 @@ export default component$(() => {
             <button
               class="page-toolbar-button"
               type="button"
-              aria-current={state.screen?.kind === 'create' && state.screen.id === 'manual' ? 'page' : undefined}
+              aria-current={screen?.kind === 'create' && screen.id === 'manual' ? 'page' : undefined}
               onClick$={() => beginPlaylist('manual')}
               disabled={busy.value}
             >
@@ -697,7 +704,7 @@ export default component$(() => {
             <button
               class="page-toolbar-button"
               type="button"
-              aria-current={state.screen?.kind === 'create' && state.screen.id === 'smart' ? 'page' : undefined}
+              aria-current={screen?.kind === 'create' && screen.id === 'smart' ? 'page' : undefined}
               onClick$={() => beginPlaylist('smart')}
               disabled={busy.value}
             >
@@ -708,7 +715,7 @@ export default component$(() => {
               class="page-toolbar-button"
               type="button"
               onClick$={beginM3uImport}
-              disabled={busy.value || state.screen?.kind === 'import'}
+              disabled={busy.value || screen?.kind === 'import'}
             >
               <NavigationIcon name="import" />
               {state.action === 'import-picker' ? 'Opening…' : 'Import M3U playlist'}
@@ -717,23 +724,23 @@ export default component$(() => {
         </aside>
 
         <div class="flex min-h-0 min-w-0 flex-col">
-          {state.screen?.kind === 'import' ? (
+          {screen?.kind === 'import' ? (
             <M3uImportView
-              preview={state.screen.preview}
+              preview={screen.preview}
               onApplied$={m3uImportApplied}
               onBusyChange$={m3uImportBusyChanged}
               onDiscarded$={m3uImportDiscarded}
             />
-          ) : state.screen?.kind === 'builtIn' ? (
-            <BuiltInCollectionView key={state.screen.id} kind={state.screen.id} search={entrySearch} />
-          ) : state.screen?.kind === 'create' && state.screen.id === 'manual' ? (
+          ) : screen?.kind === 'builtIn' ? (
+            <BuiltInCollectionView key={screen.id} kind={screen.id} search={entrySearch} />
+          ) : screen?.kind === 'create' && screen.id === 'manual' ? (
             <NewPlaylistView
               error={state.error}
               busy={busy.value}
               onCreate$={createPlaylistRecord}
               onCancel$={() => history.back()}
             />
-          ) : state.screen?.kind === 'create' && state.screen.id === 'smart' ? (
+          ) : screen?.kind === 'create' && screen.id === 'smart' ? (
             <SmartPlaylistView
               search={entrySearch}
               key="new-smart"

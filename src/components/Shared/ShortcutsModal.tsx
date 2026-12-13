@@ -23,7 +23,9 @@ export const ShortcutsModal = component$(() => {
       ref={dialog}
       class="shortcuts-dialog"
       aria-label="Keyboard shortcuts"
-      onClose$={() => (store.showKeyShortcuts = false)}
+      onClose$={(_, panel) => {
+        if (!panel.open) store.showKeyShortcuts = false
+      }}
       onClick$={(event, panel) => {
         if (event.target === panel) panel.close()
       }}

@@ -8,7 +8,6 @@ import {
   smartPlaylistDraftFromDefinition,
   smartRuleNeedsValue,
   smartRuleOperators,
-  smartRuleWithField,
   type SmartPlaylistDraft,
 } from './smart-playlist-editor'
 
@@ -50,8 +49,8 @@ describe('smart playlist editor model', () => {
       sort: 'default',
       direction: 'asc',
     })
-    expect(smartRuleWithField('artist')).toEqual({ field: 'artist', operator: 'contains', value: '' })
-    expect(smartRuleWithField('sample_rate')).toEqual({
+    expect(defaultSmartRuleDraft('artist')).toEqual({ field: 'artist', operator: 'contains', value: '' })
+    expect(defaultSmartRuleDraft('sample_rate')).toEqual({
       field: 'sample_rate',
       operator: 'greater_than_or_equal',
       value: '44100',

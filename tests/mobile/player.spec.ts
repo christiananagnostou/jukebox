@@ -1,5 +1,5 @@
 import { readdir } from 'node:fs/promises'
-import { test, expect } from './fixtures'
+import { test, expect } from '@playwright/test'
 
 test.afterEach(async ({ request }) => {
   await request.post('/test/network?offline=0')
@@ -12,6 +12,8 @@ test('keeps Now Playing reachable by keyboard at narrow, phone and desktop width
   await page.locator('[data-track-id="0"]').click()
   const opener = page.locator('#open-player')
   const sheet = page.locator('#now-playing-panel')
+  await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'auto')
+  await expect(sheet).toHaveCSS('scroll-behavior', 'auto')
   for (const [width, height] of [[320, 568], [390, 844], [1440, 900]]) {
     await page.setViewportSize({ width, height })
     await expect(opener).toBeInViewport()
@@ -176,7 +178,10 @@ test('saved audio and all Qwik screens work after an unavailable-host reload', a
 
 test('virtualizes Songs past 500 and starts playback from the exact tapped result', async ({ page, request }) => {
   await request.post('/test/large-library?enabled=1')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.goto('/')
+  await expect(page.locator('html')).toHaveCSS('scroll-behavior', 'smooth')
+  await expect(page.locator('#now-playing-panel')).toHaveCSS('scroll-behavior', 'smooth')
   const picker = page.locator('.source-trigger')
   await picker.click()
   await page.getByRole('checkbox', { name: 'On your computer', exact: true }).check()

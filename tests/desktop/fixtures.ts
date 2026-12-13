@@ -1033,6 +1033,20 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               index: authored.findIndex((entry) => entry.id === args.entryId),
               limited: false,
             }
+          case 'pick_m3u_import':
+            return {
+              token: 'fixture-preview-token',
+              suggestedName: 'Review only',
+              totalEntries: 1,
+              matchedEntries: 1,
+              ambiguousEntries: 0,
+              duplicateEntries: 0,
+              unavailableEntries: 0,
+              unmatchedEntries: 0,
+              missingEntries: 0,
+            }
+          case 'discard_m3u_import':
+            return true
           case 'preview_m3u_export':
             return {
               exportedEntries: authored.filter((entry) => entry.sourceId === 'local').length,

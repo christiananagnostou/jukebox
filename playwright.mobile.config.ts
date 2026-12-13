@@ -13,6 +13,6 @@ export default defineConfig({
   ],
   webServer: {
     command: 'node scripts/mobile-preview.mjs --ephemeral-port',
-    wait: { stdout: /^Mobile fixture: (?<jukebox_mobile_fixture_url>http:\/\/127\.0\.0\.1:\d+)\r?\n/m },
+    wait: { stdout: /^Mobile fixture: (?<playwright_test_base_url>http:\/\/127\.0\.0\.1:\d+)\r?\n/m },
   },
 })

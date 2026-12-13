@@ -140,13 +140,6 @@ export interface AggregateCatalogState<Item, Metadata = never> {
   total: number
 }
 
-export interface ArtistSummary {
-  albumCount: number
-  name: string
-  trackCount: number
-  value: string
-}
-
 export interface AlbumSummary {
   artist: string
   artistValue: string
@@ -219,18 +212,6 @@ export type PlaybackRequest = {
 export type PlaybackPreparation = (
   signal: AbortSignal
 ) => PlaybackRequest | undefined | Promise<PlaybackRequest | undefined>
-
-export interface Metadata {
-  id: string
-  codec: string
-  duration: string
-  sample_rate: number
-  meta_tags: { [key: string]: string }
-  visual_info: {
-    media_type: string
-    image_path: string
-  }
-}
 
 export type ListItemStyle = {
   position: 'absolute' | 'relative'

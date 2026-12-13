@@ -17,8 +17,6 @@ import {
   librarySongAt,
   loadTrackSelection,
   queryAlbums,
-  queryArtists,
-  queryFacets,
   queryStorage,
   queryTracks,
   resolvePlaybackTracks,
@@ -128,36 +126,13 @@ describe('native library commands', () => {
     expect(invokeMock).toHaveBeenNthCalledWith(2, 'resolve_playback_tracks', { trackIds: ids.slice(10_000) })
   })
 
-  it('uses bounded aggregate query payloads for artist and album pages', async () => {
+  it('uses bounded aggregate query payloads for album pages', async () => {
     invokeMock.mockResolvedValue({ items: [], revision: 3, total: 0 })
     const query = { artist: 'Björk', direction: 'desc' as const, limit: 50, offset: 100, q: 'ambient' }
 
-    await queryArtists(query)
     await queryAlbums(query)
 
-    expect(invokeMock).toHaveBeenNthCalledWith(1, 'query_artists', { query })
-    expect(invokeMock).toHaveBeenNthCalledWith(2, 'query_albums', { query })
-  })
-
-  it('sends bounded facet filters through the native boundary', async () => {
-    invokeMock.mockResolvedValue({ items: [{ count: 4, value: 'Ambient' }], revision: 3, total: 1 })
-    const query = {
-      filters: {
-        availability: 'available' as const,
-        direction: 'asc' as const,
-        genre: 'Ambient',
-        limit: 100,
-        q: '',
-        sort: 'default' as const,
-      },
-      kind: 'genre' as const,
-      limit: 50,
-      offset: 0,
-    }
-
-    await queryFacets(query)
-
-    expect(invokeMock).toHaveBeenCalledWith('query_facets', { query })
+    expect(invokeMock).toHaveBeenNthCalledWith(1, 'query_albums', { query })
   })
 
   it('sends bounded storage traversal payloads through the native boundary', async () => {

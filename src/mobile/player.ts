@@ -5,7 +5,6 @@ import {
   clampSeekTarget,
   clearPersistedSession,
   clearQueue,
-  createPersistedSession,
   currentTrack,
   endTrack,
   jellyfinTrackReference,
@@ -438,8 +437,7 @@ export class PlayerController {
       s.queue.currentIndex === null
         ? 0
         : Math.max(0, Math.round((this.resumePosition || this.audio.currentTime || 0) * 1000))
-    const session = createPersistedSession(s.queue, position, Date.now())
-    if (session) savePersistedSession(this.storage, SESSION_KEY, session)
+    savePersistedSession(this.storage, SESSION_KEY, s.queue, position)
   }
   private restore() {
     if (!this.storage) return

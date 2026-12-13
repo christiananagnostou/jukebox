@@ -1,7 +1,6 @@
 import type {
   AggregateCatalogState,
   AlbumSummary,
-  ArtistSummary,
   LibraryCatalogState,
   PlaybackTrackView,
   Song,
@@ -12,7 +11,7 @@ import { invoke } from '~/services/native-command'
 import { evictDistantPages, itemAt, pageRange } from '~/services/page-window'
 import { getErrorMessage } from '~/utils/Errors'
 
-export type { AggregateCatalogState, AlbumSummary, ArtistSummary } from '~/App'
+export type { AggregateCatalogState, AlbumSummary } from '~/App'
 
 export const LIBRARY_PAGE_SIZE = 100
 export const AGGREGATE_PAGE_SIZE = 100
@@ -49,20 +48,6 @@ export interface TrackQuery {
 }
 
 export type TrackQueryScope = Omit<TrackQuery, 'cursor' | 'offset' | 'limit'>
-
-type TrackFacet = 'codec' | 'genre' | 'year'
-
-export interface FacetQuery {
-  filters: TrackQuery
-  kind: TrackFacet
-  limit: number
-  offset: number
-}
-
-export interface FacetItem {
-  count: number
-  value: string
-}
 
 export interface AggregateQuery {
   artist?: string
@@ -296,14 +281,6 @@ export function collectionPlayback(
 
 export function jellyfinCollectionTrackIds(items: BuiltInCollectionItem[]): string[] {
   return items.flatMap(({ track }) => ('sourceId' in track ? [track.id] : []))
-}
-
-export function queryFacets(query: FacetQuery): Promise<AggregatePage<FacetItem>> {
-  return invoke('query_facets', { query })
-}
-
-export function queryArtists(query: AggregateQuery): Promise<AggregatePage<ArtistSummary>> {
-  return invoke('query_artists', { query })
 }
 
 export function queryAlbums(query: AggregateQuery): Promise<AggregatePage<AlbumSummary>> {

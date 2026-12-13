@@ -324,15 +324,16 @@ export const loadPersistedSession = (storage, key, nowMilliseconds = Date.now())
 /**
  * @param {{ setItem: (key: string, value: string) => void }} storage
  * @param {string} key
- * @param {PersistedPlayerSession} session
+ * @param {PlayerState} state
+ * @param {number} positionMilliseconds
+ * @param {number} [nowMilliseconds]
  * @returns {boolean}
  */
-export const savePersistedSession = (storage, key, session) => {
-  if (!isRecord(session)) return false
-  const parsed = parsePersistedSession(session, session.savedAtMilliseconds)
-  if (!parsed) return false
+export const savePersistedSession = (storage, key, state, positionMilliseconds, nowMilliseconds = Date.now()) => {
   try {
-    storage.setItem(key, JSON.stringify(parsed))
+    const session = createPersistedSession(state, positionMilliseconds, nowMilliseconds)
+    if (!session) return false
+    storage.setItem(key, JSON.stringify(session))
     return true
   } catch {
     return false
