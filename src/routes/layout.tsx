@@ -31,6 +31,7 @@ export default component$(() => {
       jellyfinCatalogRefreshKey: 0,
       playback: createPlaybackViewState(),
       equalizer: { preset: 'off', message: '' },
+      pendingRatings: {},
       jellyfinRatingsRevision: 0,
       listeningHistoryRevision: 0,
       sorting: 'default',

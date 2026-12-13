@@ -14,7 +14,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 import type { Song, Store, StoreActions } from '~/App'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { createMusicSources } from '~/services/music-sources'
-import { commitPlaybackView, createPlaybackViewState, readyPlaybackTrack } from '~/services/playback-view'
+import { createPlaybackViewState, readyPlaybackTrack } from '~/services/playback-view'
 
 import Player from './player'
 import Queue from './queue'
@@ -53,6 +53,7 @@ const secondUpcoming = song('second-upcoming', 'Amarantine', 'Enya', 'Amarantine
 
 const Harness = component$(() => {
   const store = useStore({
+    pendingRatings: {},
     libraryCatalog: { folderErrors: {}, refreshKey: 0 },
     musicSources: createMusicSources(),
     equalizer: { preset: 'off', message: '' },
@@ -74,7 +75,7 @@ const Harness = component$(() => {
   } as StoreActions)
 
   const swap = $(() => {
-    commitPlaybackView(store.playback, {
+    Object.assign(store.playback, {
       ...store.playback,
       context: [second, secondUpcoming].map(readyPlaybackTrack),
       current: readyPlaybackTrack(second),

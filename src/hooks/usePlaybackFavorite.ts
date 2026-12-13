@@ -3,8 +3,7 @@ import { $, useComputed$, useContext, useSignal, useStore, useVisibleTask$, type
 import type { Song } from '~/App'
 import { StoreContext } from '~/routes/layout'
 import { jellyfinFavoriteRating, setJellyfinFavoriteRating } from '~/services/jellyfin'
-import { updateFavoriteRating } from '~/services/library-db'
-import { playbackTrackOccurrences } from '~/services/playback-view'
+import { rateLocalSong } from '~/services/library-db'
 import { getErrorMessage } from '~/utils/Errors'
 
 type Rating = Song['favorRating']
@@ -28,7 +27,6 @@ export function usePlaybackFavorite(current: Signal<Song | undefined>) {
       return
     }
     const connection = track(() => store.musicSources.jellyfin)
-    const revision = track(() => store.jellyfinRatingsRevision)
     track(() => retry.value)
     if (connection.state !== 'ready') {
       remote.value = undefined
@@ -40,20 +38,17 @@ export function usePlaybackFavorite(current: Signal<Song | undefined>) {
       active = false
     })
     const publish = (favorite: FavoriteState) => {
-      if (
-        active &&
-        id === current.value?.id &&
-        generation === store.musicSources.jellyfin.generation &&
-        revision === store.jellyfinRatingsRevision
-      )
+      if (active && id === current.value?.id && generation === store.musicSources.jellyfin.generation)
         remote.value = { id, generation, favorite }
     }
     if (remote.value?.id !== id || remote.value.generation !== generation || remote.value.favorite.state !== 'ready')
       publish({ state: 'loading' })
+    const previous = remote.value
     try {
       const rating = await jellyfinFavoriteRating(id)
-      publish({ state: 'ready', rating })
+      if (remote.value === previous) publish({ state: 'ready', rating })
     } catch (error) {
+      if (remote.value !== previous) return
       const message = getErrorMessage(error)
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
       publish({ state: code === 'unverified_account' || code === 'disconnected' ? 'blocked' : 'retry', message })
@@ -63,7 +58,7 @@ export function usePlaybackFavorite(current: Signal<Song | undefined>) {
   const favorite = useComputed$((): FavoriteState => {
     const song = current.value
     if (!song) return { state: 'blocked', message: 'No track selected' }
-    if (!song.id.startsWith('jf_')) return { state: 'ready', rating: song.favorRating }
+    if (!song.id.startsWith('jf_')) return { state: 'ready', rating: store.pendingRatings[song.id] ?? song.favorRating }
     const connection = store.musicSources.jellyfin
     if (connection.state === 'checking') return { state: 'loading' }
     if (connection.state !== 'ready') return { state: 'blocked', message: 'Connect to Jellyfin to rate this track.' }
@@ -73,7 +68,9 @@ export function usePlaybackFavorite(current: Signal<Song | undefined>) {
       : { state: 'loading' }
   })
   const error = useComputed$(() => (failure.value?.id === current.value?.id ? failure.value?.message : undefined))
-  const saving = useComputed$(() => !!current.value && !!pending[current.value.id])
+  const saving = useComputed$(
+    () => !!current.value && (!!pending[current.value.id] || store.pendingRatings[current.value.id] !== undefined)
+  )
   const next = useComputed$(() =>
     favorite.value.state === 'ready' ? (((favorite.value.rating + 1) % 3) as Rating) : 0
   )
@@ -81,7 +78,7 @@ export function usePlaybackFavorite(current: Signal<Song | undefined>) {
   const cycle = $(async () => {
     const song = current.value
     const value = favorite.value
-    if (!song || pending[song.id]) return
+    if (!song || saving.value) return
     if (value.state === 'retry') {
       retry.value += 1
       return
@@ -90,18 +87,16 @@ export function usePlaybackFavorite(current: Signal<Song | undefined>) {
     const rating = next.value
     const id = song.id
     const generation = store.musicSources.jellyfin.generation
-    pending[id] = true
     failure.value = undefined
     try {
       if (id.startsWith('jf_')) {
+        pending[id] = true
         await setJellyfinFavoriteRating(id, rating)
         if (current.value?.id === id && store.musicSources.jellyfin.generation === generation)
           remote.value = { id, generation, favorite: { state: 'ready', rating } }
         store.jellyfinRatingsRevision += 1
       } else {
-        await updateFavoriteRating(id, rating)
-        for (const occurrence of playbackTrackOccurrences(store.playback, id)) occurrence.favorRating = rating
-        store.libraryCatalog.refreshKey += 1
+        await rateLocalSong(store, song, rating)
       }
     } catch (error) {
       if (current.value?.id === id) {

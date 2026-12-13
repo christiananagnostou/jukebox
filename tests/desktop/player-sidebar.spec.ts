@@ -93,3 +93,48 @@ test('a failed detail read preserves playback, basic tags and a working retry', 
   await expect(details(page).getByText('Composer 1')).toBeVisible()
   expect(await requests(page)).toHaveLength(2)
 })
+
+test('loads later restored queue rows on demand without asking to retry unrequested tracks', async ({page}) => {
+  await mockDesktop(page,{exposeSources:true,pausedJellyfin:true,queueSize:100})
+  await page.goto('/songs/')
+  const rows=page.locator('.playback-manual-row')
+  const reads=async()=> (await recordedCalls(page)).filter(c=>c.command==='jellyfin_resolve_tracks').map(c=>(c.args.trackIds as string[]).length)
+  await expect(rows).toHaveCount(100)
+  await expect(rows.first()).toContainText('Track 2')
+  expect(await reads()).toEqual([32])
+  await expect(rows.last().getByText('Retry',{exact:true})).toHaveCount(0)
+  await rows.last().scrollIntoViewIfNeeded()
+  await expect(rows.filter({hasText:'Track 2'})).toHaveCount(100)
+  expect(await reads()).toEqual([32,32,32,5])
+})
+
+test('a volume drag previews every step and persists only the final value',async({page})=>{
+  await mockDesktop(page,{pausedLocal:true,mixedPlaylists:true,exposeSources:true})
+  await page.goto('/songs/')
+  await expect(player(page)).toContainText('Local Song 1')
+  const slider = page.getByRole('slider',{name:'Volume',exact:true})
+  const saves=async()=> (await recordedCalls(page)).filter(c=>c.command==='dispatch_playback_command' && (c.args.request as {command:{type:string}}).command.type==='setVolume')
+  for (const n of [76,39,0,22]) {
+    await slider.evaluate((el:HTMLInputElement,value)=>{el.value=String(value);el.dispatchEvent(new Event('input',{bubbles:true}))},n)
+    await expect(slider).toHaveAttribute('aria-valuetext',new RegExp('^'+n+' percent'))
+  }
+  expect(await saves()).toHaveLength(0)
+  await slider.dispatchEvent('change')
+  await expect.poll(saves).toHaveLength(1)
+  await slider.press('ArrowRight')
+  await expect.poll(saves).toHaveLength(2)
+  await expect(slider).toHaveAttribute('aria-valuetext','23 percent')
+})
+
+test('a restored song has one rating across the table and player',async({page})=>{
+  await mockDesktop(page,{pausedLocal:true,mixedPlaylists:true,exposeSources:true})
+  await page.goto('/songs/')
+  const row=page.locator('[data-catalog-item="local-0"]')
+  const star=(n:number)=>'Set favorite rating to '+n
+  await expect(player(page).getByRole('button',{name:star(1)})).toBeEnabled()
+  await row.getByRole('button',{name:star(1)}).click()
+  await player(page).getByRole('button',{name:star(2)}).click()
+  await row.getByRole('button',{name:star(0)}).click()
+  await expect(player(page).getByRole('button',{name:star(1)})).toBeEnabled()
+  expect((await recordedCalls(page)).filter(c=>c.command==='update_favorite_rating').map(c=>c.args.rating)).toEqual([1,2,0])
+})

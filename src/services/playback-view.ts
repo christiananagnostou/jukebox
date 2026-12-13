@@ -7,6 +7,7 @@ import { playbackReasons } from './playback-issue'
 
 export const PLAYBACK_ERROR_MESSAGE = playbackReasons.playback
 export const PLAYBACK_PERSISTENCE_WARNING_MESSAGE = 'Playback progress may not be saved'
+export const VISIBLE_QUEUE_LIMIT = 100
 export const DEFAULT_VOLUME_PERCENT = 100
 
 export interface PlaybackMetadataProjection {
@@ -71,10 +72,6 @@ export function projectPlaybackView(
   }
 }
 
-export function commitPlaybackView(target: PlaybackViewState, next: PlaybackViewState): void {
-  Object.assign(target, next)
-}
-
 export function readyPlaybackTrack(song: Song): PlaybackTrackView {
   return { id: song.id, state: 'ready', song }
 }
@@ -89,7 +86,7 @@ export function playbackTrackTitle(track: PlaybackTrackView): string {
 
 export function playbackTrackStatus(track: PlaybackTrackView): string {
   if (track.state === 'ready') return ''
-  if (track.state === 'unresolved') return 'Details load when played'
+  if (track.state === 'unresolved') return 'Loading details…'
   switch (track.reason) {
     case 'signIn':
       return 'Reconnect the original Jellyfin account in Settings.'
@@ -103,12 +100,14 @@ export function playbackTrackStatus(track: PlaybackTrackView): string {
 }
 
 export function playbackTrackOccurrences(playback: PlaybackViewState, trackId: string): Song[] {
-  const occurrences = [
-    playbackSong(playback.current),
-    ...playback.context.map(playbackSong),
-    ...playback.queue.map((entry) => playbackSong(entry.track)),
-  ]
-  return [...new Set(occurrences.filter((song): song is Song => song?.id === trackId))]
+  const songs = new Set<Song>()
+  const collect = (track?: PlaybackTrackView) => {
+    if (track?.id === trackId && track.state === 'ready') songs.add(track.song)
+  }
+  collect(playback.current)
+  for (const track of playback.context) collect(track)
+  for (const entry of playback.queue) collect(entry.track)
+  return [...songs]
 }
 
 export function isPlayingPlaylistEntry(

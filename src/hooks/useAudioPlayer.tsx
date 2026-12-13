@@ -23,7 +23,13 @@ import {
 } from '~/services/playback-client'
 import { healthFailure, metadataFailure, PlaybackFailure, type PlaybackReason } from '~/services/playback-issue'
 import { PlaybackMetadata, REMOTE_PLAYBACK_BATCH_SIZE } from '~/services/playback-metadata'
-import { commitPlaybackView, PLAYBACK_ERROR_MESSAGE, playbackSong, projectPlaybackView } from '~/services/playback-view'
+import {
+  VISIBLE_QUEUE_LIMIT,
+  PLAYBACK_ERROR_MESSAGE,
+  playbackSong,
+  projectPlaybackView,
+} from '~/services/playback-view'
+import { upcomingContextIndices } from '~/utils/Songs'
 
 export { PLAYBACK_ERROR_MESSAGE, PLAYBACK_PERSISTENCE_WARNING_MESSAGE } from '~/services/playback-view'
 
@@ -129,12 +135,13 @@ export interface PlaybackController {
   removeQueuedSong(entryId: string): Promise<void>
   refreshVisibleMetadata(): void
   invalidateRemoteMetadata(expired?: boolean): void
+  loadQueueThrough(index: number): Promise<void>
   retryTrackMetadata(id: string): Promise<void>
   seekSong(positionSeconds: number): Promise<void>
   setMuted(muted: boolean): Promise<void>
   setRepeatMode(repeatMode: PlaybackSnapshot['repeatMode']): Promise<void>
   setShuffleEnabled(enabled: boolean): Promise<void>
-  setVolumePercent(volumePercent: number): Promise<void>
+  setVolumePercent(volumePercent: number, mode?: 'preview' | 'flush'): Promise<void>
   undoQueueEdit(): Promise<void>
 }
 
@@ -243,6 +250,12 @@ export function createPlaybackController(
   const pendingQueueTracks = new Map<string, string>()
   let undoTrackIds = new Set<string>()
   let mirroredSnapshot: PlaybackSnapshot | undefined
+  let volumeIntent: { volumePercent: number; muted: boolean; preview: boolean } | undefined
+  const applyVolume = ({ volumePercent, muted }: Pick<PlaybackSnapshot, 'volumePercent' | 'muted'>) => {
+    store.playback.volumePercent = volumePercent
+    store.playback.muted = transport.muted = muted
+    transport.volume = volumePercent / 100
+  }
   let disposed = false
   let transition: TransitionState = { state: 'idle' }
   let intent: AbortController | undefined
@@ -404,9 +417,8 @@ export function createPlaybackController(
     } else if (current?.jellyfinAudio?.durationMs && !playback.duration) {
       playback.duration = current.jellyfinAudio.durationMs / 1000
     }
-    commitPlaybackView(store.playback, playback)
-    transport.muted = snapshot.muted
-    transport.volume = snapshot.volumePercent / 100
+    Object.assign(store.playback, playback)
+    applyVolume(volumeIntent ?? snapshot)
 
     const retained = snapshotTrackIds(snapshot)
     if (projection.context === initialContext) for (const track of initialContext) retained.add(track.id)
@@ -855,7 +867,14 @@ export function createPlaybackController(
     if (snapshot.transitionPending) {
       snapshot = await bridge.dispatch({ type: 'rejectTransition', code: 'unknown', recoverable: true })
     }
-    await metadata.resolve([...snapshotTrackIds(snapshot)].filter((id) => !parseJellyfinId(id)))
+    const { cursor, order, trackIds } = snapshot.context
+    const window = [
+      ...(cursor != null && cursor > 0 ? [trackIds[order[cursor - 1]]] : []),
+      ...(snapshot.current ? [snapshot.current.trackId] : []),
+      ...upcomingContextIndices(snapshot).map((i) => trackIds[i]),
+      ...snapshot.queue.slice(0, REMOTE_PLAYBACK_BATCH_SIZE).map((entry) => entry.trackId),
+    ]
+    await metadata.resolve(window.filter((id) => !parseJellyfinId(id)))
     mirrorSnapshot(snapshot)
     refreshVisibleMetadata()
   }
@@ -1024,6 +1043,25 @@ export function createPlaybackController(
       ? transition.completion
       : withIntent((signal) => runTransition(command, signal))
 
+  const changeVolume = async (volumePercent: number, muted: boolean, preview = false) => {
+    const next = { volumePercent, muted, preview }
+    volumeIntent = next
+    applyVolume(next)
+    if (preview) return
+    try {
+      await waitForTransition()
+      if (disposed || volumeIntent !== next) return
+      const snapshot = await bridge.dispatch({ type: 'setVolume', volumePercent, muted })
+      if (volumeIntent === next) volumeIntent = undefined
+      mirrorSnapshot(snapshot)
+    } catch {
+      if (disposed || volumeIntent !== next) return
+      volumeIntent = undefined
+      if (mirroredSnapshot) applyVolume(mirroredSnapshot)
+      store.playback.error = 'Volume could not be saved'
+    }
+  }
+
   const remoteDuration = () => (loadedMedia?.audio?.durationMs ?? 0) / 1000
   const recoverRemote = (position: number, duration: number) =>
     playByTransport({ type: 'recoverRemote', position: Math.min(Math.max(0, position), duration), duration })
@@ -1124,9 +1162,8 @@ export function createPlaybackController(
       await dispatchQueueEdit({ type: 'moveQueueEntry', entryId, beforeEntryId })
     },
     nextSong: () => {
-      const first = playbackSong(store.playback.context[0])
-      return !store.playback.current && first
-        ? playSong(first, 0, store.playback.source)
+      return !store.playback.current && store.playback.context.length
+        ? playContextTrack(0)
         : playByTransport({ type: 'next' })
     },
     observePosition: async () => {
@@ -1155,9 +1192,8 @@ export function createPlaybackController(
     playTracks,
     prevSong: () => {
       const lastIndex = store.playback.context.length - 1
-      const last = playbackSong(store.playback.context[lastIndex])
-      return !store.playback.current && last
-        ? playSong(last, lastIndex, store.playback.source)
+      return !store.playback.current && lastIndex >= 0
+        ? playContextTrack(lastIndex)
         : playByTransport({ type: 'previous' })
     },
     resumeSong: () => playByTransport({ type: 'play' }),
@@ -1187,6 +1223,14 @@ export function createPlaybackController(
           .catch(() => recordPlaybackFailure(store))
       }
     },
+    loadQueueThrough: async (index) => {
+      const queue = mirroredSnapshot?.queue
+      if (!queue || disposed || index < REMOTE_PLAYBACK_BATCH_SIZE - 1 || index >= queue.length) return
+      const end = Math.min(index + REMOTE_PLAYBACK_BATCH_SIZE, VISIBLE_QUEUE_LIMIT)
+      const ids = queue.slice(0, end).map((entry) => entry.trackId)
+      await metadata.resolve(ids)
+      refreshMetadataView()
+    },
     retryTrackMetadata: async (id) => {
       await metadata.resolve([id], true)
       refreshMetadataView()
@@ -1215,16 +1259,7 @@ export function createPlaybackController(
         return
       await withIntent((signal) => runTransition({ type: 'seek', positionMs: milliseconds(positionSeconds) }, signal))
     },
-    setMuted: async (muted) => {
-      await waitForTransition()
-      mirrorSnapshot(
-        await bridge.dispatch({
-          type: 'setVolume',
-          muted,
-          volumePercent: store.playback.volumePercent,
-        })
-      )
-    },
+    setMuted: (muted) => changeVolume(store.playback.volumePercent, muted),
     setRepeatMode: async (repeatMode) => {
       await waitForTransition()
       mirrorSnapshot(await bridge.dispatch({ type: 'setRepeat', repeatMode }))
@@ -1241,16 +1276,10 @@ export function createPlaybackController(
       )
       refreshVisibleMetadata()
     },
-    setVolumePercent: async (volumePercent) => {
-      await waitForTransition()
-      const boundedVolume = Math.max(0, Math.min(100, Math.round(volumePercent)))
-      mirrorSnapshot(
-        await bridge.dispatch({
-          type: 'setVolume',
-          muted: boundedVolume === 0,
-          volumePercent: boundedVolume,
-        })
-      )
+    setVolumePercent: async (value, mode) => {
+      if (mode === 'flush' && !volumeIntent?.preview) return
+      const volume = Math.max(0, Math.min(100, Math.round(value)))
+      await changeVolume(volume, volume === 0, mode === 'preview')
     },
     undoQueueEdit: async () => {
       await waitForTransition()
@@ -1378,6 +1407,7 @@ export function useAudioPlayer(store: Store) {
   const playContextTrack = $(async (index: number) =>
     controller.value?.playContextTrack(index).catch(propagatePreparationError)
   )
+  const loadQueueThrough = $(async (index: number) => controller.value?.loadQueueThrough(index))
   const retryTrackMetadata = $(async (id: string) => controller.value?.retryTrackMetadata(id))
   const pauseSong = $(async () => controller.value?.pauseSong())
   const resumeSong = $(async () => controller.value?.resumeSong().catch(propagatePreparationError))
@@ -1397,7 +1427,9 @@ export function useAudioPlayer(store: Store) {
     controller.value?.setRepeatMode(repeatMode)
   )
   const setShuffleEnabled = $(async (enabled: boolean) => controller.value?.setShuffleEnabled(enabled))
-  const setVolumePercent = $(async (volumePercent: number) => controller.value?.setVolumePercent(volumePercent))
+  const setVolumePercent = $(async (volumePercent: number, mode?: 'preview' | 'flush') =>
+    controller.value?.setVolumePercent(volumePercent, mode)
+  )
   const undoQueueEdit = $(async () => controller.value?.undoQueueEdit())
 
   useVisibleTask$(({ cleanup }) => {
@@ -1499,6 +1531,7 @@ export function useAudioPlayer(store: Store) {
     resumeSong,
     retryPlayback,
     removeQueuedSong,
+    loadQueueThrough,
     retryTrackMetadata,
     seekSong,
     setEqualizerPreset,

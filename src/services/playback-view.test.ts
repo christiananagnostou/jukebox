@@ -4,7 +4,6 @@ import type { PlaybackSource, Song } from '~/App'
 import type { PlaybackSnapshot } from '~/services/playback-client'
 
 import {
-  commitPlaybackView,
   createPlaybackViewState,
   playbackTrackOccurrences,
   projectPlaybackView,
@@ -137,17 +136,5 @@ describe('playback view projection', () => {
 
     expect(playbackTrackOccurrences(playback, 'same')).toEqual([shared, copy])
     expect(playbackTrackOccurrences(playback, 'other')).toEqual([])
-  })
-
-  it('commits into one stable reactive view boundary', () => {
-    const target = createPlaybackViewState()
-    const reference = target
-    const current = readyPlaybackTrack(song('track'))
-    const next = { ...target, context: [current], current, currentContextIndex: 0 }
-
-    commitPlaybackView(target, next)
-
-    expect(target).toBe(reference)
-    expect(target).toMatchObject({ context: [current], current, currentContextIndex: 0 })
   })
 })

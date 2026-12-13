@@ -26,6 +26,8 @@ type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
+  pausedLocal?: boolean
+  queueSize?: number
   holdPlaybackLookup?: boolean
   holdQueueRestore?: boolean
   holdTrackDetails?: boolean
@@ -390,31 +392,37 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const authored: ReturnType<typeof authoredEntry>[] = saved
       ? JSON.parse(saved)
       : [firstTrackId, 'local-0', firstTrackId].map(authoredEntry)
+    const restoredId = options.pausedLocal ? 'local-0' : pausedJellyfin ? firstTrackId : undefined
     const playback = {
       canUndoQueueEdit: false,
       context: {
         epoch: 0,
-        cursor: pausedJellyfin ? 0 : (null as number | null),
-        order: pausedJellyfin ? [0] : [],
-        trackIds: pausedJellyfin ? [firstTrackId] : [],
+        cursor: restoredId ? 0 : (null as number | null),
+        order: restoredId ? [0] : [],
+        trackIds: restoredId ? [restoredId] : [],
       },
-      current: pausedJellyfin ? { contextIndex: 0, trackId: firstTrackId } : null,
-      durationMs: pausedJellyfin ? 120_000 : 0,
+      current: restoredId ? { contextIndex: 0, trackId: restoredId } : null,
+      durationMs: restoredId ? 120_000 : 0,
       error: null as null | { code: string; recoverable: boolean },
       history: [],
       muted: false,
       positionMs: 0,
-      queue: (holdPlaybackLookup
-        ? [
-            { entryId: 'remote-first', trackId: firstTrackId },
-            { entryId: 'remote-second', trackId: firstTrackId },
-          ]
-        : []) as { entryId: string; trackId: string }[],
+      queue: (options.queueSize
+        ? Array.from({ length: options.queueSize }, (_, i) => ({
+            entryId: 'queue-' + i,
+            trackId: jellyfinId((i + 1).toString(16)),
+          }))
+        : holdPlaybackLookup
+          ? [
+              { entryId: 'remote-first', trackId: firstTrackId },
+              { entryId: 'remote-second', trackId: firstTrackId },
+            ]
+          : []) as { entryId: string; trackId: string }[],
       repeatMode: 'off',
       revision: 0,
       schemaVersion: 1,
       shuffle: { enabled: false, seed: 0 },
-      status: pausedJellyfin ? 'paused' : 'stopped',
+      status: restoredId ? 'paused' : 'stopped',
       transitionPending: false,
       volumePercent: 100,
     }
@@ -495,6 +503,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 ;(window as FixtureWindow).finishPlaybackLookup = resolve
               })
             }
+            if (options.queueSize) return (args.trackIds as string[]).map(providerTrack)
             if (!providerPlaylists) return [providerTrack(firstTrackId)]
             return (args.trackIds as string[])
               .filter((id) => id === firstTrackId || id === secondTrackId)
