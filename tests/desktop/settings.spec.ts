@@ -85,7 +85,7 @@ test('private listening shows only a usable address and supports keyboard contro
   await expect(qr).toHaveCount(0)
   await start.click()
   await expect(qr).toBeVisible()
-  await expect.poll(() => qr.evaluate((el) => el.clientWidth)).toBeLessThanOrEqual(184)
+  await expect.poll(() => qr.evaluate((el) => el.clientWidth)).toBe(144)
   await expect(qr.locator('svg path')).toHaveCount(1)
   await expect(qr.locator('img')).toHaveAttribute('src', '/jukebox-icon.png')
   await expect.poll(() => qr.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)

@@ -288,13 +288,12 @@ label.settings-control-row {
 }
 .pairing-code {
   position: relative;
-  width: 11.5rem;
+  width: 9rem;
   max-width: 100%;
   aspect-ratio: 1;
   flex: none;
-  background: color-mix(in srgb, var(--app-accent-strong) 80%, var(--app-text));
-  color: var(--app-content-surface);
-  border-radius: 1rem;
+  background: var(--app-content-surface);
+  color: var(--app-accent-strong);
 }
 .pairing-code svg {
   display: block;
@@ -306,6 +305,7 @@ label.settings-control-row {
   inset: 0;
   margin: auto;
   border-radius: 24%;
+  box-shadow: 0 0 0 1px var(--app-accent);
 }
 
 .remote-address {
