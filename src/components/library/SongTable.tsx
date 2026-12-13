@@ -68,8 +68,9 @@ export const SongTable = component$<SongTableProps>((props) => {
     if (!panel || !row.isConnected) return
     session.value = noSerialize({ row, id: row.dataset.catalogItem, index: row.getAttribute('aria-rowindex'), enqueue })
     panel.showPopover()
-    panel.style.left = Math.max(0, Math.min(x, window.innerWidth - panel.offsetWidth)) + 'px'
-    panel.style.top = Math.max(0, Math.min(y, window.innerHeight - panel.offsetHeight)) + 'px'
+    const { offsetWidth, offsetHeight } = panel
+    panel.style.left = Math.max(0, Math.min(x, window.innerWidth - offsetWidth)) + 'px'
+    panel.style.top = Math.max(0, Math.min(y, window.innerHeight - offsetHeight)) + 'px'
     panel.querySelector('button')?.focus({ preventScroll: true })
   })
   useContextProvider(TrackMenu, open)
@@ -135,6 +136,7 @@ export const SongTable = component$<SongTableProps>((props) => {
       </VirtualList>
       <div
         ref={menu}
+        // WebKit dismisses an auto popover on the pointerup of the opening right-click.
         popover="manual"
         role="menu"
         aria-label="Track actions"

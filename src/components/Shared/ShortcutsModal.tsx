@@ -1,4 +1,4 @@
-import { component$, useContext } from '@builder.io/qwik'
+import { component$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 
 import { StoreContext } from '~/routes/layout'
 import { KEYBOARD_COMMAND_GROUPS } from '~/services/app-commands'
@@ -10,12 +10,33 @@ import { Shift } from '../svg/Shift'
 export const ShortcutsModal = component$(() => {
   const store = useContext(StoreContext)
 
+  const dialog = useSignal<HTMLDialogElement>()
+  useVisibleTask$(
+    () => {
+      dialog.value?.showModal()
+    },
+    { strategy: 'document-ready' }
+  )
+
   return (
-    <div
-      class="fixed z-30 inset-0 h-full w-full grid place-items-center bg-[var(--modal-background)]"
-      onClick$={() => (store.showKeyShortcuts = !store.showKeyShortcuts)}
+    <dialog
+      ref={dialog}
+      class="shortcuts-dialog"
+      aria-label="Keyboard shortcuts"
+      onClose$={() => (store.showKeyShortcuts = false)}
+      onClick$={(event, panel) => {
+        if (event.target === panel) panel.close()
+      }}
     >
-      <div class="p-8 w-max h-max grid grid-cols-2 gap-12 border border-slate-700 rounded bg-[var(--body-bg-solid)]">
+      <div class="shortcuts-content">
+        <header>
+          <h2>Keyboard shortcuts</h2>
+          <form method="dialog">
+            <button class="page-utility-button" type="submit">
+              Close
+            </button>
+          </form>
+        </header>
         {KEYBOARD_COMMAND_GROUPS.map((shortcutGroup, i) => (
           <div key={i}>
             <span class="pb-2 -mb-1 border-b border-slate-700 w-full text-gray-200 text-center block">
@@ -46,6 +67,6 @@ export const ShortcutsModal = component$(() => {
           </div>
         ))}
       </div>
-    </div>
+    </dialog>
   )
 })

@@ -18,33 +18,8 @@ interface ToolbarProps {
 
 /** Fixed panel chrome. The page below owns scrolling; menus may extend outside this bar. */
 export const PageToolbar = component$((props: ToolbarProps) => {
-  const root = useSignal<HTMLElement>()
-  useVisibleTask$(({ cleanup }) => {
-    const element = root.value
-    if (!element) return
-    const dismiss = (event: PointerEvent) => {
-      element.querySelectorAll<HTMLDetailsElement>('details[open]').forEach((menu) => {
-        if (!menu.contains(event.target as Node)) menu.open = false
-      })
-    }
-    const escape = (event: KeyboardEvent) => {
-      // Typing or activating a toolbar control must not also trigger library shortcuts.
-      event.stopPropagation()
-      if (event.key !== 'Escape') return
-      const menu = element.querySelector<HTMLDetailsElement>('details[open]')
-      if (!menu) return
-      menu.open = false
-      menu.querySelector('summary')?.focus()
-    }
-    element.ownerDocument.addEventListener('pointerdown', dismiss)
-    element.addEventListener('keydown', escape)
-    cleanup(() => {
-      element.ownerDocument.removeEventListener('pointerdown', dismiss)
-      element.removeEventListener('keydown', escape)
-    })
-  })
   return (
-    <header ref={root} class="page-toolbar" aria-label={`${props.title} tools`} stoppropagation:keydown>
+    <header class="page-toolbar" aria-label={`${props.title} tools`} stoppropagation:keydown>
       {props.secondary ? (
         <h2 id={props.id} title={props.title}>
           {props.title}
@@ -64,5 +39,40 @@ export const PageToolbar = component$((props: ToolbarProps) => {
         )}
       </div>
     </header>
+  )
+})
+
+export const ToolbarMenu = component$(() => {
+  const menu = useSignal<HTMLDetailsElement>()
+  useVisibleTask$(({ cleanup }) => {
+    const element = menu.value!
+    const outside = (event: PointerEvent) => {
+      if (!element.contains(event.target as Node)) element.open = false
+    }
+    const sync = () => {
+      if (element.open) element.ownerDocument.addEventListener('pointerdown', outside, true)
+      else element.ownerDocument.removeEventListener('pointerdown', outside, true)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !element.open) return
+      element.open = false
+      element.querySelector('summary')?.focus()
+    }
+    element.addEventListener('toggle', sync)
+    element.addEventListener('keydown', escape)
+    sync()
+    cleanup(() => {
+      element.ownerDocument.removeEventListener('pointerdown', outside, true)
+      element.removeEventListener('toggle', sync)
+      element.removeEventListener('keydown', escape)
+    })
+  })
+  return (
+    <details ref={menu} class="page-toolbar-menu">
+      <summary>Actions</summary>
+      <div class="page-toolbar-menu-options">
+        <Slot />
+      </div>
+    </details>
   )
 })
