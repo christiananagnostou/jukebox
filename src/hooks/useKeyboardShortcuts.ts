@@ -15,7 +15,11 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
       if (e.defaultPrevented || keyboardEvent.altKey || keyboardEvent.ctrlKey || keyboardEvent.metaKey) return
       const { key, code } = keyboardEvent
       if (store.showKeyShortcuts) {
-        if (key === '?') document.querySelector<HTMLDialogElement>('.shortcuts-dialog[open]')?.close()
+        if (key === '?') {
+          const dialog = document.querySelector<HTMLDialogElement>('.shortcuts-dialog')
+          if (dialog?.open) dialog.close()
+          else dialog?.showModal()
+        }
         return
       }
       if (keyboardTargetOwnsKey(keyboardEvent)) return

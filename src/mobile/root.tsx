@@ -53,6 +53,7 @@ export default component$(() => {
         <meta name="apple-mobile-web-app-title" content="Jukebox" />
         <title>Jukebox</title>
         <link rel="manifest" href="/manifest.webmanifest" />
+        <link rel="icon" type="image/png" href="/icons/icon-192.png" />
         <link rel="apple-touch-icon" href="/icons/icon-512.png" />
         <link rel="stylesheet" href="/app.css" />
       </head>

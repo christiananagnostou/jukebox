@@ -140,13 +140,6 @@ export interface AggregateCatalogState<Item, Metadata = never> {
   total: number
 }
 
-export interface ArtistSummary {
-  albumCount: number
-  name: string
-  trackCount: number
-  value: string
-}
-
 export interface AlbumSummary {
   artist: string
   artistValue: string

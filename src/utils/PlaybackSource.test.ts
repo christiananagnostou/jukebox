@@ -34,6 +34,9 @@ describe('playbackSourceCopy', () => {
   it('keeps Jellyfin album, artist and library navigation within the remote source', () => {
     const albumId = 'jf_1234567890abcdef_a1_ab'
     const artistId = 'jf_1234567890abcdef_a1_ac'
+    expect(playbackSourceCopy({ kind: 'artist', label: 'Miles Davis', jellyfinCollectionId: artistId }, []).href).toBe(
+      `/artists/view/#id=${artistId}`
+    )
     const songs = [
       {
         ...song('jf_1234567890abcdef_a1_aa'),

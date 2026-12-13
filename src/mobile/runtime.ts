@@ -1,4 +1,4 @@
-import { scrollBehavior, createPlayerSheet } from '../../src-tauri/src/remote_access/player-sheet.js'
+import { createPlayerSheet } from '../../src-tauri/src/remote_access/player-sheet.js'
 import type { LibraryDestination } from '../services/library-destination'
 import { LibraryController } from './library'
 import type { LibraryModel, PlayerModel, Recovery, View } from './model'
@@ -152,7 +152,7 @@ export class MobileRuntime {
         if (!search) return
         event.preventDefault()
         search.focus({ preventScroll: true })
-        search.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
+        search.scrollIntoView({ block: 'nearest' })
       },
       options
     )
@@ -164,30 +164,30 @@ export class MobileRuntime {
   }
   navigate(view: View) {
     void this.sheet.close()
-    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    window.scrollTo({ top: 0 })
     return this.library.navigate(view)
   }
   openCollection(destination: LibraryDestination, label: string) {
     void this.sheet.close()
-    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    window.scrollTo({ top: 0 })
     return this.library.openCollection(destination, label)
   }
   openSource(id: string) {
-    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    window.scrollTo({ top: 0 })
     return this.library.openSource(id)
   }
   search(value: string) {
-    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    window.scrollTo({ top: 0 })
     return this.library.search(value)
   }
   back() {
-    window.scrollTo({ top: 0, behavior: scrollBehavior() })
+    window.scrollTo({ top: 0 })
     return this.library.back()
   }
   showQueue() {
     this.elements.queue.open = true
     this.elements.queue.querySelector('summary')?.focus({ preventScroll: true })
-    this.elements.queue.scrollIntoView({ block: 'start', behavior: scrollBehavior() })
+    this.elements.queue.scrollIntoView({ block: 'start' })
   }
   dispose() {
     this.abort.abort()

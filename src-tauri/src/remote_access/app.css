@@ -546,10 +546,10 @@ nav button[aria-pressed='true'] {
 #sheet-handle:active {
   cursor: grabbing;
 }
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: no-preference) {
   html,
   #now-playing-panel {
-    scroll-behavior: auto;
+    scroll-behavior: smooth;
   }
 }
 #now-playing-panel::backdrop {

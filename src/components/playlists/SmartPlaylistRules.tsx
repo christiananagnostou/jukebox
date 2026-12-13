@@ -10,7 +10,6 @@ import {
   SMART_SORT_OPTIONS,
   smartRuleNeedsValue,
   smartRuleOperators,
-  smartRuleWithField,
   type SmartPlaylistDraft,
   type SmartRuleDraft,
   type SmartRuleField,
@@ -202,7 +201,9 @@ export const SmartPlaylistRules = component$(
                     data-rule-index={index}
                     aria-label={'Rule ' + (index + 1) + ' field'}
                     value={rule.field}
-                    onChange$={(_, input) => (draft.rules[index] = smartRuleWithField(input.value as SmartRuleField))}
+                    onChange$={(_, input) =>
+                      (draft.rules[index] = defaultSmartRuleDraft(input.value as SmartRuleField))
+                    }
                   >
                     {SMART_RULE_FIELDS.map(({ label, value }) => (
                       <option key={value} value={value}>

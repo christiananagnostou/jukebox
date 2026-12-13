@@ -68,7 +68,8 @@ export default component$(() => {
   )
   const sourceCopy = useComputed$(() => {
     const { source, context } = store.playback
-    if (source && source.kind !== 'artist' && source.kind !== 'album') return playbackSourceCopy(source, [])
+    if (source && (source.jellyfinCollectionId || (source.kind !== 'artist' && source.kind !== 'album')))
+      return playbackSourceCopy(source, [])
     const songs: Song[] = []
     for (const track of context) {
       const song = playbackSong(track)

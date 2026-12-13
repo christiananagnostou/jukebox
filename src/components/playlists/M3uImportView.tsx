@@ -53,19 +53,18 @@ export default component$((props: M3uImportViewProps) => {
     action: '',
     error: '',
     name: props.preview.suggestedName,
+    preview: props.preview,
   })
-  const issueCount = useComputed$(() => m3uReviewIssueCount(props.preview))
+  const preview = state.preview
+  const issueCount = m3uReviewIssueCount(preview)
 
-  useVisibleTask$(({ cleanup, track }) => {
-    const token = track(() => props.preview.token)
+  useVisibleTask$(({ cleanup }) => {
+    const token = preview.token
     const controller = new M3uIssuePager(catalog)
     const tokenLease = new M3uImportLease(token)
-    state.action = ''
-    state.error = ''
-    state.name = props.preview.suggestedName
     lease.value = noSerialize(tokenLease)
     pager.value = noSerialize(controller)
-    if (m3uReviewIssueCount(props.preview)) {
+    if (issueCount) {
       void controller.reset(token)
     } else {
       controller.clear()
@@ -80,12 +79,12 @@ export default component$((props: M3uImportViewProps) => {
   })
 
   const applyImport = $(async () => {
-    if (state.action || !canApplyM3uImport(props.preview, state.name)) return
+    if (state.action || !canApplyM3uImport(preview, state.name)) return
     state.action = 'apply'
     state.error = ''
     await props.onBusyChange$(true)
     try {
-      const result = await applyM3uImport(props.preview.token, state.name.trim())
+      const result = await applyM3uImport(preview.token, state.name.trim())
       lease.value?.consume()
       await props.onApplied$(result)
     } catch (error) {
@@ -114,7 +113,7 @@ export default component$((props: M3uImportViewProps) => {
 
   const busy = useComputed$(() => Boolean(state.action))
   const error = useComputed$(() => state.error || catalog.error)
-  const skipped = useComputed$(() => skippedM3uEntries(props.preview))
+  const skipped = skippedM3uEntries(preview)
 
   return (
     <section class="flex min-h-0 flex-1 flex-col" aria-label="Review playlist import">
@@ -123,9 +122,11 @@ export default component$((props: M3uImportViewProps) => {
           <button
             type="submit"
             form="review-playlist-import"
-            disabled={!canApplyM3uImport(props.preview, state.name) || busy.value}
+            disabled={!canApplyM3uImport(preview, state.name) || busy.value}
           >
-            {state.action === 'apply' ? 'Importing…' : `Import ${props.preview.matchedEntries} tracks`}
+            {state.action === 'apply'
+              ? 'Importing…'
+              : `Import ${preview.matchedEntries} ${preview.matchedEntries === 1 ? 'track' : 'tracks'}`}
           </button>
           <button type="button" onClick$={discardImport} disabled={busy.value}>
             Discard
@@ -136,7 +137,7 @@ export default component$((props: M3uImportViewProps) => {
         <p class="text-xs text-slate-400">Nothing is created until you apply this reviewed import.</p>
 
         <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
-          {m3uPreviewStats(props.preview).map((stat) => (
+          {m3uPreviewStats(preview).map((stat) => (
             <div key={stat.label} class="border border-gray-700 bg-gray-900 px-3 py-2">
               <div class={`text-lg tabular-nums ${stat.tone === 'warning' ? 'text-amber-300' : 'text-slate-200'}`}>
                 {stat.value}
@@ -169,10 +170,9 @@ export default component$((props: M3uImportViewProps) => {
             <span role="alert" class="text-red-300">
               {error.value}
             </span>
-          ) : skipped.value ? (
+          ) : skipped ? (
             <span class="text-amber-300">
-              {skipped.value} {skipped.value === 1 ? 'entry will' : 'entries will'} be skipped. Review the redacted
-              issues below.
+              {skipped} {skipped === 1 ? 'entry will' : 'entries will'} be skipped. Review the redacted issues below.
             </span>
           ) : (
             <span class="text-slate-400">Every entry is ready to import.</span>
@@ -180,7 +180,7 @@ export default component$((props: M3uImportViewProps) => {
         </div>
       </div>
 
-      {issueCount.value ? (
+      {issueCount ? (
         <>
           <div
             class="grid min-h-[30px] grid-cols-[80px_140px_minmax(0,1fr)] border-b border-gray-700 text-xs text-slate-400"
@@ -195,7 +195,7 @@ export default component$((props: M3uImportViewProps) => {
               <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading import review…</div>
             )}
             <VirtualList
-              numItems={catalog.total || issueCount.value}
+              numItems={catalog.total || issueCount}
               itemHeight={ISSUE_ROW_HEIGHT}
               onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
               renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {

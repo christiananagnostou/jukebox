@@ -289,14 +289,6 @@ pub async fn cancel_library_refresh(
 }
 
 #[tauri::command]
-pub async fn get_library_refresh(
-    library: tauri::State<'_, LibraryState>,
-    scan_id: i64,
-) -> Result<LibraryRefresh, LibraryError> {
-    library.get_library_refresh(scan_id).await
-}
-
-#[tauri::command]
 pub async fn list_library_refreshes(
     library: tauri::State<'_, LibraryState>,
 ) -> Result<Vec<LibraryRefresh>, LibraryError> {

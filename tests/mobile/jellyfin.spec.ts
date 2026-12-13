@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures'
+import { test, expect } from '@playwright/test'
 
 test.afterEach(async ({ request }) => {
   await request.post('/test/jellyfin-session?expired=0')

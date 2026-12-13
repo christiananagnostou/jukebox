@@ -824,41 +824,47 @@ describe('native-backed playback controller', () => {
     expect((await bridge.getSnapshot()).queue).toEqual(snapshot.queue)
   })
 
-  it('bounds initial remote hydration to the active track and the first visible queue entries', async () => {
-    const active = 'jf_0123456789abcdef0123456789abcdef_a1_aa'
-    const snapshot = emptySnapshot()
-    snapshot.current = { trackId: active }
-    snapshot.status = 'paused'
-    snapshot.queue = Array.from({ length: 1_000 }, (_, index) => ({
-      entryId: `entry-${index}`,
-      trackId: `jf_0123456789abcdef0123456789abcdef_a1_${(256 + index).toString(16)}`,
-    }))
-    const store = playbackStore()
-    const lookupRemote = vi.fn(async (ids: string[]) => ids.map((id) => song(id)))
-    const local = vi.fn(async () => [])
-    const controller = createPlaybackController(
-      store,
-      new FakeAudioTransport(),
-      async (track) => track.path,
-      new FakePlaybackBridge(snapshot),
-      { metadata: new PlaybackMetadata(local, lookupRemote) }
-    )
+  it.each([31, 32, 33, 100, 1000])(
+    'bounds initial hydration and only resolves displayed rows in a queue of %i',
+    async (count) => {
+      const active = 'jf_0123456789abcdef0123456789abcdef_a1_aa'
+      const snapshot = emptySnapshot()
+      snapshot.current = { trackId: active }
+      snapshot.status = 'paused'
+      snapshot.queue = Array.from({ length: count }, (_, index) => ({
+        entryId: `entry-${index}`,
+        trackId: `jf_0123456789abcdef0123456789abcdef_a1_${(256 + index).toString(16)}`,
+      }))
+      const store = playbackStore()
+      const lookupRemote = vi.fn(async (ids: string[]) => ids.map((id) => song(id)))
+      const local = vi.fn(async () => [])
+      const controller = createPlaybackController(
+        store,
+        new FakeAudioTransport(),
+        async (track) => track.path,
+        new FakePlaybackBridge(snapshot),
+        { metadata: new PlaybackMetadata(local, lookupRemote) }
+      )
 
-    await controller.initialize()
-    await flushPromises()
-    expect(local).not.toHaveBeenCalled()
-    expect(lookupRemote).toHaveBeenCalledExactlyOnceWith([
-      active,
-      ...snapshot.queue.slice(0, 31).map((row) => row.trackId),
-    ])
-    expect(store.playback.queue).toHaveLength(1_000)
-    expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(31)
-    await Promise.all([controller.loadQueueThrough(99), controller.loadQueueThrough(99)])
-    expect(lookupRemote.mock.calls.map(([ids]) => ids.length)).toEqual([32, 32, 32, 5])
-    expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(100)
-    expect(store.playback.queue[100].track.state).toBe('unresolved')
-    expect(store.playback.isPaused).toBe(true)
-  })
+      await controller.initialize()
+      await flushPromises()
+      expect(local).not.toHaveBeenCalled()
+      expect(lookupRemote).toHaveBeenCalledExactlyOnceWith([
+        active,
+        ...snapshot.queue.slice(0, 31).map((row) => row.trackId),
+      ])
+      expect(store.playback.queue).toHaveLength(count)
+      expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(31)
+      const shown = Math.min(100, count)
+      await Promise.all([controller.loadQueueThrough(shown - 1), controller.loadQueueThrough(shown - 1)])
+      const batches = lookupRemote.mock.calls.map(([ids]) => ids)
+      expect(batches.every((ids) => ids.length <= 32)).toBe(true)
+      expect(batches.flat()).toEqual([active, ...snapshot.queue.slice(0, shown).map((row) => row.trackId)])
+      expect(store.playback.queue.filter((row) => row.track.state === 'ready')).toHaveLength(shown)
+      if (count > shown) expect(store.playback.queue[shown].track.state).toBe('unresolved')
+      expect(store.playback.isPaused).toBe(true)
+    }
+  )
 
   it('mirrors persistent playback modes and applies user changes to the transport', async () => {
     const snapshot = emptySnapshot()
@@ -960,6 +966,29 @@ describe('native-backed playback controller', () => {
     expect(view.context[11].state).toBe('unresolved')
     await controller.playContextTrack(9999)
     expect(view.current?.id).toBe('9999')
+  })
+
+  it.each([
+    ['nextSong', '0'],
+    ['prevSong', '49'],
+  ] as const)('loads the right end for %s on restore without a current track', async (action, expected) => {
+    const snapshot = emptySnapshot()
+    const ids = Array.from({ length: 50 }, (_, i) => String(i))
+    snapshot.context = { trackIds: ids, order: ids.map((_, i) => i), cursor: null }
+    const store = playbackStore()
+    const controller = createPlaybackController(
+      store,
+      new FakeAudioTransport(),
+      async (track) => track.id,
+      new FakePlaybackBridge(snapshot),
+      { metadata: new PlaybackMetadata(async (keys) => keys.map((key) => song(key))) }
+    )
+    await controller.initialize()
+    expect(store.playback.current).toBeUndefined()
+    expect(store.playback.context[49].state).toBe('unresolved')
+    await controller[action]()
+    expect(store.playback.current?.id).toBe(expected)
+    expect(store.playback.context).toHaveLength(50)
   })
 
   it('mutes at zero volume and unmutes when the volume is raised', async () => {

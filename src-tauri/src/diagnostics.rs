@@ -394,13 +394,6 @@ pub fn copy_diagnostics_summary(
 }
 
 #[tauri::command]
-pub fn get_diagnostics_summary(
-    diagnostics: tauri::State<'_, DiagnosticsState>,
-) -> DiagnosticsSummary {
-    diagnostics.summary()
-}
-
-#[tauri::command]
 pub fn open_diagnostics_directory(
     diagnostics: tauri::State<'_, DiagnosticsState>,
 ) -> Result<(), String> {

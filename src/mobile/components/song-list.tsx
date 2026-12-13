@@ -19,23 +19,15 @@ export const SongList = component$<{
 }>((props) => {
   const { player } = useContext(MobileContext)
   const group = useSignal<HTMLDivElement>()
-  const before = useSignal<HTMLDivElement>()
-  const after = useSignal<HTMLDivElement>()
   const range = useSignal({ startIndex: 0, endIndex: 12 })
 
   useVisibleTask$(
     ({ track, cleanup }) => {
       if (typeof window === 'undefined') return
       const count = track(() => props.rows.length)
-      if (track(() => props.preview)) {
-        if (before.value) before.value.style.height = '0px'
-        if (after.value) after.value.style.height = '0px'
-        return
-      }
+      if (track(() => props.preview)) return
       const element = group.value
-      if (!element || !before.value || !after.value) return
-      const prefix = before.value
-      const suffix = after.value
+      if (!element) return
       const rowHeight = parseFloat(getComputedStyle(element).getPropertyValue('--song-row-height'))
       if (!(rowHeight > 0)) return
       let frame = 0
@@ -45,8 +37,6 @@ export const SongList = component$<{
         const viewport = Math.max(0, window.innerHeight - Math.max(0, top))
         const offset = Math.min(count * rowHeight, Math.max(0, -top))
         const next = computeVirtualRange(offset, viewport, rowHeight, count, OVERSCAN)
-        prefix.style.height = `${next.startIndex * rowHeight}px`
-        suffix.style.height = `${Math.max(0, count - next.endIndex - 1) * rowHeight}px`
         if (next.startIndex !== range.value.startIndex || next.endIndex !== range.value.endIndex) range.value = next
       }
       function schedule() {
@@ -64,10 +54,13 @@ export const SongList = component$<{
     { strategy: 'document-ready' }
   )
 
+  const start = props.preview ? 0 : Math.min(range.value.startIndex, props.rows.length)
+  const end = props.preview ? props.rows.length : Math.min(range.value.endIndex + 1, props.rows.length)
+  const rows = props.preview ? props.rows : props.rows.slice(start, end)
   return (
     <div class="song-rows" ref={group}>
-      <div ref={before} aria-hidden="true" />
-      {(props.preview ? props.rows : props.rows.slice(range.value.startIndex, range.value.endIndex + 1)).map((row) => {
+      <div aria-hidden="true" style={{ height: `calc(var(--song-row-height) * ${start})` }} />
+      {rows.map((row) => {
         if (row.kind !== 'tracks') return null
         const { track } = row
         const playing = player.active?.id === track.id || row.copies?.some(({ id }) => id === player.active?.id)
@@ -100,7 +93,7 @@ export const SongList = component$<{
           </div>
         )
       })}
-      <div ref={after} aria-hidden="true" />
+      <div aria-hidden="true" style={{ height: `calc(var(--song-row-height) * ${props.rows.length - end})` }} />
     </div>
   )
 })
