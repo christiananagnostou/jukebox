@@ -72,7 +72,7 @@ test('local playlist tracks start while Jellyfin metadata waits and remain usabl
   expect((await pending())?.done).toBeUndefined()
   await finishPlaybackLookup(page)
 
-  await page.goto('/settings/library/')
+  await page.goto('/settings/jellyfin/')
   await page.getByRole('button', { name: 'Disconnect', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Disconnect', exact: true })).toHaveCount(0)
   await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Playlists' }).click()

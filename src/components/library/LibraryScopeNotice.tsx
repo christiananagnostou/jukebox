@@ -30,7 +30,7 @@ export const LibraryScopeNotice = component$(() => {
             ? discovery.message
             : ''}
       </p>
-      <Link class="page-utility-button" href="/settings/library/#jellyfin-heading">
+      <Link class="page-utility-button" href="/settings/jellyfin/">
         Jellyfin settings
       </Link>
       {inaccessible && (

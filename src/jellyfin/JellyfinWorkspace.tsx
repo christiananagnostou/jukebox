@@ -485,7 +485,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
       >
         <Link
           class="jellyfin-icon-link"
-          href="/settings/library/#jellyfin-heading"
+          href="/settings/jellyfin/"
           aria-label="Jellyfin connection settings"
           title="Connection settings"
         >
@@ -635,12 +635,12 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
                     Try again
                   </button>
                 ) : (
-                  <Link class="jellyfin-action" href="/settings/library/">
+                  <Link class="jellyfin-action" href="/settings/jellyfin/">
                     Sign in
                   </Link>
                 )}
                 {state.destination && <Link href={backHref}>Browse Jellyfin</Link>}
-                {!state.destination && <Link href="/settings/library/#jellyfin-heading">Connection settings</Link>}
+                {!state.destination && <Link href="/settings/jellyfin/">Connection settings</Link>}
               </div>
             </div>
           )}
@@ -649,7 +649,7 @@ export default component$<{ collectionKind?: JellyfinDestination['kind'] }>((pro
             <NavigationIcon name="album" />
             <h2>Your server music, in Jukebox</h2>
             <p>Sign in to browse albums, artists and songs from your Jellyfin music libraries.</p>
-            <Link class="jellyfin-action" href="/settings/library/">
+            <Link class="jellyfin-action" href="/settings/jellyfin/">
               Connect Jellyfin
             </Link>
           </div>

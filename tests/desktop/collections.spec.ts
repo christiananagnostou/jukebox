@@ -22,7 +22,7 @@ test('local and Jellyfin favorites share one collection and survive sign-out and
   await expect(page.getByRole('link', { name: 'Artist 1', exact: true }).first())
     .toHaveAttribute('href', '/artists/view/#id=jf_aa10aa10aa10aa10_a1_ac00')
 
-  await page.goto('/settings/library/')
+  await page.goto('/settings/jellyfin/')
   await page.getByRole('button', { name: 'Disconnect', exact: true }).click()
   await page.goto('/playlists/')
   await favorites.click()

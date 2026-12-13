@@ -14,6 +14,7 @@ import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
 import { useMusicSources } from '~/hooks/useMusicSources'
 import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
 import { DEFAULT_SETTINGS, loadSettings, savePreferences, SETTINGS_SAVE_ERROR_MESSAGE } from '~/services/bootstrap'
+import { COMPACT_KEY, readPreference, STARTUP_KEY, startupPath } from '~/services/desktop-preferences'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
 import { createMusicSources } from '~/services/music-sources'
 import { createPlaybackViewState } from '~/services/playback-view'
@@ -24,6 +25,7 @@ export const StoreActionsContext = createContextId<StoreActions>('store-actions-
 export default component$(() => {
   const store = useStore<Store>(
     {
+      compactPlayer: false,
       libraryCatalog: { folderErrors: {}, refreshKey: 0 },
       musicSources: createMusicSources(),
       jellyfinHealth: 'unknown',
@@ -81,6 +83,18 @@ export default component$(() => {
     () => {
       // The packaged static shell cannot see a link's parameters on first render.
       const url = new URL(window.location.href)
+      store.compactPlayer = readPreference(COMPACT_KEY) === 'true'
+      if (url.pathname === '/' && !url.search && !url.hash) {
+        const start = startupPath(readPreference(STARTUP_KEY))
+        if (start !== '/') {
+          void navigate(start, { replaceState: true, scroll: false })
+          return
+        }
+      }
+      if (url.pathname === '/settings/library/' && url.hash === '#jellyfin-heading') {
+        void navigate('/settings/jellyfin/', { replaceState: true })
+        return
+      }
       if (url.hash !== location.url.hash || url.search !== location.url.search) {
         void navigate(url, { replaceState: true, scroll: false })
       }

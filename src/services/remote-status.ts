@@ -42,6 +42,12 @@ export class RecentStatus<T> {
 export const remotePlayerStatus = new RecentStatus(() => invoke<RemoteAccessStatus>('get_remote_access_status'))
 export const privateRouteStatus = new RecentStatus(() => invoke<TailscaleStatus>('get_tailscale_status'))
 
+function isPrivatePlayerAddress(value: string) {
+  if (!URL.canParse(value)) return false
+  const url = new URL(value)
+  return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/'
+}
+
 export function listeningStatus(player?: RemoteAccessStatus, route?: TailscaleStatus) {
   if (!player) return { title: 'Checking the local player…' }
   if (player.error) return { title: 'Local player unavailable', help: player.error }
@@ -57,7 +63,8 @@ export function listeningStatus(player?: RemoteAccessStatus, route?: TailscaleSt
     }
   if (route.error) return { title: 'Check your private connection', help: route.error }
   if (route.serveConfigured) {
-    if (!route.url) return { title: 'Private address unavailable', help: 'Check status to look up the address again.' }
+    if (!route.url || !isPrivatePlayerAddress(route.url))
+      return { title: 'Private address unavailable', help: 'Check status to look up the address again.' }
     return {
       title: 'Private listening is ready',
       address: route.url,

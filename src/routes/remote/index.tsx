@@ -1,5 +1,6 @@
 import { $, component$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
+import { renderSVG } from 'uqr'
 
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
 import { SettingsShell } from '~/components/settings/SettingsShell'
@@ -17,6 +18,15 @@ import {
 import { getErrorMessage } from '~/utils/Errors'
 
 import { StoreContext } from '../layout'
+
+const PairingCode = component$(({ address }: { address: string }) => (
+  <img
+    width="156"
+    height="156"
+    alt="Scan to open Jukebox on your phone"
+    src={`data:image/svg+xml,${encodeURIComponent(renderSVG(address, { border: 4 }))}`}
+  />
+))
 
 export default component$(() => {
   const store = useContext(StoreContext)
@@ -108,7 +118,13 @@ export default component$(() => {
   })
 
   const runTailscaleAction = $(async (action: 'start' | 'stop') => {
-    if (state.tailscaleAction || state.remoteAccessBusy || (action === 'start' && !state.remoteAccess?.running)) return
+    if (
+      state.tailscaleAction ||
+      state.checkingLocal ||
+      state.remoteAccessBusy ||
+      (action === 'start' && !state.remoteAccess?.running)
+    )
+      return
     state.tailscaleAction = action
     state.actionError = ''
     state.copyMessage = ''
@@ -131,12 +147,14 @@ export default component$(() => {
   const changing = state.tailscaleAction === 'start' || state.tailscaleAction === 'stop'
   const route = state.tailscale
   const player = state.remoteAccess
+  const enabled = player?.enabled ?? store.settings.remoteAccessEnabled
+  const address = !state.remoteAccessBusy && !changing ? status.address : undefined
   return (
     <SettingsShell title="Remote listening">
       <button
         q:slot="actions"
         type="button"
-        class="page-refresh-action"
+        class="workspace-secondary-action"
         aria-label="Check status"
         title="Check status"
         disabled={checking || changing || state.remoteAccessBusy}
@@ -144,43 +162,10 @@ export default component$(() => {
         onClick$={() => checkStatus(true)}
       >
         <RefreshIcon />
-        <span>{checking ? 'Checking…' : 'Check status'}</span>
+        <span>Check status</span>
       </button>
 
-      <section class="remote-overview" aria-live="polite">
-        <h2>
-          <NavigationIcon name="phone" />
-          {status.title}
-        </h2>
-        {status.help && <p>{status.help}</p>}
-        {status.address && (
-          <>
-            <div class="remote-address">
-              <code>{status.address}</code>
-              <button
-                type="button"
-                class="workspace-secondary-action"
-                onClick$={async () => {
-                  const address = status.address
-                  if (!address) return
-                  try {
-                    await navigator.clipboard.writeText(address)
-                    state.copyMessage = 'Address copied.'
-                  } catch {
-                    state.copyMessage = 'Select the address and copy it manually.'
-                  }
-                }}
-              >
-                <NavigationIcon name="copy" /> Copy address
-              </button>
-            </div>
-            {state.copyMessage && <p role="status">{state.copyMessage}</p>}
-            <p>On iPhone, open it in Safari and choose Share → Add to Home Screen.</p>
-          </>
-        )}
-      </section>
-
-      <section class="settings-control-group" aria-label="Remote listening controls">
+      <section class="settings-control-group remote-controls" aria-label="Remote listening controls">
         <div class="settings-control-row">
           <div>
             <h2>
@@ -191,8 +176,8 @@ export default component$(() => {
           </div>
           <Switch
             label="Run the local remote-listening player"
-            checked={player?.enabled ?? store.settings.remoteAccessEnabled}
-            busy={state.remoteAccessBusy}
+            checked={state.remoteAccessBusy ? !enabled : enabled}
+            busy={state.remoteAccessBusy || state.checkingLocal || (!player && !state.localStatusError)}
             disabled={!player || state.checkingLocal || changing}
             onToggle$={toggleRemoteAccess}
           />
@@ -211,19 +196,21 @@ export default component$(() => {
                 class="workspace-secondary-action"
                 type="button"
                 disabled={checking || changing || state.remoteAccessBusy}
+                aria-label="Stop private route"
                 onClick$={() => runTailscaleAction('stop')}
               >
-                {state.tailscaleAction === 'stop' ? 'Stopping…' : 'Stop private route'}
+                <span>{state.tailscaleAction === 'stop' ? 'Stopping…' : 'Stop'}</span>
               </button>
             )
           ) : route?.connected && !!route.recommendedHttpsPort && !route.error ? (
             <button
-              class="workspace-primary-action"
+              class="workspace-secondary-action"
               type="button"
               disabled={checking || changing || state.remoteAccessBusy || !player?.running || !!player.error}
+              aria-label="Start private listening"
               onClick$={() => runTailscaleAction('start')}
             >
-              {state.tailscaleAction === 'start' ? 'Starting…' : 'Start private listening'}
+              {state.tailscaleAction === 'start' ? 'Starting…' : 'Start'}
             </button>
           ) : null}
         </div>
@@ -233,9 +220,43 @@ export default component$(() => {
           </p>
         )}
       </section>
-      <p class="settings-note">
-        Keep Jukebox open on this computer. Only devices with access to your private Tailscale network can connect.
-      </p>
+      <section class="remote-overview" aria-live="polite">
+        <div>
+          <h2>
+            <NavigationIcon name="phone" />
+            {status.title}
+          </h2>
+          {status.help && <p>{status.help}</p>}
+          {address && <p>Keep Jukebox open while listening.</p>}
+          {address && (
+            <>
+              <div class="remote-address">
+                <code>{address}</code>
+                <button
+                  type="button"
+                  class="workspace-secondary-action"
+                  aria-label="Copy address"
+                  title="Copy address"
+                  onClick$={async () => {
+                    try {
+                      await navigator.clipboard.writeText(address)
+                      state.copyMessage = 'Address copied.'
+                    } catch {
+                      state.copyMessage = 'Select the address and copy it manually.'
+                    }
+                  }}
+                >
+                  <NavigationIcon name="copy" />
+                </button>
+              </div>
+              <p role="status">
+                {state.copyMessage || 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'}
+              </p>
+            </>
+          )}
+        </div>
+        {address && <PairingCode address={address} />}
+      </section>
     </SettingsShell>
   )
 })

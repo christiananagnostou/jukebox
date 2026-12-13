@@ -121,49 +121,71 @@ export const JellyfinConnection = component$(() => {
     }
   })
   return (
-    <section class="settings-control-group jellyfin-settings" aria-labelledby="jellyfin-heading">
-      <header class="settings-group-header">
+    <section class="settings-control-group jellyfin-settings" aria-label="Jellyfin">
+      <div class="settings-control-row">
         <div>
           <h2 id="jellyfin-heading">
             <NavigationIcon name="jellyfin" />
-            Jellyfin
+            Server connection
           </h2>
-          {state.connected && (
+          <p role="status" data-tone={warning.value ? 'error' : undefined}>
+            {state.testing || state.checking
+              ? 'Checking…'
+              : warning.value ||
+                (!state.connected
+                  ? 'Sign in to add your server’s music.'
+                  : store.jellyfinHealth === 'reachable'
+                    ? 'Connected'
+                    : 'Checking…')}
+          </p>
+          {state.connected && warning.value && (
             <p>
               {store.jellyfinHealth === 'unreachable'
-                ? 'Check your network or private connection, then try again.'
+                ? 'Your sign-in is saved. Check your network and try again.'
                 : store.jellyfinHealth === 'expired'
                   ? 'Sign in again to use this server.'
-                  : store.jellyfinHealth === 'denied'
-                    ? 'Check music library access for this account on your server.'
-                    : state.mobile
-                      ? 'Shared with your private mobile player.'
-                      : 'Mobile sharing is off.'}
+                  : 'Check music library access for this account on your server.'}
             </p>
           )}
         </div>
-        {(state.checking || state.connected || warning.value) && (
-          <span class="jellyfin-connection-state" role="status" data-warning={warning.value ? 'true' : undefined}>
-            {state.testing
-              ? 'Checking…'
-              : warning.value || (store.jellyfinHealth === 'reachable' ? 'Connected' : 'Checking…')}
-          </span>
+        {!state.checking && signedIn.value && (
+          <button
+            class="workspace-secondary-action"
+            type="button"
+            disabled={state.testing || state.busy}
+            onClick$={checkConnection}
+          >
+            Check connection
+          </button>
         )}
-      </header>
+      </div>
       {state.checking ? null : signedIn.value ? (
-        <div class="jellyfin-connected">
-          <div class="settings-action-row">
-            <button
-              class={warning.value ? 'workspace-primary-action' : 'workspace-secondary-action'}
-              type="button"
-              disabled={state.testing || state.busy}
-              onClick$={checkConnection}
-            >
-              Check connection
-            </button>
+        <>
+          <div class="settings-control-row">
+            <div>
+              <h2>
+                <NavigationIcon name="songs" />
+                Search index
+              </h2>
+              <p role="status">
+                {store.jellyfinHealth !== 'reachable'
+                  ? 'Connect to refresh your music.'
+                  : state.refreshingCatalog || state.catalog?.refreshing
+                    ? 'Refreshing the Jellyfin search index…'
+                    : state.catalog?.error
+                      ? 'Last index refresh failed.'
+                      : state.catalog?.indexedLibraries &&
+                          state.catalog.indexedLibraries === state.catalog.totalLibraries
+                        ? 'Jellyfin search index ready.'
+                        : state.catalog?.indexedLibraries
+                          ? 'Some Jellyfin libraries are still being indexed.'
+                          : 'Update search after adding music on your server.'}
+              </p>
+            </div>
             <button
               class="workspace-secondary-action"
               type="button"
+              aria-label="Refresh Jellyfin index"
               disabled={
                 store.jellyfinHealth !== 'reachable' ||
                 state.busy ||
@@ -173,8 +195,26 @@ export const JellyfinConnection = component$(() => {
               onClick$={refreshCatalog}
             >
               <RefreshIcon />
-              Refresh Jellyfin index
+              Refresh
             </button>
+          </div>
+          <div class="settings-control-row">
+            <div>
+              <h2>
+                <NavigationIcon name="phone" />
+                Mobile sharing
+              </h2>
+              <p>
+                {state.mobile ? 'Shared with your private player.' : 'This account is only available on this computer.'}
+              </p>
+            </div>
+            <strong>{state.mobile ? 'On' : 'Off'}</strong>
+          </div>
+          <div class="settings-control-row">
+            <div>
+              <h2>Saved sign-in</h2>
+              <p>Disconnect to remove this account from Jukebox.</p>
+            </div>
             <button
               class="workspace-secondary-action"
               type="button"
@@ -196,23 +236,7 @@ export const JellyfinConnection = component$(() => {
               Disconnect
             </button>
           </div>
-          {store.jellyfinHealth === 'reachable' &&
-          (state.refreshingCatalog ||
-            state.catalog?.refreshing ||
-            state.catalog?.error ||
-            state.catalog?.indexedLibraries) ? (
-            <p class="jellyfin-note" role="status">
-              {state.refreshingCatalog || state.catalog?.refreshing
-                ? 'Refreshing the Jellyfin search index…'
-                : state.catalog?.error
-                  ? 'Last index refresh failed.'
-                  : state.catalog?.indexedLibraries === state.catalog?.totalLibraries
-                    ? 'Jellyfin search index ready.'
-                    : 'Some Jellyfin libraries are still being indexed.'}
-            </p>
-          ) : null}
-          {store.jellyfinHealth === 'unreachable' && <p class="jellyfin-note">Your sign-in is saved.</p>}
-        </div>
+        </>
       ) : (
         <form class="jellyfin-connection" preventdefault:submit onSubmit$={connect}>
           <label class="jellyfin-field jellyfin-server-field">

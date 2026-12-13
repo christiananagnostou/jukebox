@@ -56,6 +56,7 @@ const Harness = component$(() => {
     pendingRatings: {},
     libraryCatalog: { folderErrors: {}, refreshKey: 0 },
     musicSources: createMusicSources(),
+    compactPlayer: false,
     equalizer: { preset: 'off', message: '' },
     playback: {
       ...createPlaybackViewState(),

@@ -1,4 +1,4 @@
-import { component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+import { component$, useComputed$, useContext, useVisibleTask$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
 import { ArtistCredits } from '~/components/library/ArtistCredits'
@@ -6,6 +6,7 @@ import MetadataLink from '~/components/library/MetadataLink'
 import { TrackSourceIcon } from '~/components/library/MusicSourceIcon'
 import { usePlaybackFavorite } from '~/hooks/usePlaybackFavorite'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
+import { toggleCompactPlayer } from '~/services/desktop-preferences'
 import { jellyfinBrowseCache } from '~/services/jellyfin'
 import {
   artistCredits,
@@ -25,8 +26,6 @@ import Controls from './controls'
 import Cover from './cover'
 import PlaybackLink from './playback-link'
 
-const COMPACT_KEY = 'jukebox.player.compact'
-
 export default component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
@@ -34,14 +33,6 @@ export default component$(() => {
   const current = useComputed$(() => playbackSong(selection.value))
   const issue = useComputed$(() => store.playback.issue)
   const link = useComputed$(() => issue.value && recoveryLink(issue.value.reason))
-  const compact = useSignal(false)
-  useVisibleTask$(() => {
-    try {
-      compact.value = localStorage.getItem(COMPACT_KEY) === 'true'
-    } catch {
-      // The layout can still be changed for this session.
-    }
-  })
   const { favorite, saving, next, cycle, error: favoriteError } = usePlaybackFavorite(current)
   const favoriteLabel = useComputed$(() => {
     const value = favorite.value
@@ -67,9 +58,9 @@ export default component$(() => {
     cleanup(() => clearTimeout(timer))
   })
   const rating = favorite.value.state === 'ready' ? favorite.value.rating : undefined
-  const sizeLabel = compact.value ? 'Expand artwork' : 'Use compact player'
+  const sizeLabel = store.compactPlayer ? 'Expand artwork' : 'Use compact player'
   return (
-    <section aria-label="Now playing" class="playback-player" data-compact={compact.value ? 'true' : 'false'}>
+    <section aria-label="Now playing" class="playback-player" data-compact={store.compactPlayer ? 'true' : 'false'}>
       <header class="playback-header">
         <span>Now playing</span>
         <button
@@ -78,15 +69,10 @@ export default component$(() => {
           aria-label={sizeLabel}
           title={sizeLabel}
           onClick$={() => {
-            compact.value = !compact.value
-            try {
-              localStorage.setItem(COMPACT_KEY, String(compact.value))
-            } catch {
-              // Storage may be disabled.
-            }
+            toggleCompactPlayer(store)
           }}
         >
-          <ArtworkSize compact={compact.value} />
+          <ArtworkSize compact={store.compactPlayer} />
         </button>
         <div class="playback-origin">{selection.value && <TrackSourceIcon id={selection.value.id} />}</div>
         <button
@@ -136,7 +122,7 @@ export default component$(() => {
               <ArtistCredits credits={artistCredits(current.value)} />
             </p>
           ) : selection.value?.state === 'unavailable' && selection.value.reason === 'signIn' ? (
-            <Link href="/settings/library/#jellyfin-heading" class="playback-accent-text text-xs">
+            <Link href="/settings/jellyfin/" class="playback-accent-text text-xs">
               Reconnect Jellyfin
             </Link>
           ) : (

@@ -8,6 +8,7 @@ import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
 import type { PlaybackIssue } from '~/services/playback-issue'
 
 export interface Store {
+  compactPlayer: boolean
   jellyfinHealth: JellyfinHealth
   musicSources: MusicSourcesState
   jellyfinCatalogRefreshKey: number
