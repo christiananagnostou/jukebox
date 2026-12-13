@@ -1,4 +1,4 @@
-import type { Settings, SettingsSnapshot } from '~/App'
+import type { PreferenceChanges, Settings, SettingsSnapshot, Store } from '~/App'
 import { invoke } from '~/services/native-command'
 
 export const SETTINGS_BOOTSTRAP_ERROR_MESSAGE =
@@ -20,4 +20,10 @@ export async function loadSettings() {
   } catch {
     return { settings: { ...DEFAULT_SETTINGS }, warning: SETTINGS_BOOTSTRAP_ERROR_MESSAGE }
   }
+}
+
+export async function savePreferences(store: Pick<Store, 'settings' | 'bootstrap'>, settings: PreferenceChanges) {
+  const snapshot = await invoke<SettingsSnapshot>('set_settings', { settings })
+  Object.assign(store.settings, settings)
+  store.bootstrap.settingsWarning = snapshot.warning?.message || ''
 }

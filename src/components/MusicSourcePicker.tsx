@@ -73,7 +73,7 @@ export const MusicSourcePicker = component$(() => {
               return (
                 <label class="nav-source-row" key={source.id} title={source.label}>
                   <input
-                    class="nav-source-checkbox"
+                    class="app-checkbox"
                     type="checkbox"
                     checked={selected}
                     disabled={selected && scope.value.kind === 'selected' && scope.value.sourceIds.length === 1}

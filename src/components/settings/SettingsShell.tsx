@@ -1,45 +1,24 @@
 import { component$, Slot } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
-import { PageToolbar, ToolbarMenu } from '~/components/Shared/PageToolbar'
+import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
 
-export type SettingsSection = 'general' | 'library' | 'overview' | 'privacy'
-
-const sections: ReadonlyArray<{ href: string; id: SettingsSection; label: string }> = [
-  { href: '/settings/', id: 'overview', label: 'Overview' },
-  { href: '/settings/general/', id: 'general', label: 'General' },
-  { href: '/settings/library/', id: 'library', label: 'Library' },
-  { href: '/settings/privacy/', id: 'privacy', label: 'Privacy & diagnostics' },
-]
-
-export const SettingsShell = component$(
-  (props: { current: SettingsSection; description: string; title: string; hasActions?: boolean }) => (
-    <section class="desktop-page" aria-labelledby="settings-heading">
-      <PageToolbar title={props.title} id="settings-heading">
-        <nav class="settings-section-nav" aria-label="Settings sections">
-          {sections.map((section) => (
-            <Link
-              key={section.id}
-              href={section.href}
-              data-active={section.id === props.current ? 'true' : 'false'}
-              aria-current={section.id === props.current ? 'page' : undefined}
-            >
-              {section.label}
-            </Link>
-          ))}
-        </nav>
-        {props.hasActions && (
-          <ToolbarMenu>
-            <Slot name="actions" />
-          </ToolbarMenu>
-        )}
-      </PageToolbar>
-      <div class="workspace-page settings-workspace">
-        <p class="page-intro">{props.description}</p>
-        <div class="settings-section-content">
-          <Slot />
-        </div>
+export const SettingsShell = component$<{ title: string; overview?: boolean }>((props) => (
+  <section class="desktop-page settings-page" aria-labelledby="settings-heading">
+    <PageToolbar title={props.title} id="settings-heading">
+      <Slot name="actions" />
+      {!props.overview && (
+        <Link class="workspace-link" href="/settings/" aria-label="All settings" title="All settings">
+          <NavigationIcon name="settings" />
+          <span>All settings</span>
+        </Link>
+      )}
+    </PageToolbar>
+    <div class="workspace-page settings-workspace">
+      <div class="settings-section-content">
+        <Slot />
       </div>
-    </section>
-  )
-)
+    </div>
+  </section>
+))

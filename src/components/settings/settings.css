@@ -1,0 +1,343 @@
+.settings-page,
+.settings-workspace {
+  container-type: inline-size;
+}
+
+.settings-section-content {
+  max-width: 44rem;
+  margin-inline: auto;
+  color: var(--app-text);
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.settings-section-content :is(h2, strong) {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.settings-section-content h2,
+.settings-workspace :is(button:not(.app-switch), .workspace-link) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.settings-section-content h2 :is(svg, img),
+.settings-destinations > a > :first-child,
+.import-methods svg {
+  color: var(--app-accent-strong);
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+}
+
+.settings-section-content p,
+.settings-control-row > span > span {
+  display: block;
+  color: var(--app-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.settings-section-content :is(h2, strong) + :is(span, p) {
+  margin-top: 0.22rem;
+}
+
+.settings-section-content :is(button, a, input, summary):focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: 2px;
+}
+
+.settings-destinations > a {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.875rem;
+  padding: 1rem;
+  color: var(--app-text);
+}
+
+.settings-destinations > a > :first-child {
+  width: 20px;
+  height: 20px;
+}
+
+.settings-destinations > a > :last-child {
+  color: var(--app-text-muted);
+}
+
+.settings-destinations > a:hover,
+.settings-destinations > a:focus-visible,
+.settings-control-row:has(input:enabled):hover {
+  color: var(--app-accent-strong);
+  background: var(--app-row-hover);
+}
+
+.settings-destinations > a + a,
+.settings-control-group + .settings-control-group,
+.settings-control-group > .settings-control-row + .settings-control-row,
+.settings-root-list li + li {
+  border-top: 1px solid var(--app-border);
+}
+
+.settings-destinations + section,
+.remote-overview + section {
+  margin-block: 1.25rem;
+  border-radius: 6px;
+  background: var(--app-control-surface);
+}
+
+.settings-control-group {
+  padding: 1.25rem 1rem;
+}
+
+.settings-control-group
+  > :is(.settings-action-row, .settings-message, .settings-empty, .settings-progress, .settings-root-list) {
+  margin-top: 0.875rem;
+}
+
+.settings-control-row,
+.settings-group-header,
+.settings-root-main,
+.remote-address {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.settings-control-row > :first-child,
+.settings-group-header > :first-child,
+.settings-root-main > :first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+label.settings-control-row {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0.75rem 1rem;
+  margin: -0.75rem -1rem;
+}
+
+.settings-section-content .jellyfin-connected,
+.settings-section-content .jellyfin-connection {
+  padding: 0;
+  margin-top: 0.875rem;
+}
+
+.settings-section-content .jellyfin-connection-state {
+  flex: 0 0 auto;
+}
+
+.settings-section-content .jellyfin-feedback,
+.settings-section-content .settings-message[data-tone='error'] {
+  color: var(--app-error-text);
+}
+
+.settings-section-content .settings-message[data-tone='success'] {
+  color: var(--app-accent-strong);
+}
+
+.settings-danger-action {
+  min-height: 36px;
+  border: 1px solid color-mix(in srgb, var(--app-error-text) 40%, transparent);
+  border-radius: 4px;
+  padding: 0.5rem 0.75rem;
+  color: var(--app-error-text);
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.settings-danger-action:hover {
+  border-color: currentColor;
+}
+
+.settings-danger-action:disabled {
+  opacity: 0.5;
+}
+
+.settings-reset summary {
+  width: fit-content;
+  color: var(--app-text-muted);
+  cursor: pointer;
+}
+
+.settings-reset summary:hover {
+  color: var(--app-text);
+}
+
+.settings-reset p {
+  margin-top: 0.75rem;
+}
+
+.settings-root-list {
+  background: var(--app-control-surface);
+  border-radius: 5px;
+  padding-inline: 0.875rem;
+}
+
+.settings-root-list li {
+  padding-block: 0.875rem;
+}
+
+.settings-section-content .settings-root-path {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+.settings-root-main .settings-action-row {
+  gap: 0.875rem;
+}
+
+.settings-root-list .settings-message {
+  margin-top: 0.5rem;
+}
+
+.remote-overview {
+  padding: 1rem;
+}
+
+.settings-section-content .remote-overview h2,
+.settings-section-content .import-drop-zone h2 {
+  font-size: 1.125rem;
+}
+
+.remote-overview h2 svg {
+  width: 22px;
+  height: 22px;
+}
+
+.remote-overview + section {
+  padding-block: 0;
+}
+
+.remote-overview + section > .settings-control-row {
+  padding-block: 1rem;
+}
+
+.remote-overview + section > .settings-message {
+  padding-bottom: 1rem;
+}
+
+.remote-address {
+  margin-block: 1rem;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.remote-address code {
+  flex: 1 1 14rem;
+  user-select: all;
+  overflow-wrap: anywhere;
+  color: var(--app-accent-strong);
+}
+
+.remote-address + p[role='status'] {
+  margin-bottom: 0.5rem;
+}
+
+.settings-note {
+  padding-inline: 1rem;
+}
+
+.import-drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: clamp(1.5rem, 8cqi, 3.25rem) 1rem;
+  border: 1px dashed color-mix(in srgb, var(--app-accent) 60%, var(--app-border));
+  border-radius: 8px;
+  background: var(--app-control-surface);
+}
+
+.import-drop-zone > svg {
+  width: 32px;
+  height: 32px;
+  color: var(--app-accent-strong);
+  margin-bottom: 1rem;
+}
+
+.import-drop-zone .settings-action-row {
+  margin-block: 1.25rem 0.875rem;
+  justify-content: center;
+}
+
+.import-formats {
+  font-size: 0.6875rem;
+}
+
+.import-methods {
+  display: grid;
+  gap: 1rem;
+  margin: 1.5rem 1rem;
+}
+
+.import-methods > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+}
+
+.import-methods strong {
+  display: block;
+  margin-bottom: 0.125rem;
+  color: var(--app-text);
+}
+
+.import-methods svg {
+  margin-top: 0.125rem;
+}
+
+@container (width < 32rem) {
+  .settings-control-row:has(button:not(.app-switch)),
+  .settings-group-header:has(button:not(.app-switch)),
+  .settings-root-main,
+  .jellyfin-sign-in-footer {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+
+  .settings-root-main > div,
+  .settings-root-main .settings-action-row {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .settings-section-content .jellyfin-connection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.page-toolbar .page-refresh-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.settings-control-group:has(h2:target) {
+  background: var(--app-row-hover);
+  border-radius: 5px;
+}
+
+.settings-control-group h2 {
+  scroll-margin-block: 1.5rem;
+}
+
+.settings-destinations p[data-warning] {
+  color: var(--app-error-text);
+}
+
+@container (width < 26rem) {
+  .settings-page .page-toolbar-actions :is(button, a) > span {
+    display: none;
+  }
+}
+
+@container (width < 20rem) {
+  .import-drop-zone .settings-action-row {
+    display: grid;
+  }
+}

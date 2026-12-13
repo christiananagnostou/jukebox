@@ -361,6 +361,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     }
     const groupId = (kind: string, remote: boolean, index: number) =>
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
+    let fixtureRoot = { id: 1, path: '/music', enabled: true, watchStatus: 'watching' }
     const settingsKey = 'jukebox.fixture-settings'
     let settings = JSON.parse(
       localStorage.getItem(settingsKey) ??
@@ -439,7 +440,24 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             localStorage.setItem(settingsKey, JSON.stringify(settings))
             return { settings }
           case 'list_library_roots':
-            return [{ id: 1, path: '/music', enabled: true, watchStatus: 'watching' }]
+            return [fixtureRoot]
+          case 'set_library_root_enabled':
+            fixtureRoot = { ...fixtureRoot, enabled: Boolean(args.enabled) }
+            return fixtureRoot
+          case 'pick_import_files':
+            return ['/music/fixture/synthetic.wav']
+          case 'pick_import_directories':
+            return ['/music']
+          case 'add_library_root':
+            return fixtureRoot
+          case 'classify_import_paths': {
+            const paths = args.paths as string[]
+            return { directories: paths.filter((p) => p === '/music'), files: paths.filter((p) => p !== '/music') }
+          }
+          case 'get_metadata':
+            return localTrack(0)
+          case 'clear_play_history':
+            return { affected: 2 }
           case 'list_library_refreshes':
             return folderTimeout ? [folderRefresh('failed', 4)] : []
           case 'start_library_refresh': {
@@ -1294,6 +1312,24 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               }),
             }
           }
+          case 'set_remote_access_enabled':
+            return { enabled: args.enabled, running: args.enabled, port: 45321, url: 'http://127.0.0.1:45321' }
+          case 'start_tailscale_serve':
+            return {
+              installed: true,
+              connected: true,
+              serveManaged: true,
+              serveConfigured: true,
+              url: 'https://music.example.test:8443',
+            }
+          case 'stop_tailscale_serve':
+            return {
+              installed: true,
+              connected: true,
+              serveManaged: false,
+              serveConfigured: false,
+              recommendedHttpsPort: 8443,
+            }
           case 'get_remote_access_status':
             await wait(20)
             return { enabled: true, running: true, url: 'http://127.0.0.1:45321', port: 45321 }
@@ -1329,7 +1365,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
         expireJellyfinOnNextRead = true
       },
       __TAURI_INTERNALS__: {
-        metadata: { currentWebview: { label: 'main' } },
+        metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
         invoke,
         transformCallback: (handler: (event: unknown) => void) => {
           const id = ++callbackId

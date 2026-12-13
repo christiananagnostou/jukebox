@@ -15,6 +15,10 @@ export function pickMusicFolders(options: MusicFolderPickerOptions): Promise<str
   })
 }
 
+export function pickMusicFiles(defaultPath?: string): Promise<string[]> {
+  return invoke('pick_import_files', { defaultPath })
+}
+
 export function listenForMusicDrops(onDrop: (paths: string[]) => void, onError: (error: unknown) => void): UnlistenFn {
   let attached = true
   let unlisten: UnlistenFn | undefined

@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri_plugin_dialog::DialogExt;
 
+pub(crate) const AUDIO_EXTENSIONS: &[&str] = &["mp3", "ogg", "aac", "flac", "wav", "m4a"];
 const MAX_SELECTED_PATHS: usize = 4_096;
 const MAX_PATH_BYTES: usize = 32_768;
 
@@ -48,30 +49,60 @@ pub async fn pick_import_directories(
     default_path: Option<String>,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
+    let kind = if multiple {
+        Selection::Folders
+    } else {
+        Selection::Folder
+    };
+    pick_paths(app, default_path, kind).await
+}
+
+#[tauri::command]
+pub async fn pick_import_files(
+    app: tauri::AppHandle,
+    default_path: Option<String>,
+) -> Result<Vec<String>, String> {
+    pick_paths(app, default_path, Selection::Files).await
+}
+
+enum Selection {
+    Folder,
+    Folders,
+    Files,
+}
+
+async fn pick_paths(
+    app: tauri::AppHandle,
+    default_path: Option<String>,
+    kind: Selection,
+) -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = app.dialog().file();
         if let Some(default_path) = validated_default_directory(default_path) {
             dialog = dialog.set_directory(default_path);
         }
-        let selected = if multiple {
-            dialog.blocking_pick_folders().unwrap_or_default()
-        } else {
-            dialog.blocking_pick_folder().into_iter().collect()
+        let selected = match kind {
+            Selection::Folder => dialog.blocking_pick_folder().into_iter().collect(),
+            Selection::Folders => dialog.blocking_pick_folders().unwrap_or_default(),
+            Selection::Files => dialog
+                .add_filter("Audio", AUDIO_EXTENSIONS)
+                .blocking_pick_files()
+                .unwrap_or_default(),
         };
         if selected.len() > MAX_SELECTED_PATHS {
-            return Err("Too many folders were selected at once.".to_owned());
+            return Err("Too many items were selected at once.".to_owned());
         }
         selected
             .into_iter()
             .map(|path| {
                 path.into_path()
                     .map(|path| path.to_string_lossy().into_owned())
-                    .map_err(|_| "Jukebox could not read the selected folder.".to_owned())
+                    .map_err(|_| "Jukebox could not read the selected path.".to_owned())
             })
             .collect()
     })
     .await
-    .map_err(|_| "Jukebox could not open the music folder picker.".to_owned())?
+    .map_err(|_| "Jukebox could not open the music picker.".to_owned())?
 }
 
 #[tauri::command]

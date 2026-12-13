@@ -3,7 +3,7 @@ import type { Event } from '@tauri-apps/api/event'
 import type { DragDropEvent } from '@tauri-apps/api/webview'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { listenForMusicDrops, pickMusicFolders } from './dialog-client'
+import { listenForMusicDrops, pickMusicFiles, pickMusicFolders } from './dialog-client'
 
 const invokeMock = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
@@ -67,4 +67,10 @@ describe('pickMusicFolders', () => {
       multiple: true,
     })
   })
+})
+
+it('uses the bounded native audio file picker and handles cancellation', async () => {
+  invokeMock.mockResolvedValueOnce([])
+  expect(await pickMusicFiles('/music')).toEqual([])
+  expect(invokeMock).toHaveBeenLastCalledWith('pick_import_files', { defaultPath: '/music' })
 })

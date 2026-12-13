@@ -1,6 +1,16 @@
 import type { NavigationIconName } from '~/services/app-commands'
 
-const paths: Record<Exclude<NavigationIconName, 'jellyfin'>, string[]> = {
+type IconName = NavigationIconName | 'chevron' | 'privacy' | 'window' | 'copy' | 'clock' | 'check' | 'phone' | 'plus'
+
+const paths: Record<Exclude<IconName, 'jellyfin'>, string[]> = {
+  chevron: ['m6 3.5 4.5 4.5L6 12.5'],
+  privacy: ['M8 1.5 14 4v3c0 3.6-2.8 6.2-6 7.5C4.8 13.2 2 10.6 2 7V4Z', 'm5.4 7.8 1.8 1.9 3.5-3.6'],
+  window: ['M2 2.5h12v11H2Z', 'M2 6h12M4 4.25h.1m1.8 0H6'],
+  copy: ['M5.5 5.5H14V14H5.5ZM10.5 3V2H2v8.5h1'],
+  clock: ['M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0Z', 'M8 4.5V8l2.5 1.5'],
+  check: ['m2.5 8 3.5 3.5 7.5-7.5'],
+  phone: ['M5 1.5h6a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1Z', 'M7 12h2'],
+  plus: ['M8 2.75v10.5M2.75 8h10.5'],
   album: ['M5 4.5h10v11H5z', 'M8 4.5V2.75h9.25V13H15'],
   artist: [
     'M8 8.25a2.75 2.75 0 1 0 0-5.5 2.75 2.75 0 0 0 0 5.5Z',
@@ -22,7 +32,7 @@ const paths: Record<Exclude<NavigationIconName, 'jellyfin'>, string[]> = {
   ],
 }
 
-export const NavigationIcon = ({ name }: { name: NavigationIconName }) =>
+export const NavigationIcon = ({ name }: { name: IconName }) =>
   name === 'jellyfin' ? (
     <img alt="" aria-hidden="true" src="/jellyfin-icon.svg" width={16} height={16} />
   ) : (

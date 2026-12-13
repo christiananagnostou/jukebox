@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from '@builder.io/qwik-city'
 import { listen } from '@tauri-apps/api/event'
 import { audioDir } from '@tauri-apps/api/path'
 
-import type { SettingsSnapshot, Store, StoreActions } from '~/App'
+import type { Store, StoreActions } from '~/App'
 import AudioSidebar from '~/components/audio-sidebar'
 import Footer from '~/components/footer'
 import { useSongColumnSettings } from '~/components/library/column-settings'
@@ -13,10 +13,9 @@ import { useKeyboardShortcuts } from '~/hooks/useKeyboardShortcuts'
 import { useCommittedCatalogSearch } from '~/hooks/useLibrarySearch'
 import { useMusicSources } from '~/hooks/useMusicSources'
 import { JellyfinWorkspaceContext, type JellyfinWorkspaceState } from '~/jellyfin/workspace'
-import { DEFAULT_SETTINGS, loadSettings, SETTINGS_SAVE_ERROR_MESSAGE } from '~/services/bootstrap'
+import { DEFAULT_SETTINGS, loadSettings, savePreferences, SETTINGS_SAVE_ERROR_MESSAGE } from '~/services/bootstrap'
 import { addLibraryRoot, listLibraryRoots, useLibraryRefreshEvents } from '~/services/library-refresh'
 import { createMusicSources } from '~/services/music-sources'
-import { invoke } from '~/services/native-command'
 import { createPlaybackViewState } from '~/services/playback-view'
 
 export const StoreContext = createContextId<Store>('store-context')
@@ -103,11 +102,7 @@ export default component$(() => {
       const musicFolder = await audioDir().catch(() => '')
       if (musicFolder) {
         try {
-          const snapshot = await invoke<SettingsSnapshot>('set_settings', {
-            settings: { musicFolder },
-          })
-          store.settings.musicFolder = snapshot.settings.musicFolder
-          store.bootstrap.settingsWarning = snapshot.warning?.message || ''
+          await savePreferences(store, { musicFolder })
         } catch {
           store.bootstrap.settingsWarning = SETTINGS_SAVE_ERROR_MESSAGE
         }

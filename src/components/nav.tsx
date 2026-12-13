@@ -73,7 +73,7 @@ export default component$(() => {
         : busy
           ? store.sync.message || (store.sync.status === 'scanning' ? 'Scanning library' : 'Importing music')
           : 'Settings need attention',
-      href: needsAttention || busy ? '/settings/library/#music-folders-heading' : '/settings/general/',
+      href: needsAttention || busy ? '/settings/library/#music-folders-heading' : '/settings/',
       retryId: folders.length === 1 ? Number(folders[0]) : undefined,
     }
   })

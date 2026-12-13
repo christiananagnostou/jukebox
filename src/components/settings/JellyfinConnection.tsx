@@ -1,5 +1,7 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 
+import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { RefreshIcon } from '~/components/svg/RefreshIcon'
 import { StoreContext } from '~/routes/layout'
 import {
   jellyfinCatalogStatus,
@@ -122,7 +124,10 @@ export const JellyfinConnection = component$(() => {
     <section class="settings-control-group jellyfin-settings" aria-labelledby="jellyfin-heading">
       <header class="settings-group-header">
         <div>
-          <h2 id="jellyfin-heading">Jellyfin</h2>
+          <h2 id="jellyfin-heading">
+            <NavigationIcon name="jellyfin" />
+            Jellyfin
+          </h2>
           {state.connected && (
             <p>
               {store.jellyfinHealth === 'unreachable'
@@ -167,6 +172,7 @@ export const JellyfinConnection = component$(() => {
               }
               onClick$={refreshCatalog}
             >
+              <RefreshIcon />
               Refresh Jellyfin index
             </button>
             <button
@@ -241,6 +247,7 @@ export const JellyfinConnection = component$(() => {
             <summary>Connection options</summary>
             <label class="jellyfin-check">
               <input
+                class="app-checkbox"
                 type="checkbox"
                 checked={state.allowHttp}
                 onChange$={(_, input) => (state.allowHttp = input.checked)}
@@ -250,7 +257,12 @@ export const JellyfinConnection = component$(() => {
               </span>
             </label>
             <label class="jellyfin-check">
-              <input type="checkbox" checked={state.mobile} onChange$={(_, input) => (state.mobile = input.checked)} />
+              <input
+                class="app-checkbox"
+                type="checkbox"
+                checked={state.mobile}
+                onChange$={(_, input) => (state.mobile = input.checked)}
+              />
               <span>
                 Listen on mobile
                 <span>

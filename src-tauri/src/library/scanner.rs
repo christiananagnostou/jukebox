@@ -659,10 +659,7 @@ fn is_audio_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "mp3" | "ogg" | "aac" | "flac" | "wav" | "m4a"
-            )
+            crate::import_paths::AUDIO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
         })
 }
 
