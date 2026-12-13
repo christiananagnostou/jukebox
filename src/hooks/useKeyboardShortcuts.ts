@@ -15,7 +15,7 @@ export function useKeyboardShortcuts(store: Store, storeActions: StoreActions) {
       if (e.defaultPrevented || keyboardEvent.altKey || keyboardEvent.ctrlKey || keyboardEvent.metaKey) return
       const { key, code } = keyboardEvent
       if (store.showKeyShortcuts) {
-        if (key === 'Escape' || key === '?') store.showKeyShortcuts = false
+        if (key === '?') document.querySelector<HTMLDialogElement>('.shortcuts-dialog[open]')?.close()
         return
       }
       if (keyboardTargetOwnsKey(keyboardEvent)) return

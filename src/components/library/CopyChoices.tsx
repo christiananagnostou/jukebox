@@ -14,6 +14,7 @@ export const CopyChoices = component$<{
   album?: GroupDestination
   onPlay$?: QRL<(copy: CatalogCopy) => void>
 }>((props) => {
+  const opened = useSignal(false)
   const dialog = useSignal<HTMLDialogElement>()
   const label = props.album ? 'Copies' : 'Play from…'
   return (
@@ -24,49 +25,63 @@ export const CopyChoices = component$<{
         title={label}
         aria-label={`${label} ${props.name}`}
         aria-haspopup="dialog"
-        onClick$={() => dialog.value?.showModal()}
+        onClick$={() => {
+          opened.value = true
+          dialog.value?.showModal()
+        }}
       >
         {props.album ? label : <span aria-hidden="true">···</span>}
       </button>
-      <dialog ref={dialog} class="catalog-copy-dialog" aria-label={`${label} ${props.name}`}>
-        <header>
-          <h2>{props.name}</h2>
-          <form method="dialog">
-            <button class="page-utility-button" type="submit">
-              Close
-            </button>
-          </form>
-        </header>
-        <ul>
-          {describeCopies(props.copies, props.sources).map((copy) => (
-            <li key={copy.id}>
-              {props.album ? (
-                <Link
-                  href={libraryDestinationHref({ ...props.album, copyId: copy.id })}
-                  onClick$={() => dialog.value?.close()}
-                >
-                  <span aria-hidden="true">
-                    <MusicSourceIcon kind={copy.sourceId === 'local' ? 'local' : 'jellyfin'} />
-                  </span>
-                  {copy.label}
-                </Link>
-              ) : (
-                <button
-                  type="button"
-                  onClick$={() => {
-                    dialog.value?.close()
-                    return props.onPlay$?.({ id: copy.id, sourceId: copy.sourceId })
-                  }}
-                >
-                  <span aria-hidden="true">
-                    <MusicSourceIcon kind={copy.sourceId === 'local' ? 'local' : 'jellyfin'} />
-                  </span>
-                  {copy.label}
+      <dialog
+        ref={dialog}
+        onClose$={(_, panel) => {
+          if (!panel.open) opened.value = false
+        }}
+        class="catalog-copy-dialog"
+        aria-label={`${label} ${props.name}`}
+      >
+        {opened.value && (
+          <>
+            <header>
+              <h2>{props.name}</h2>
+              <form method="dialog">
+                <button class="page-utility-button" type="submit">
+                  Close
                 </button>
-              )}
-            </li>
-          ))}
-        </ul>
+              </form>
+            </header>
+            <ul>
+              {describeCopies(props.copies, props.sources).map((copy) => (
+                <li key={copy.id}>
+                  {props.album ? (
+                    <Link
+                      href={libraryDestinationHref({ ...props.album, copyId: copy.id })}
+                      onClick$={() => dialog.value?.close()}
+                    >
+                      <span aria-hidden="true">
+                        <MusicSourceIcon kind={copy.sourceId === 'local' ? 'local' : 'jellyfin'} />
+                      </span>
+                      {copy.label}
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick$={() => {
+                        dialog.value?.close()
+                        return props.onPlay$?.({ id: copy.id, sourceId: copy.sourceId })
+                      }}
+                    >
+                      <span aria-hidden="true">
+                        <MusicSourceIcon kind={copy.sourceId === 'local' ? 'local' : 'jellyfin'} />
+                      </span>
+                      {copy.label}
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </dialog>
     </>
   )

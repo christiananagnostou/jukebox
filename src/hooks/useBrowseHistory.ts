@@ -77,18 +77,22 @@ export function useBrowseHistory(page: BrowsePage) {
 
         store.searchTerms[CATALOG_SEARCH_KEY] = checkpoint.search
         store.catalogSearch = normalizeCatalogSearch(checkpoint.search)
-        if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) {
-          void actions.selectMusicScope(checkpoint.scope)
-        }
+        const scope = JSON.stringify(checkpoint.scope)
+        const atScope = () => JSON.stringify(musicScope(store.musicSources)) === scope
+        if (!atScope()) void actions.selectMusicScope(checkpoint.scope)
+        let frame = 0
 
         const stop = () => {
           observer.disconnect()
+          cancelAnimationFrame(frame)
+          clearTimeout(deadline)
           document.removeEventListener('pointerdown', stop, true)
           document.removeEventListener('keydown', stop, true)
           document.removeEventListener('wheel', stop, true)
         }
         const restore = () => {
-          if (JSON.stringify(musicScope(store.musicSources)) !== JSON.stringify(checkpoint.scope)) return
+          frame = 0
+          if (!atScope()) return
           const regions = viewports()
           if (regions.length !== checkpoint.scroll.length) return
           for (const [index, region] of regions.entries()) {
@@ -103,20 +107,27 @@ export function useBrowseHistory(page: BrowsePage) {
             return
           }
           const linkRoot = target.inPage ? element : document
-          const anchor = [...linkRoot.querySelectorAll<HTMLElement>(FOCUSABLE)].find((link) => {
+          const links = linkRoot.querySelectorAll<HTMLElement>(FOCUSABLE)
+          for (const link of links) {
             const candidate = anchorOf(link, element)
-            return (
+            if (
               candidate.inPage === target.inPage &&
               candidate.href === target.href &&
               candidate.item === target.item &&
               (Boolean(target.item) || candidate.label === target.label)
-            )
-          })
-          if (!anchor) return
-          anchor.focus({ preventScroll: true })
-          stop()
+            ) {
+              link.focus({ preventScroll: true })
+              stop()
+              return
+            }
+          }
+          if (element.querySelector('.library-empty')) stop()
         }
-        const observer = new MutationObserver(restore)
+        const observer = new MutationObserver(() => {
+          if (!frame) frame = requestAnimationFrame(restore)
+        })
+        // A removed item or disconnected source may never produce the saved row.
+        const deadline = window.setTimeout(stop, 15000)
         observer.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] })
         document.addEventListener('pointerdown', stop, true)
         document.addEventListener('keydown', stop, true)

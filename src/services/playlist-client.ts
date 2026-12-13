@@ -51,10 +51,6 @@ export function validPlaylistName(value: string): boolean {
   return Boolean(normalized && [...normalized].length <= 200 && !hasControlCharacter)
 }
 
-export function isManualPlaylistKind(kind: string): kind is 'manual' {
-  return kind === 'manual'
-}
-
 export interface PlaylistPageQuery {
   limit: number
   offset: number

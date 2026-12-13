@@ -1,7 +1,7 @@
 import { component$, Slot } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
-import { PageToolbar } from '~/components/Shared/PageToolbar'
+import { PageToolbar, ToolbarMenu } from '~/components/Shared/PageToolbar'
 
 export type SettingsSection = 'general' | 'library' | 'overview' | 'privacy'
 
@@ -29,12 +29,9 @@ export const SettingsShell = component$(
           ))}
         </nav>
         {props.hasActions && (
-          <details class="page-toolbar-menu">
-            <summary>Actions</summary>
-            <div class="page-toolbar-menu-options">
-              <Slot name="actions" />
-            </div>
-          </details>
+          <ToolbarMenu>
+            <Slot name="actions" />
+          </ToolbarMenu>
         )}
       </PageToolbar>
       <div class="workspace-page settings-workspace">

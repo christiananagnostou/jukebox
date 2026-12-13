@@ -21,7 +21,8 @@ export const SongTableHeader = component$<{ available: readonly SongColumn[]; so
       const panel = editor.value
       const view = panel?.ownerDocument.defaultView
       if (!control || !panel || !view) return
-      const position = () => {
+      const position = (event?: Event) => {
+        if (event?.type === 'scroll' && event.target instanceof Element && !event.target.contains(control)) return
         const bounds = control.getBoundingClientRect()
         const gap = 4
         const below = view.innerHeight - bounds.bottom - gap

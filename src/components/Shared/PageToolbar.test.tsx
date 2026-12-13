@@ -1,7 +1,7 @@
 import { createDOM } from '@builder.io/qwik/testing'
 import { describe, expect, it } from 'vitest'
 
-import { PageToolbar } from './PageToolbar'
+import { PageToolbar, ToolbarMenu } from './PageToolbar'
 
 describe('page toolbar', () => {
   it('keeps a single page heading and contextual actions in the panel bar', async () => {
@@ -39,20 +39,23 @@ describe('page toolbar', () => {
     const { render, screen, userEvent } = await createDOM()
     await render(
       <PageToolbar title="Songs">
-        <details open>
-          <summary>Columns</summary>
+        <ToolbarMenu>
           <button>Reset</button>
-        </details>
+        </ToolbarMenu>
       </PageToolbar>
     )
     await userEvent(screen, 'renderFlush')
     const menu = screen.querySelector('details')!
+    menu.open = true
     const event = screen.ownerDocument.createEvent('Event')
     event.initEvent('keydown', true, true)
     Object.assign(event, { key: 'Escape' })
     screen.querySelector('button')!.dispatchEvent(event)
     expect(menu.open).toBe(false)
     menu.open = true
+    const toggle = screen.ownerDocument.createEvent('Event')
+    toggle.initEvent('toggle', false, false)
+    menu.dispatchEvent(toggle)
     const outside = screen.ownerDocument.createEvent('Event')
     outside.initEvent('pointerdown', true, true)
     screen.dispatchEvent(outside)

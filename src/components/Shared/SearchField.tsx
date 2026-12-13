@@ -1,4 +1,4 @@
-import { $, component$, useContext, useOnWindow, useSignal, useTask$, type QRL } from '@builder.io/qwik'
+import { $, component$, useContext, useOnWindow, useSignal, type QRL } from '@builder.io/qwik'
 
 import { SearchGlyph } from '~/components/svg/SearchGlyph'
 import { StoreContext } from '~/routes/layout'
@@ -16,16 +16,6 @@ export const SearchField = component$<{
 }>((props) => {
   const store = useContext(StoreContext)
   const searchInput = useSignal<HTMLInputElement>()
-  const spinning = useSignal(false)
-  useTask$(({ track, cleanup }) => {
-    if (!track(() => props.pending)) {
-      spinning.value = false
-      return
-    }
-    // Fast indexed searches finish before the icon needs to change.
-    const timer = setTimeout(() => (spinning.value = true), 180)
-    cleanup(() => clearTimeout(timer))
-  })
   useOnWindow(
     'keydown',
     $((e: Event) => {
@@ -39,8 +29,11 @@ export const SearchField = component$<{
 
   return (
     <div class="library-search-field">
-      <svg viewBox="0 0 24 24" aria-hidden="true" class={{ 'search-spinner': spinning.value }}>
-        {spinning.value ? <circle cx="12" cy="12" r="8" stroke-dasharray="35 16" /> : <SearchGlyph />}
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <g>
+          <SearchGlyph />
+        </g>
+        <circle class="search-spinner" cx="12" cy="12" r="8" stroke-dasharray="35 16" />
       </svg>
       <input
         ref={searchInput}
