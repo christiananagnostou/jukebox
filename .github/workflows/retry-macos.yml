@@ -1,0 +1,36 @@
+name: Retry unassigned macOS job
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    concurrency: retry-macos-${{ github.event.workflow_run.id }}
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      # workflow_run uses the default branch. Never execute the triggering PR or its artifacts here.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/retry-macos.mjs
+          sparse-checkout-cone-mode: false
+      - run: node scripts/retry-macos.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
