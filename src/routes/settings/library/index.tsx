@@ -163,7 +163,10 @@ export default component$(() => {
     }
   })
 
+  const clearDisabled = isBusy.value || state.loading || state.updatingRoot !== null || !!state.error
   const clearLibrary = $(async () => {
+    if (!state.confirmClear || clearDisabled) return
+    state.confirmClear = false
     store.sync.status = 'scanning'
     store.sync.processed = 0
     store.sync.total = 0
@@ -181,7 +184,6 @@ export default component$(() => {
       store.libraryCatalog.refreshKey += 1
       store.sync.status = 'idle'
       store.sync.message = ''
-      state.confirmClear = false
     } catch (error) {
       store.sync.status = 'error'
       store.sync.message = getErrorMessage(error)
@@ -304,23 +306,26 @@ export default component$(() => {
         ) : (
           !state.error && <p class="settings-empty">Add a folder to start watching it for music.</p>
         )}
-        <details class="settings-reset settings-folder-options">
-          <summary>More folder options</summary>
-          <div class="settings-control-row">
-            <p>Add the Music folder for this user account.</p>
-            <button
-              class="workspace-secondary-action"
-              type="button"
-              onClick$={restoreDefaultFolder}
-              disabled={isBusy.value || state.loading}
-            >
-              Add system music folder
-            </button>
-          </div>
-        </details>
       </section>
+      <details class="settings-disclosure">
+        <summary>
+          More folder options
+          <NavigationIcon name="chevron" />
+        </summary>
+        <div class="settings-disclosure-body">
+          <p>Add the Music folder for this user account.</p>
+          <button
+            class="workspace-secondary-action"
+            type="button"
+            onClick$={restoreDefaultFolder}
+            disabled={isBusy.value || state.loading}
+          >
+            Add system music folder
+          </button>
+        </div>
+      </details>
 
-      <section class="settings-control-group" aria-labelledby="library-display-heading">
+      <section class="settings-toggle" aria-labelledby="library-display-heading">
         <label class="settings-control-row">
           <span>
             <strong id="library-display-heading">Collapse duplicate copies</strong>
@@ -354,44 +359,43 @@ export default component$(() => {
       </section>
 
       <details
-        class="settings-control-group settings-reset"
+        class="settings-disclosure"
         onToggle$={(_, panel) => {
           if (!panel.open) state.confirmClear = false
         }}
       >
-        <summary>Reset local library</summary>
-        <p>
-          Clearing the library disables folder watching and clears the index and playback queue. Your music files stay
-          in place.
-        </p>
-
-        {isBusy.value && <progress class="settings-progress">Working</progress>}
-        <div class="settings-action-row">
-          {state.confirmClear ? (
-            <>
+        <summary>
+          Reset local library
+          <NavigationIcon name="chevron" />
+        </summary>
+        <div class="settings-disclosure-body">
+          <div>
+            {state.confirmClear && <strong role="alert">Clear your local library?</strong>}
+            <p>This turns off folder watching and clears the local index and queue. Your music files stay in place.</p>
+          </div>
+          <div class="settings-action-row settings-clear-actions">
+            {state.confirmClear ? (
+              <>
+                <button class="settings-danger-action" type="button" onClick$={clearLibrary} disabled={clearDisabled}>
+                  Confirm clear library
+                </button>
+                <button class="workspace-secondary-action" type="button" onClick$={() => (state.confirmClear = false)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
               <button
                 class="settings-danger-action"
                 type="button"
-                onClick$={clearLibrary}
-                disabled={isBusy.value || state.loading || state.updatingRoot !== null || !!state.error}
+                onClick$={() => (state.confirmClear = true)}
+                disabled={clearDisabled}
               >
-                Disable folders and clear library
+                Clear library…
               </button>
-              <button class="workspace-secondary-action" type="button" onClick$={() => (state.confirmClear = false)}>
-                Cancel
-              </button>
-            </>
-          ) : (
-            <button
-              class="settings-danger-action"
-              type="button"
-              onClick$={() => (state.confirmClear = true)}
-              disabled={isBusy.value || state.loading || state.updatingRoot !== null || !!state.error}
-            >
-              Clear library…
-            </button>
-          )}
+            )}
+          </div>
         </div>
+        {isBusy.value && <progress class="settings-progress">Working</progress>}
       </details>
     </SettingsShell>
   )

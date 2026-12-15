@@ -1,4 +1,5 @@
-.app-audio-sidebar {
+.app-audio-sidebar,
+.settings-volume {
   --playback-accent: var(--app-accent);
   --playback-accent-strong: var(--app-accent-strong);
   --playback-accent-soft: var(--app-row-selected);
@@ -11,6 +12,9 @@
   --playback-range-muted: color-mix(in srgb, var(--app-text-muted) 58%, var(--app-border));
   --playback-range-thumb-border: var(--app-control-surface);
   --playback-divider: color-mix(in srgb, var(--app-border) 70%, transparent);
+}
+
+.app-audio-sidebar {
   --player-inset: 18px;
   grid-column: 3;
   grid-row: 1;

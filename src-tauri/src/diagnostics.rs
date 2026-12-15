@@ -3,10 +3,10 @@ use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
+use tokio::process::Command;
 
 const ACTIVE_LOG: &str = "jukebox.log";
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
@@ -173,14 +173,20 @@ impl DiagnosticsState {
         }
     }
 
-    fn open_directory(&self) -> Result<(), String> {
+    async fn open_directory(&self) -> Result<String, String> {
         let directory = self
             .0
             .directory
             .as_ref()
             .ok_or_else(|| "The diagnostics directory is unavailable.".to_owned())?;
+        if !directory.is_dir() {
+            return Err("The log folder is missing. Restart Jukebox to recreate it.".to_owned());
+        }
+        let path = directory.display();
         open_path(directory)
-            .map_err(|_| "Jukebox could not open the diagnostics directory.".to_owned())
+            .await
+            .map_err(|_| format!("Could not open the log folder. Open it manually at {path}"))?;
+        Ok(path.to_string())
     }
 
     fn copy_summary(&self) -> Result<(), String> {
@@ -372,18 +378,43 @@ fn rotate_logs(directory: &Path, max_rotated_logs: usize) -> std::io::Result<()>
 }
 
 #[cfg(target_os = "macos")]
-fn open_path(path: &Path) -> std::io::Result<()> {
-    Command::new("/usr/bin/open").arg(path).spawn().map(|_| ())
+fn finder_command(directory: &Path) -> Command {
+    // The bundle ID ends in .app, so Launch Services can mistake the log folder for an app.
+    let log = directory.join(ACTIVE_LOG);
+    let mut command = Command::new("/usr/bin/open");
+    if log.is_file() {
+        command.arg("-R").arg(log);
+    } else {
+        command.args(["-b", "com.apple.finder"]).arg(directory);
+    }
+    command
+}
+
+#[cfg(unix)]
+async fn open_path(directory: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = finder_command(directory);
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(directory);
+        command
+    };
+    check_opener(&mut command).await
+}
+
+#[cfg(unix)]
+async fn check_opener(command: &mut Command) -> std::io::Result<()> {
+    let result = command.output().await?;
+    if !result.status.success() {
+        return Err(std::io::Error::other("Folder opener failed"));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn open_path(path: &Path) -> std::io::Result<()> {
+async fn open_path(path: &Path) -> std::io::Result<()> {
     Command::new("explorer.exe").arg(path).spawn().map(|_| ())
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn open_path(path: &Path) -> std::io::Result<()> {
-    Command::new("xdg-open").arg(path).spawn().map(|_| ())
 }
 
 #[tauri::command]
@@ -394,10 +425,10 @@ pub fn copy_diagnostics_summary(
 }
 
 #[tauri::command]
-pub fn open_diagnostics_directory(
+pub async fn open_diagnostics_directory(
     diagnostics: tauri::State<'_, DiagnosticsState>,
-) -> Result<(), String> {
-    diagnostics.open_directory()
+) -> Result<String, String> {
+    diagnostics.open_directory().await
 }
 
 #[tauri::command]
@@ -415,6 +446,55 @@ pub fn record_playback_client_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn finder_reveals_the_active_log_in_an_app_named_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("test.app");
+        fs::create_dir(&directory).unwrap();
+        let args = || {
+            finder_command(&directory)
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            args(),
+            [
+                "-b".as_ref(),
+                "com.apple.finder".as_ref(),
+                directory.as_os_str()
+            ]
+        );
+        let log = directory.join(ACTIVE_LOG);
+        fs::write(&log, "").unwrap();
+        assert_eq!(args(), ["-R".as_ref(), log.as_os_str()]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launching_the_opener_is_not_enough_to_report_success() {
+        assert!(check_opener(&mut Command::new("/usr/bin/false"))
+            .await
+            .is_err());
+        assert!(check_opener(&mut Command::new("/usr/bin/true"))
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn missing_log_directory_has_a_recovery_message() {
+        let directory = tempfile::tempdir().unwrap();
+        let state =
+            DiagnosticsState::from_parts(Some(directory.path().join("missing")), "1".into(), 1);
+        assert!(state
+            .open_directory()
+            .await
+            .unwrap_err()
+            .contains("Restart Jukebox"));
+    }
 
     #[test]
     fn playback_client_events_have_fixed_path_free_codes() {

@@ -40,8 +40,12 @@ export default component$(() => {
     state.diagnosticsError = ''
     state.diagnosticsMessage = ''
     try {
-      await invoke(action === 'copy' ? 'copy_diagnostics_summary' : 'open_diagnostics_directory')
-      state.diagnosticsMessage = action === 'copy' ? 'Diagnostics summary copied.' : 'Diagnostics folder opened.'
+      if (action === 'copy') {
+        await invoke('copy_diagnostics_summary')
+        state.diagnosticsMessage = 'Diagnostics summary copied.'
+      } else {
+        state.diagnosticsMessage = await invoke<string>('open_diagnostics_directory')
+      }
     } catch (error) {
       state.diagnosticsError = getErrorMessage(error)
     } finally {
@@ -128,7 +132,7 @@ export default component$(() => {
               <NavigationIcon name="folder" />
               Log files
             </h2>
-            <p>Inspect troubleshooting logs on this computer.</p>
+            <p>Find jukebox.log on this computer.</p>
           </header>
           <button
             class="workspace-secondary-action"
@@ -141,7 +145,7 @@ export default component$(() => {
           </button>
         </div>
         {state.diagnosticsMessage && (
-          <p class="settings-message" data-tone="success" aria-live="polite">
+          <p class="settings-message select-text" data-tone="success" aria-live="polite">
             {state.diagnosticsMessage}
           </p>
         )}

@@ -18,7 +18,9 @@ Right-click a track or press **Shift+F10** on its title to queue it. The pencil 
 
 ## Listen on a phone
 
-Enable **Remote listening**, open the private player URL on your phone and add it to your Home Screen. Keep the URL private. To include Jellyfin, select **Listen on mobile** before signing in. Anyone who can reach the private player can then listen to that account's music. Only local tracks can be saved for offline listening.
+Connect both devices to the same Tailscale network. In Jukebox, choose **Remote listening → Start**, then scan the QR code on your phone. Keep Jukebox running while you listen. On iPhone, use **Share → Add to Home Screen** in Safari.
+
+Keep the URL private. To include Jellyfin, select **Listen on mobile** before signing in. Anyone who can reach the private player can then listen to that account's music. Only local tracks can be saved for offline listening.
 
 Background and lock-screen playback on iPhone still need verification on a physical device.
 
