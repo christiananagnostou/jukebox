@@ -1,5 +1,6 @@
 import { component$, useContext, useSignal } from '@builder.io/qwik'
 
+import { VolumeControls } from '~/components/audio-sidebar/controls'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { EqualizerSelect } from '~/components/Shared/EqualizerSelect'
 import { Switch } from '~/components/Shared/Switch'
@@ -26,6 +27,15 @@ export default component$(() => {
           <EqualizerSelect label="Playback equalizer" class="settings-select" />
         </div>
         {store.equalizer.message && <p role="status">{store.equalizer.message}</p>}
+        <div class="settings-control-row">
+          <div>
+            <h2>Volume</h2>
+            <p>Click the number to reset the volume.</p>
+          </div>
+          <div class="settings-volume">
+            <VolumeControls />
+          </div>
+        </div>
         <div class="settings-control-row">
           <div>
             <h2>Compact player</h2>

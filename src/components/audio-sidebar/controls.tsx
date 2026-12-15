@@ -36,6 +36,50 @@ function repeatLabel(mode: 'off' | 'one' | 'all'): string {
   return 'Repeat off'
 }
 
+export const VolumeControls = component$(() => {
+  const store = useContext(StoreContext)
+  const storeActions = useContext(StoreActionsContext)
+  return (
+    <>
+      <button
+        type="button"
+        class={`${VOLUME_BUTTON_CLASS} text-base`}
+        aria-label={store.playback.muted ? 'Unmute' : 'Mute'}
+        aria-pressed={store.playback.muted}
+        title={store.playback.muted ? 'Unmute' : 'Mute'}
+        onClick$={() => storeActions.setMuted(!store.playback.muted)}
+      >
+        {store.playback.muted || store.playback.volumePercent === 0 ? <VolumeMuted /> : <Volume />}
+      </button>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        step={1}
+        value={store.playback.volumePercent}
+        aria-label="Volume"
+        aria-valuetext={`${store.playback.volumePercent} percent${store.playback.muted ? ', muted' : ''}`}
+        class="playback-range min-w-0 flex-1"
+        data-muted={store.playback.muted ? 'true' : 'false'}
+        style={`--range-progress: ${store.playback.volumePercent}%`}
+        onInput$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'preview')}
+        onChange$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
+        onBlur$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
+        onPointerCancel$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
+      />
+      <button
+        type="button"
+        class={`${VOLUME_BUTTON_CLASS} font-mono text-[11px] tabular-nums`}
+        aria-label={`Reset volume to ${DEFAULT_VOLUME_PERCENT} percent`}
+        title={`Reset volume to ${DEFAULT_VOLUME_PERCENT}%`}
+        onClick$={() => storeActions.setVolumePercent(DEFAULT_VOLUME_PERCENT)}
+      >
+        {store.playback.volumePercent}
+      </button>
+    </>
+  )
+})
+
 const Timeline = component$(() => {
   const store = useContext(StoreContext)
   const storeActions = useContext(StoreActionsContext)
@@ -165,41 +209,7 @@ export default component$(() => {
       </div>
 
       <div class="playback-volume">
-        <button
-          type="button"
-          class={`${VOLUME_BUTTON_CLASS} text-base`}
-          aria-label={store.playback.muted ? 'Unmute' : 'Mute'}
-          aria-pressed={store.playback.muted}
-          title={store.playback.muted ? 'Unmute' : 'Mute'}
-          onClick$={() => storeActions.setMuted(!store.playback.muted)}
-        >
-          {store.playback.muted || store.playback.volumePercent === 0 ? <VolumeMuted /> : <Volume />}
-        </button>
-        <input
-          type="range"
-          min={0}
-          max={100}
-          step={1}
-          value={store.playback.volumePercent}
-          aria-label="Volume"
-          aria-valuetext={`${store.playback.volumePercent} percent${store.playback.muted ? ', muted' : ''}`}
-          class="playback-range min-w-0 flex-1"
-          data-muted={store.playback.muted ? 'true' : 'false'}
-          style={`--range-progress: ${store.playback.volumePercent}%`}
-          onInput$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'preview')}
-          onChange$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
-          onBlur$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
-          onPointerCancel$={(_, element) => storeActions.setVolumePercent(Number(element.value), 'flush')}
-        />
-        <button
-          type="button"
-          class={`${VOLUME_BUTTON_CLASS} font-mono text-[11px] tabular-nums`}
-          aria-label={`Reset volume to ${DEFAULT_VOLUME_PERCENT} percent`}
-          title={`Reset volume to ${DEFAULT_VOLUME_PERCENT}%`}
-          onClick$={() => storeActions.setVolumePercent(DEFAULT_VOLUME_PERCENT)}
-        >
-          {store.playback.volumePercent}
-        </button>
+        <VolumeControls />
         <label
           class={`${VOLUME_BUTTON_CLASS} playback-mode-button relative text-base`}
           data-active={store.equalizer.preset !== 'off' ? 'true' : 'false'}

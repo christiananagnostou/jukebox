@@ -75,7 +75,9 @@ test('revisits all Jellyfin tabs without showing loading or requesting their pag
 test('loads local status independently, reuses it on return and rechecks both on request', async ({ page }) => {
   await mockDesktop(page, { holdFirstRouteCheck: true })
   await page.goto('/remote/')
-  await expect(page.getByText('Local player running', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Checking connection…' })).toBeVisible()
+  await page.getByText('Connection details').click()
+  await expect(page.getByRole('switch', { name: 'Run local server' })).toBeChecked()
   await expect(page.getByText('Checking Tailscale…', { exact: true })).toBeVisible()
   await expect(page.getByText('Install Tailscale', { exact: false })).toHaveCount(0)
   const controls = page.getByRole('region', { name: 'Remote listening controls' })

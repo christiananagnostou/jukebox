@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { listeningStatus, RecentStatus, routeDescription } from './remote-status'
+import { invoke } from './native-command'
+import { changeListening, listeningStatus, RecentStatus, routeDescription } from './remote-status'
+
+vi.mock('./native-command', () => ({ invoke: vi.fn() }))
 
 describe('private listening status cache', () => {
   it('coalesces in-flight status checks and refreshes after expiry or on request', async () => {
@@ -89,6 +92,60 @@ describe('remote listening setup', () => {
     ]) {
       expect(listeningStatus(player, remote).address).toBeUndefined()
     }
+  })
+
+  it('never requires a separate local step or offers a private start on an unusable route', () => {
+    for (const enabled of [false, true]) {
+      for (const running of [false, true]) {
+        const local = { ...player, enabled, running }
+        expect(listeningStatus(local, route).action).toBe(enabled && running ? 'stop' : 'start')
+        expect(listeningStatus(local, { ...route, serveConfigured: false, recommendedHttpsPort: 8443 }).action).toBe(
+          'start'
+        )
+        for (const unusable of [
+          { ...route, connected: false },
+          { ...route, installed: false },
+          { ...route, serveConfigured: false },
+          { ...route, url: 'invalid' },
+          { ...route, error: 'offline' },
+        ]) {
+          expect(listeningStatus(local, unusable).action).toBeUndefined()
+        }
+      }
+    }
+  })
+
+  it('joins rapid starts and waits for a running server before requesting a private route', async () => {
+    const command = vi.mocked(invoke).mockReset()
+    const local = { ...player, enabled: false, running: false }
+    const disconnected = { ...route, serveConfigured: false, recommendedHttpsPort: 8443 }
+    let ready!: (value: typeof player) => void
+    command
+      .mockReturnValueOnce(
+        new Promise<typeof player>((resolve) => {
+          ready = resolve
+        })
+      )
+      .mockResolvedValueOnce(route)
+    const start = changeListening('start', local, disconnected)
+    expect(changeListening('start', local, disconnected)).toBe(start)
+    expect(command).toHaveBeenCalledTimes(1)
+    ready(player)
+    await start
+    expect(command.mock.calls).toEqual([['set_remote_access_enabled', { enabled: true }], ['start_tailscale_serve']])
+  })
+
+  it('does not start routing on a failed server or stop a server after a failed route stop', async () => {
+    const command = vi.mocked(invoke).mockReset().mockRejectedValue(new Error('failed'))
+    await expect(
+      changeListening(
+        'start',
+        { ...player, enabled: false, running: false },
+        { ...route, serveConfigured: false, recommendedHttpsPort: 8443 }
+      )
+    ).rejects.toThrow('failed')
+    await expect(changeListening('stop', player, route)).rejects.toThrow('failed')
+    expect(command.mock.calls).toEqual([['set_remote_access_enabled', { enabled: true }], ['stop_tailscale_serve']])
   })
 
   it('distinguishes installation, sign-in, port conflicts and availability', () => {

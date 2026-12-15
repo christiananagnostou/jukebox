@@ -25,6 +25,8 @@ type FixtureWindow = Window & {
 type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
   serveUrl?: string
+  failOpenLogs?: boolean
+  failServe?: boolean
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
   pausedLocal?: boolean
@@ -362,6 +364,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     }
     const groupId = (kind: string, remote: boolean, index: number) =>
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
+    let serving = false
     let fixtureRoot = { id: 1, path: '/music', enabled: true, watchStatus: 'watching' }
     const settingsKey = 'jukebox.fixture-settings'
     let settings = JSON.parse(
@@ -1315,9 +1318,15 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               }),
             }
           }
+          case 'open_diagnostics_directory':
+            if (options.failOpenLogs) throw new Error('Could not open the log folder.')
+            return '/logs/jukebox'
           case 'set_remote_access_enabled':
+            settings.remoteAccessEnabled = args.enabled
             return { enabled: args.enabled, running: args.enabled, port: 45321, url: 'http://127.0.0.1:45321' }
           case 'start_tailscale_serve':
+            if (options.failServe) throw new Error('Private route failed.')
+            serving = true
             return {
               installed: true,
               connected: true,
@@ -1326,6 +1335,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               url: 'https://music.example.test:8443',
             }
           case 'stop_tailscale_serve':
+            serving = false
             return {
               installed: true,
               connected: true,
@@ -1335,15 +1345,20 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             }
           case 'get_remote_access_status':
             await wait(20)
-            return { enabled: true, running: true, url: 'http://127.0.0.1:45321', port: 45321 }
+            return {
+              enabled: settings.remoteAccessEnabled,
+              running: settings.remoteAccessEnabled,
+              url: 'http://127.0.0.1:45321',
+              port: 45321,
+            }
           case 'get_tailscale_status':
-            if (options.serveUrl)
+            if (serving || options.serveUrl)
               return {
                 installed: true,
                 connected: true,
                 serveConfigured: true,
-                serveManaged: false,
-                url: options.serveUrl,
+                serveManaged: serving,
+                url: options.serveUrl || 'https://music.example.test:8443',
               }
             if (holdFirstRouteCheck) {
               holdFirstRouteCheck = false

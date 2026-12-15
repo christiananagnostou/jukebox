@@ -5,12 +5,15 @@ test('settings surfaces window behavior and goes directly to the relevant librar
   await mockDesktop(page, { exposeSources: true, pausedLocal: true })
   await page.goto('/settings/')
   const navigation = page.getByRole('navigation', { name: 'Settings sections' })
+  await expect(page.getByRole('combobox', { name: 'Startup page' })).toHaveCount(0)
+  await navigation.getByRole('link', { name: 'General' }).click()
   const quit = page.getByRole('switch', { name: 'Quit when the window closes' })
   await expect(quit).toBeEnabled()
   await quit.press('Space')
   await expect(quit).toBeChecked()
   await page.reload()
   await expect(quit).toBeChecked()
+  await page.getByRole('link', { name: 'All settings' }).click()
   await navigation.getByRole('link', { name: 'Jellyfin' }).click()
   await expect(page).toHaveURL(/settings\/jellyfin\/$/)
   await expect(page.getByRole('button', { name: 'Refresh Jellyfin index' })).toBeEnabled()
@@ -75,29 +78,42 @@ test('private listening shows only a usable address and supports keyboard contro
   })
   await page.goto('/remote/')
   const start = page.getByRole('button', { name: 'Start private listening' })
-  const player = page.getByRole('switch', { name: /local remote-listening/ })
+  const player = page.getByRole('switch', { name: 'Run local server' })
   const copy = page.getByRole('button', { name: 'Copy address' })
   await expect(start).toBeEnabled()
+  await expect(player).toBeHidden()
+  await page.getByText('Connection details').click()
   await player.press('Space')
-  await expect(start).toBeDisabled()
-  await player.press('Space')
+  await expect(player).not.toBeChecked()
+  await expect(start).toBeEnabled()
   const qr = page.getByRole('img', { name: 'Scan to open Jukebox on your phone' })
   await expect(qr).toHaveCount(0)
-  await start.click()
+  await start.press('Enter')
   await expect(qr).toBeVisible()
+  await expect(player).toBeChecked()
+  const mutations = async () =>
+    (await recordedCalls(page))
+      .filter((call) =>
+        ['set_remote_access_enabled', 'start_tailscale_serve', 'stop_tailscale_serve'].includes(call.command)
+      )
+      .map((call) => call.args.enabled ?? call.command)
+  expect(await mutations()).toEqual([false, true, 'start_tailscale_serve'])
   await expect.poll(() => qr.evaluate((el) => el.clientWidth)).toBe(144)
   await expect(qr.locator('svg path')).toHaveCount(1)
   await expect(qr.locator('img')).toHaveAttribute('src', '/jukebox-icon.png')
-  await expect.poll(() => qr.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
+  await expect
+    .poll(() => qr.locator('img').evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0)
   await copy.click()
   await expect(page.getByText('Address copied.')).toBeVisible()
   expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe('https://music.example.test:8443')
-  await player.click()
+  await page.getByRole('button', { name: 'Stop private listening' }).click()
+  await expect(player).not.toBeChecked()
   await expect(copy).toHaveCount(0)
   await expect(qr).toHaveCount(0)
   await expect(page.getByText('Private listening is ready')).toHaveCount(0)
-  await page.getByRole('button', { name: 'Stop private route' }).click()
-  await expect(start).toBeDisabled()
+  await expect(start).toBeEnabled()
+  expect(await mutations()).toEqual([false, true, 'start_tailscale_serve', 'stop_tailscale_serve', false])
 })
 
 test('diagnostics actions are visible and clearing listening history requires a second action', async ({ page }) => {
@@ -106,7 +122,7 @@ test('diagnostics actions are visible and clearing listening history requires a 
   await page.getByRole('button', { name: 'Copy summary' }).click()
   await expect(page.getByText('Diagnostics summary copied.')).toBeVisible()
   await page.getByRole('button', { name: 'Open diagnostics folder' }).click()
-  await expect(page.getByText('Diagnostics folder opened.')).toBeVisible()
+  await expect(page.getByText('/logs/jukebox')).toBeVisible()
   await page.getByRole('button', { name: 'Clear listening history…' }).click()
   expect((await recordedCalls(page)).some((c) => c.command === 'clear_play_history')).toBe(false)
   await page.getByRole('button', { name: 'Confirm clear history' }).click()
@@ -119,6 +135,7 @@ test('settings tools leave the title and controls separate with both sidebars op
   for (const route of [
     '/remote/',
     '/import/',
+    '/settings/general/',
     '/settings/library/',
     '/settings/privacy/',
     '/settings/jellyfin/',
@@ -141,9 +158,8 @@ test('settings tools leave the title and controls separate with both sidebars op
       if (back.left < area.left || back.right > area.right || (action && action.left < back.right)) return false
       return [...workspace.querySelectorAll('.settings-control-row')].every((row) => {
         const [label, control] = Array.from(row.children, (el) => el.getBoundingClientRect())
-        return (
-          !control || (control.left >= label.right && Math.abs(control.right - row.getBoundingClientRect().right) < 1)
-        )
+        const edge = row.getBoundingClientRect().right - parseFloat(getComputedStyle(row).paddingRight)
+        return !control || (control.left >= label.right && Math.abs(control.right - edge) < 1)
       })
     })
     expect(layout, route).toBe(true)
@@ -154,7 +170,7 @@ test('opens the chosen startup page once, leaving explicit navigation, deep link
   page,
 }) => {
   await mockDesktop(page)
-  await page.goto('/settings/')
+  await page.goto('/settings/general/')
   await page.getByRole('combobox', { name: 'Startup page' }).selectOption('/albums/')
   await expect.poll(() => page.evaluate(() => localStorage.getItem('jukebox.startup'))).toBe('/albums/')
   await page.goto('/')
@@ -168,7 +184,7 @@ test('opens the chosen startup page once, leaving explicit navigation, deep link
   await expect(page).toHaveURL(/\/settings\/jellyfin\/$/)
   await page.goto('/settings/library/#jellyfin-heading')
   await expect(page).toHaveURL(/\/settings\/jellyfin\/$/)
-  await page.goto('/settings/')
+  await page.goto('/settings/general/')
   await expect(page.getByRole('combobox', { name: 'Startup page' })).toHaveValue('/albums/')
 })
 
@@ -181,6 +197,11 @@ test('shares the live player controls and saves the compact layout and EQ across
   const eq = panel.getByRole('combobox', { name: 'Playback equalizer' })
   const preset = player.getByRole('combobox', { name: 'Equalizer preset' })
   await expect(player.getByRole('button', { name: 'Use compact player' })).toBeVisible()
+  const level = panel.getByRole('slider', { name: 'Volume' })
+  await level.press('ArrowLeft')
+  await expect(player.getByRole('slider', { name: 'Volume' })).toHaveValue('99')
+  await player.getByRole('button', { name: 'Reset volume to 100 percent' }).click()
+  await expect(level).toHaveValue('100')
   await compact.click()
   await expect(player.getByRole('button', { name: 'Expand artwork' })).toBeVisible()
   await eq.selectOption('bass-boost')
@@ -206,4 +227,84 @@ test('keeps copy available when a custom private address cannot fit in a QR code
   await expect(page.getByRole('button', { name: 'Copy address' })).toBeEnabled()
   await expect(page.getByText(/too long for a QR code/)).toBeVisible()
   await expect(page.getByRole('img', { name: 'Scan to open Jukebox on your phone' })).toHaveCount(0)
+})
+
+test('library controls fill the row and collapsing the reset cancels confirmation', async ({ page }) => {
+  await mockDesktop(page)
+  await page.goto('/settings/library/')
+  const reset = page.getByText('Reset local library', { exact: true })
+  const clear = page.getByRole('button', { name: 'Clear library…' })
+  const confirm = page.getByRole('button', { name: 'Confirm clear library' })
+  const toggle = page.getByRole('region', { name: 'Collapse duplicate copies' })
+  const label = toggle.locator('label')
+  await expect(page.getByRole('checkbox', { name: 'Collapse duplicate copies' })).toBeEnabled()
+  await reset.press('Enter')
+  await clear.click()
+  await expect(confirm).toBeVisible()
+  for (const width of [800, 1000, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    await label.hover()
+    const section = (await toggle.boundingBox())!
+    const row = (await label.boundingBox())!
+    expect(row.x).toBe(section.x)
+    expect(row.width).toBe(section.width)
+    const summary = (await reset.boundingBox())!
+    expect(summary.width).toBe(row.width)
+    const text = (await page.getByText(/This turns off folder watching/).boundingBox())!
+    const action = (await confirm.boundingBox())!
+    expect(Math.max(action.x - text.x - text.width, action.y - text.y - text.height)).toBeGreaterThanOrEqual(15)
+    expect(await page.locator('.settings-workspace').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+  await reset.click()
+  await expect(confirm).toHaveCount(0)
+  await reset.click()
+  await expect(clear).toBeVisible()
+  expect(
+    (await recordedCalls(page)).some((c) => ['set_library_root_enabled', 'clear_library_songs'].includes(c.command))
+  ).toBe(false)
+  await clear.click()
+  await confirm.click()
+  await expect
+    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'clear_library_songs').length)
+    .toBe(1)
+})
+
+test('a failed folder request shows the error instead of a success message', async ({ page }) => {
+  await mockDesktop(page, { failOpenLogs: true })
+  await page.goto('/settings/privacy/')
+  await page.getByRole('button', { name: 'Open diagnostics folder' }).click()
+  await expect(page.getByRole('alert')).toHaveText('Could not open the log folder.')
+  await expect(page.getByText(/folder opened/i)).toHaveCount(0)
+})
+
+test('a failed private start rolls back only the server it started and never shows a QR', async ({ page }) => {
+  await mockDesktop(page, { failServe: true })
+  await page.goto('/remote/')
+  const start = page.getByRole('button', { name: 'Start private listening' })
+  await expect(start).toBeEnabled()
+  await page.getByText('Connection details').click()
+  const local = page.getByRole('switch', { name: 'Run local server' })
+  await start.click()
+  await expect(page.getByRole('alert')).toHaveText('Private route failed.')
+  await expect(local).toBeChecked()
+  await local.click()
+  await expect(local).not.toBeChecked()
+  await start.click()
+  await expect(page.getByRole('alert')).toHaveText('Private route failed.')
+  await expect(local).not.toBeChecked()
+  expect(
+    (await recordedCalls(page)).filter((c) => c.command === 'set_remote_access_enabled').map((c) => c.args.enabled)
+  ).toEqual([false, true, false])
+  await expect(page.getByRole('img', { name: /Scan to open/ })).toHaveCount(0)
+})
+
+test('shared Tailscale routes survive stopping and restarting private listening', async ({ page }) => {
+  const serveUrl = 'https://music.example.test:9443/listen/'
+  await mockDesktop(page, { serveUrl })
+  await page.goto('/remote/')
+  await page.getByRole('button', { name: 'Stop private listening' }).click()
+  await expect(page.getByText(serveUrl)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Start private listening' }).click()
+  await expect(page.getByText(serveUrl)).toBeVisible()
+  expect((await recordedCalls(page)).some((c) => /^(start|stop)_tailscale_serve$/.test(c.command))).toBe(false)
 })
