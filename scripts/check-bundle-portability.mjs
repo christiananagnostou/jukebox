@@ -46,23 +46,29 @@ function filesWithin(target) {
   return readdirSync(target, { withFileTypes: true }).flatMap((entry) => filesWithin(resolve(target, entry.name)))
 }
 
-// Tauri CLI 2.13.1 ships these two prebuilt GStreamer plugins. Their upstream
-// Cargo paths match the hosted Linux runner's home. Any byte change needs review.
-const upstreamPlugins = new Set([
-  '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8', // x86_64
-  '7b80b57e5bcb8b806fd620ca879d52ccdd9a4d65a196918ad9b0ea8feffb8e5a', // aarch64
+// linuxdeploy rewrites the plugin's RPATH. Verify just the read-only span
+// containing Tauri CLI 2.13.1's five Cargo paths, then scan every other byte.
+const upstreamPathSpans = new Set([
+  'b265bb2544d3b3710e8b4607adb77f5d97c30ba603c858374eaea5ac9b73c05c', // x86_64
+  'b70404a01399d4a950d9bb9f3f14070416ae99f05fc4fbb2f4008702bb53675c', // aarch64
 ])
+
+function maskUpstreamPaths(content) {
+  const first = content.indexOf(homedir())
+  if (first < 0) return
+  const lastSource = '/src/element.rs'
+  const last = content.indexOf(lastSource, first)
+  if (last < 0) return
+  const end = last + lastSource.length
+  const digest = createHash('sha256').update(content.subarray(first, end)).digest('hex')
+  if (upstreamPathSpans.has(digest)) content.fill(0, first, end)
+}
 
 const violations = []
 const files = [...new Set(targets.flatMap(filesWithin))]
 for (const file of files) {
   const content = readFileSync(file)
-  if (
-    basename(file) === 'libgsttauriasset.so' &&
-    upstreamPlugins.has(createHash('sha256').update(content).digest('hex'))
-  ) {
-    continue
-  }
+  if (basename(file) === 'libgsttauriasset.so') maskUpstreamPaths(content)
   for (const [label, needle] of forbiddenRoots) {
     if (needle.length && content.indexOf(needle) !== -1) {
       violations.push(`${relative(projectRoot, file)}: embeds ${label}`)
