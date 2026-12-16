@@ -110,10 +110,14 @@ test('playlist filters keep their own header, hints and results across sources',
   await mockDesktop(page, { exposeSources: true, mixedPlaylists: true, smartPlaylist: true, providerPlaylists: true })
   await page.goto('/playlists/')
   const index = page.getByRole('complementary', { name: 'Playlists' })
-  const table = page.getByRole('table')
   const search = page.getByRole('searchbox', { name: 'Search tracks in this playlist' })
-  for (const name of ['Late shift 3', 'Evening mix', 'Practice rotation']) {
-    await index.getByRole('button', { name, exact: true }).click()
+  for (const [label, name] of [
+    ['Late shift 3', 'Late shift'],
+    ['Evening mix', 'Evening mix'],
+    ['Practice rotation', 'Practice rotation'],
+  ]) {
+    await index.getByRole('button', { name: label, exact: true }).click()
+    const table = page.getByRole('table', { name, exact: true })
     await expect(table.locator('.songs-row').first()).toBeVisible()
     await search.fill('no such track')
     await expectCentered(page, 'No matching tracks in this playlist.')
