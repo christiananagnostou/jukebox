@@ -4,6 +4,24 @@ import { finishPlaybackLookup, mockDesktop, recordedCalls } from './fixtures'
 
 const remote = 'jf_aa10aa10aa10aa10_a1_0'
 
+test('an immediate playlist click survives startup, reload and returning to the empty index', async ({ page }) => {
+  await mockDesktop(page)
+  await page.goto('/playlists/')
+  const row = page.getByRole('button', { name: 'Recently Played', exact: true })
+  const heading = page.getByRole('heading', { name: 'Recently Played', exact: true })
+  await row.click()
+  await expect(heading).toBeVisible()
+  await page.reload()
+  await expect(row).toHaveAttribute('aria-current', 'page')
+  await expect(heading).toBeVisible()
+  await page.goBack()
+  await expect(page.getByText('Select a playlist', { exact: true })).toBeVisible()
+  await expect(row).not.toHaveAttribute('aria-current', 'page')
+  await page.goForward()
+  await expect(row).toHaveAttribute('aria-current', 'page')
+  await expect(heading).toBeVisible()
+})
+
 test('mixed playlists keep authored order across searches, source changes, exports, and reloads', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true, mixedPlaylists: true, pausedJellyfin: true })
   await page.goto('/playlists/')

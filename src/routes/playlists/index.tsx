@@ -194,7 +194,10 @@ export default component$(() => {
     track(() => exportSummaryRef.value)?.focus()
   })
 
-  const showPlaylist = $((target?: PlaylistLocation | null, name?: string) => {
+  const showPlaylist = $((selected?: { id: string; name: string }) => {
+    // A click can change history while Qwik loads this handler.
+    const target = history.state?.jukeboxPlaylist as PlaylistLocation | undefined
+    const name = selected?.id === target?.id ? selected?.name : undefined
     entrySearch.value = history.state?.jukeboxPlaylistFilter || ''
     state.error = ''
     state.notice = ''
@@ -215,17 +218,16 @@ export default component$(() => {
         name: playlist.kind === 'jellyfin' ? undefined : playlist.name,
       }
       rememberPlaylist(target, replace)
-      await showPlaylist(target, playlist.name)
+      await showPlaylist({ id: playlist.id, name: playlist.name })
     }
   )
   useVisibleTask$(
     ({ cleanup }) => {
       const restore = () => {
         if (window.location.pathname.replace(/\/$/, '') !== '/playlists') return
-        const target = history.state?.jukeboxPlaylist as PlaylistLocation | undefined
-        void showPlaylist(target)
+        void showPlaylist()
       }
-      restore()
+      if (history.state?.jukeboxPlaylist && !state.screen) restore()
       window.addEventListener('popstate', restore)
       cleanup(() => window.removeEventListener('popstate', restore))
     },
@@ -267,16 +269,14 @@ export default component$(() => {
   })
 
   const selectBuiltIn = $((id: BuiltInCollectionKind) => {
-    const target = { kind: 'builtIn' as const, id }
-    rememberPlaylist(target)
-    return showPlaylist(target)
+    rememberPlaylist({ kind: 'builtIn', id })
+    return showPlaylist()
   })
 
   const beginPlaylist = $((kind: 'manual' | 'smart') => {
     if (state.action || (state.screen?.kind === 'create' && state.screen.id === kind)) return
-    const target = { kind: 'create' as const, id: kind }
-    rememberPlaylist(target)
-    return showPlaylist(target)
+    rememberPlaylist({ kind: 'create', id: kind })
+    return showPlaylist()
   })
 
   const playlistCreated = $(async (playlist: PlaylistSummary) => {
@@ -341,7 +341,7 @@ export default component$(() => {
   })
 
   const m3uImportDiscarded = $(async () => {
-    await showPlaylist(history.state?.jukeboxPlaylist)
+    await showPlaylist()
     state.notice = 'Playlist import discarded.'
   })
 
@@ -726,13 +726,13 @@ export default component$(() => {
         <div class="flex min-h-0 min-w-0 flex-col">
           {screen?.kind === 'import' ? (
             <M3uImportView
-              preview={screen.preview}
+              preview={screen?.preview}
               onApplied$={m3uImportApplied}
               onBusyChange$={m3uImportBusyChanged}
               onDiscarded$={m3uImportDiscarded}
             />
           ) : screen?.kind === 'builtIn' ? (
-            <BuiltInCollectionView key={screen.id} kind={screen.id} search={entrySearch} />
+            <BuiltInCollectionView key={screen.id} kind={screen?.id} search={entrySearch} />
           ) : screen?.kind === 'create' && screen.id === 'manual' ? (
             <NewPlaylistView
               error={state.error}

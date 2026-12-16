@@ -7,16 +7,16 @@ license = "GPL-3.0-only"
 repository = "https://github.com/christiananagnostou/jukebox"
 default-run = "jukebox"
 edition = "2021"
-rust-version = "1.93"
+rust-version = "1.94"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 axum = "0.8.9"
-arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
-base64 = "0.22.1"
-getrandom = "0.4.3"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+base64 = "0.23.1"
+getrandom = "0.4.4"
 keyring = { version = "3.6.3", features = [
   "apple-native",
   "windows-native",
@@ -25,25 +25,35 @@ keyring = { version = "3.6.3", features = [
   "vendored",
 ] }
 serde_json = "1.0"
-serde = { version = "1.0.228", features = ["derive"] }
-sqlx = { version = "0.8.6", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"] }
+serde = { version = "1.0.230", features = ["derive"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"] }
 tauri = { version = "2", features = ["protocol-asset", "macos-private-api", "tray-icon"] }
 symphonia = { version = "0.5.5", features = ["all"] }
 tauri-plugin-dialog = "2"
-tokio = { version = "1.53.1", features = ["fs", "io-util", "net", "process", "sync", "time"] }
-tokio-util = { version = "0.7.19", features = ["io", "rt"] }
-tower-http = { version = "0.6", features = ["cors"] }
+tokio = { version = "1.54.2", features = ["fs", "io-util", "net", "process", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["io", "rt"] }
+tower-http = { version = "0.7.1", features = ["cors"] }
 futures-util = "0.3"
-unicode-normalization = "0.1.25"
-md5 = "0.8.0"
+unicode-normalization = "0.1.26"
+md5 = "0.8.1"
 hex = "0.4.3"
-sha2 = "0.10.9"
-notify = "8.2.0"
-reqwest = { version = "0.12", default-features = false, features = ["gzip", "json", "rustls-tls", "stream"] }
+sha2 = "0.11.3"
+notify = "9.0.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["gzip", "json", "query", "stream"] }
 tempfile = "3.27.0"
+
+# Use Schannel on Windows. AWS-LC's MSVC build embeds the builder's Cargo paths.
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = "symbols"

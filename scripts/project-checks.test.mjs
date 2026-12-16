@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
@@ -14,6 +14,14 @@ afterEach(() => rmSync(cwd, { recursive: true, force: true }))
 
 it('keeps renderer command names synchronized with registered Tauri handlers', () => {
   execFileSync(process.execPath, [projectFile('./native-commands.mjs'), '--check'])
+})
+
+it('rejects builder paths even in a file named like the upstream audio plugin', () => {
+  const file = join(cwd, 'libgsttauriasset.so')
+  writeFileSync(file, Buffer.from('\u0000' + homedir()))
+  const check = spawnSync(process.execPath, [projectFile('./check-bundle-portability.mjs'), file], { encoding: 'utf8' })
+  expect(check.status).toBe(1)
+  expect(check.stderr).toContain('libgsttauriasset.so: embeds builder home directory')
 })
 
 it('checks typed declarations and Qwik hooks, including aliases and shadowed calls', () => {

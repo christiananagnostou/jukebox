@@ -25,7 +25,7 @@ jobs:
       pull-requests: read
     steps:
       # workflow_run uses the default branch. Never execute the triggering PR or its artifacts here.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false

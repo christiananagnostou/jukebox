@@ -1350,6 +1350,15 @@ fn id_lookup_cannot_graft_an_item_onto_an_authorized_library() {
 }
 
 #[test]
+fn account_key_matches_existing_saved_track_ids() {
+    let base = Url::parse("https://music.example.org/").unwrap();
+    assert_eq!(
+        jellyfin_account_key(&base, "ABCD", "ef01"),
+        "d2040cc41d9c12126473227f9cf57a91"
+    );
+}
+
+#[test]
 fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
     tauri::async_runtime::block_on(async {
         let (state, fixture, task) = fixture(true).await;

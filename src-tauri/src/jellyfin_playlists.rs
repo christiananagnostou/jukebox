@@ -423,7 +423,7 @@ impl JellyfinState {
                 detail: JellyfinPlaylistDetail {
                     can_reorder,
                     entries,
-                    revision: format!("{:x}", Sha256::digest(fingerprint)),
+                    revision: hex::encode(Sha256::digest(fingerprint)),
                     tracks,
                 },
             }

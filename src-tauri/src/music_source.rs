@@ -56,7 +56,7 @@ pub(crate) fn jellyfin_account_key(base: &Url, server_id: &str, user_id: &str) -
     digest.update(server_id.to_ascii_lowercase());
     digest.update(b"\0");
     digest.update(user_id.to_ascii_lowercase());
-    format!("{:x}", digest.finalize())[..32].to_owned()
+    hex::encode(&digest.finalize()[..16])
 }
 
 /// Tracks only proven namespace-to-account bindings. Credentials stay in the OS store.

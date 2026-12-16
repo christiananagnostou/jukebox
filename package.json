@@ -2,7 +2,7 @@
   "name": "jukebox",
   "description": "A fast, local-first desktop music player",
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.19.0 || ^24.0.0 || >=26.0.0"
   },
   "private": true,
   "scripts": {
@@ -30,24 +30,23 @@
     "tauri": "node scripts/run-tauri.mjs"
   },
   "devDependencies": {
-    "@builder.io/qwik": "^1.20.0",
-    "@builder.io/qwik-city": "^1.20.0",
-    "@playwright/test": "^1.63.0",
-    "@tailwindcss/postcss": "^4.3.3",
-    "@tauri-apps/cli": "^2.11.4",
-    "@types/node": "^22.18.0",
-    "autoprefixer": "^10.5.4",
-    "happy-dom": "^20.14.0",
-    "oxfmt": "0.81.0",
-    "oxlint": "1.96.0",
-    "postcss": "^8.5.26",
-    "tailwindcss": "^4.3.3",
+    "@builder.io/qwik": "^1.20.5",
+    "@builder.io/qwik-city": "^1.20.5",
+    "@playwright/test": "^1.66.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^22.20.8",
+    "happy-dom": "^21.0.4",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^4.3.5",
     "typescript": "7.0.2",
-    "vite": "^7.3.6",
-    "vitest": "^4.1.11"
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.2",
+    "@tauri-apps/api": "2.13.0",
     "uqr": "0.1.3"
   }
 }
