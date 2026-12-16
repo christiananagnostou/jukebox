@@ -14,8 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: 22.12.0
-  RUST_TOOLCHAIN: '1.93.0'
+  NODE_VERSION: 22.24.0
 
 jobs:
   scope:
@@ -23,7 +22,7 @@ jobs:
     outputs:
       native: ${{ steps.plan.outputs.native }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 2
       - id: plan
@@ -35,8 +34,8 @@ jobs:
     name: Web
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
@@ -53,8 +52,8 @@ jobs:
       matrix:
         shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8, mobile]
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -80,7 +79,6 @@ jobs:
           - os: ubuntu-latest
             name: Tauri Rust checks (ubuntu-latest)
             phase: rust
-            components: rustfmt, clippy
             cache_key: ubuntu-rust
           - os: ubuntu-latest
             phase: bundle
@@ -88,7 +86,6 @@ jobs:
           - os: macos-15
             name: Tauri Rust checks (macos-15)
             phase: rust
-            components: rustfmt, clippy
             cache_key: macos-rust
           - os: macos-15
             phase: bundle
@@ -97,19 +94,17 @@ jobs:
           - os: windows-latest
             name: Tauri Rust checks (windows-latest)
             phase: rust
-            components: rustfmt
             cache_key: windows-rust
           - os: windows-latest
             name: Clippy (windows-latest)
             phase: clippy
-            components: clippy
             cache_key: windows-clippy
           - os: windows-latest
             phase: bundle
             cache_key: windows-release
             executable: src-tauri/target/release/Jukebox.exe
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Start Ubuntu dependencies
         if: runner.os == 'Linux'
         run: |
@@ -122,7 +117,7 @@ jobs:
             touch "$RUNNER_TEMP/apt.ready"
           ) </dev/null > "$RUNNER_TEMP/apt.log" 2>&1 &
           echo "APT_PID=$!" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           # Use a compatible preinstalled Node 22. Extracting the npm cache on
           # Windows can take longer than fetching the locked packages.
@@ -144,10 +139,8 @@ jobs:
             npm ci && npm run "$script" || status=$?
             echo "$status" > "$RUNNER_TEMP/npm.exit"
           ) </dev/null > "$RUNNER_TEMP/npm.log" 2>&1 &
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: ${{ matrix.components }}
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
         with:
           # Each platform has independent debug and release caches.

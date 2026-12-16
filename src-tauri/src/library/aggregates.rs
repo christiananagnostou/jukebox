@@ -235,7 +235,7 @@ pub(crate) async fn load_album_page(
 }
 
 fn push_album_artist_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     artist: Option<&str>,
     has_where: bool,
 ) -> bool {

@@ -688,7 +688,7 @@ fn smart_search(
     definition: &SmartPlaylistDefinition,
     expression: &str,
     rows: bool,
-) -> QueryBuilder<'static, Sqlite> {
+) -> QueryBuilder<Sqlite> {
     let mut sql = QueryBuilder::new(HISTORY_CTE);
     sql.push(", membership AS (SELECT songs.id FROM songs LEFT JOIN history_metrics ON history_metrics.track_id = songs.id");
     push_rules(&mut sql, definition);
@@ -743,7 +743,7 @@ fn smart_item_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<SmartPlaylistIte
     })
 }
 
-fn push_rules(builder: &mut QueryBuilder<'_, Sqlite>, definition: &SmartPlaylistDefinition) {
+fn push_rules(builder: &mut QueryBuilder<Sqlite>, definition: &SmartPlaylistDefinition) {
     builder.push(" WHERE (");
     let join = match definition.match_mode {
         SmartMatchMode::All => " AND ",
@@ -760,7 +760,7 @@ fn push_rules(builder: &mut QueryBuilder<'_, Sqlite>, definition: &SmartPlaylist
     builder.push(")");
 }
 
-fn push_rule(builder: &mut QueryBuilder<'_, Sqlite>, rule: &SmartRule) {
+fn push_rule(builder: &mut QueryBuilder<Sqlite>, rule: &SmartRule) {
     match rule {
         SmartRule::Text { value } => {
             builder
@@ -841,7 +841,7 @@ fn equality_sql(operator: SmartEqualityOperator) -> &'static str {
 }
 
 fn push_text_rule(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     expression: &'static str,
     operator: SmartTextOperator,
     value: &str,
@@ -889,7 +889,7 @@ fn escape_like(value: &str) -> String {
 }
 
 fn push_number_rule(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     expression: &'static str,
     operator: SmartNumberOperator,
     value: i64,
@@ -906,7 +906,7 @@ fn push_number_rule(
 }
 
 fn push_date_rule(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     expression: &'static str,
     operator: SmartDateOperator,
     value: &Option<String>,
@@ -954,7 +954,7 @@ fn push_date_rule(
 }
 
 fn push_date_expression(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     expression: &'static str,
     value: &Option<String>,
 ) {
@@ -966,7 +966,7 @@ fn push_date_expression(
 }
 
 fn push_order(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     sort: SmartPlaylistSort,
     direction: SmartSortDirection,
 ) {

@@ -493,7 +493,7 @@ fn decode_item(metadata: &str) -> Result<MusicItem, JellyfinError> {
 }
 
 fn search_candidates(
-    sql: &mut QueryBuilder<'_, Sqlite>,
+    sql: &mut QueryBuilder<Sqlite>,
     snapshot: i64,
     kind: &str,
     expression: &str,

@@ -110,11 +110,7 @@ fn facet_sql(kind: TrackFacet) -> FacetSql {
     }
 }
 
-fn push_nonempty(
-    builder: &mut QueryBuilder<'_, Sqlite>,
-    expression: &'static str,
-    has_where: bool,
-) {
+fn push_nonempty(builder: &mut QueryBuilder<Sqlite>, expression: &'static str, has_where: bool) {
     builder
         .push(if has_where { " AND " } else { " WHERE " })
         .push(expression);

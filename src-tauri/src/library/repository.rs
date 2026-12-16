@@ -219,7 +219,7 @@ pub(super) enum FilterExclusion {
 }
 
 pub(super) fn push_track_filters(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     query: &NormalizedTrackQuery,
     search: Option<&str>,
     excluded: Option<FilterExclusion>,
@@ -261,7 +261,7 @@ pub(super) fn push_track_filters(
 }
 
 pub(super) fn push_search(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     search: Option<&str>,
     has_where: bool,
 ) -> bool {
@@ -315,7 +315,7 @@ pub(crate) fn fts_expression(query: &str) -> Option<String> {
 }
 
 pub(super) fn push_exact_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     column: &'static str,
     value: Option<&str>,
     has_where: bool,
@@ -333,7 +333,7 @@ pub(super) fn push_exact_filter(
 }
 
 fn push_nocase_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     column: &'static str,
     value: Option<&str>,
     has_where: bool,
@@ -351,7 +351,7 @@ fn push_nocase_filter(
 }
 
 fn push_availability_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     availability: TrackAvailability,
     has_where: bool,
 ) -> bool {
@@ -368,7 +368,7 @@ fn push_availability_filter(
 }
 
 fn push_minimum_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     expression: &'static str,
     value: Option<i64>,
     has_where: bool,
@@ -386,7 +386,7 @@ fn push_minimum_filter(
 }
 
 fn push_exact_integer_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     expression: &'static str,
     value: Option<i64>,
     has_where: bool,
@@ -404,7 +404,7 @@ fn push_exact_integer_filter(
 }
 
 fn push_storage_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     root_id: Option<i64>,
     path_prefix: Option<&str>,
     default_to_available: bool,
@@ -472,7 +472,7 @@ impl SortTerm {
 }
 
 fn push_keyset_condition(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     terms: &[SortTerm],
     values: &[CursorValue],
     last_song_id: &str,
@@ -505,7 +505,7 @@ fn push_keyset_condition(
     }
 }
 
-fn push_cursor_bind(builder: &mut QueryBuilder<'_, Sqlite>, value: &CursorValue) {
+fn push_cursor_bind(builder: &mut QueryBuilder<Sqlite>, value: &CursorValue) {
     match value {
         CursorValue::Integer(value) => {
             builder.push_bind(*value);

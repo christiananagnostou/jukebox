@@ -180,7 +180,9 @@ fn decodes_every_supported_codec_through_bounded_output_chunks() -> TestResult<(
         let mut frame = 0;
         let mut tone = [(0.0, 0.0); CHANNELS];
         let summary = decode_to_sink(&mut session, |chunk| {
-            for samples in chunk.chunks_exact(CHANNELS) {
+            let (frames, remainder) = chunk.as_chunks::<CHANNELS>();
+            assert!(remainder.is_empty(), "{label} incomplete audio frame");
+            for samples in frames {
                 let (sin, cos) = (step * f64::from(frame)).sin_cos();
                 for ((x, y), &sample) in tone.iter_mut().zip(samples) {
                     *x += f64::from(sample) * sin;

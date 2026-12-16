@@ -1,7 +1,7 @@
 use super::query::{LibraryError, MAX_PAGE_SIZE};
 use super::repository::{track_from_row, TrackSummary};
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 const MAX_COLLECTION_OFFSET: u32 = 100_000;
 
@@ -231,17 +231,17 @@ pub(crate) async fn load_built_in_collection(
             .source_ids
             .map(|ids| serde_json::json!(ids).to_string());
         if query.kind == BuiltInCollectionKind::Favorites {
-            let total = sqlx::query_scalar(&format!(
+            let total = sqlx::query_scalar(AssertSqlSafe(format!(
                 "WITH {REQUESTED_SOURCES}, {FAVORITE_ITEMS}
                  SELECT (SELECT COUNT(*) FROM local_favorites) + (SELECT COUNT(*) FROM remote_favorites)"
-            ))
+            )))
             .bind(&sources)
             .fetch_one(&mut *transaction)
             .await
             .map_err(|_| LibraryError::database())?;
             // Bound each side of the merge before joining the page to local metadata.
             // Any entry past offset + limit in its own side already has that many earlier entries.
-            let rows = sqlx::query(&format!(
+            let rows = sqlx::query(AssertSqlSafe(format!(
                 "WITH {REQUESTED_SOURCES}, {FAVORITE_ITEMS},
                  candidates AS (
                    SELECT * FROM (SELECT * FROM local_favorites
@@ -258,7 +258,7 @@ pub(crate) async fn load_built_in_collection(
                         0 AS play_count, 0 AS listened_ms, NULL AS last_played_at
                  FROM page LEFT JOIN songs ON page.source_id = 'local' AND songs.id = page.track_id
                  ORDER BY page.favorite_rating DESC, page.source_id <> 'local', page.track_id DESC"
-            ))
+            )))
             .bind(&sources)
             .bind(limit)
             .bind(offset)
@@ -281,19 +281,21 @@ pub(crate) async fn load_built_in_collection(
                  {HISTORY_ITEMS} {completion_filter} GROUP BY collection_track_id, collection_source_id
                  )"
             );
-            let total = sqlx::query_scalar(&format!("{ctes} SELECT COUNT(*) {SCOPED_HISTORY}"))
-                .bind(&sources)
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(|_| LibraryError::database())?;
-            let rows = sqlx::query(&format!(
+            let total = sqlx::query_scalar(AssertSqlSafe(format!(
+                "{ctes} SELECT COUNT(*) {SCOPED_HISTORY}"
+            )))
+            .bind(&sources)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|_| LibraryError::database())?;
+            let rows = sqlx::query(AssertSqlSafe(format!(
                 "{ctes}
                  SELECT songs.*, collection.track_id AS entry_track_id, collection.source_id,
                         collection.favorite_rating, collection.play_count,
                         collection.listened_ms, collection.last_played_at
                  {SCOPED_HISTORY}
                  ORDER BY {order} LIMIT ?2 OFFSET ?3"
-            ))
+            )))
             .bind(&sources)
             .bind(limit)
             .bind(offset)
@@ -343,7 +345,7 @@ pub(super) async fn built_in_matches(
     sources: &[String],
 ) -> Result<BuiltInMatches, LibraryError> {
     use super::{fts_expression, track_search::TRACK_HITS};
-    sqlx::query_as(&format!(
+    sqlx::query_as(AssertSqlSafe(format!(
         "WITH {REQUESTED_SOURCES}, search_term(expr) AS (VALUES (?2)), {TRACK_HITS}, {FAVORITE_ITEMS},
          collection AS ({HISTORY_ITEMS} WHERE collection_track_id IN (SELECT id FROM track_hits)
              GROUP BY collection_track_id, collection_source_id),
@@ -353,7 +355,7 @@ pub(super) async fn built_in_matches(
                 COUNT(*) AS recently_played, COUNT(*) FILTER (WHERE play_count > 0) AS most_played,
                 ({NEVER_PLAYED_COUNT} AND 'local' IN (SELECT source_id FROM requested_sources)
                   AND id IN (SELECT id FROM track_hits)) AS never_played FROM history"
-    )).bind(serde_json::json!(sources).to_string()).bind(fts_expression(q))
+    ))).bind(serde_json::json!(sources).to_string()).bind(fts_expression(q))
       .fetch_one(connection).await.map_err(|_| LibraryError::database())
 }
 
@@ -395,16 +397,16 @@ async fn filtered_collection(
     let sql = format!(
         "WITH {REQUESTED_SOURCES}, search_term(expr) AS (VALUES (?2)), {TRACK_HITS}, {members}"
     );
-    let total = sqlx::query_scalar(&format!("{sql} SELECT count(*) FROM members"))
+    let total = sqlx::query_scalar(AssertSqlSafe(format!("{sql} SELECT count(*) FROM members")))
         .bind(&sources)
         .bind(&expression)
         .fetch_one(&mut *connection)
         .await
         .map_err(|_| LibraryError::database())?;
-    let rows = sqlx::query(&format!("{sql} SELECT songs.*, members.track_id AS entry_track_id,
+    let rows = sqlx::query(AssertSqlSafe(format!("{sql} SELECT songs.*, members.track_id AS entry_track_id,
         members.source_id, members.favorite_rating, members.play_count, members.listened_ms, members.last_played_at
         FROM members LEFT JOIN songs ON members.source_id = 'local' AND songs.id = members.track_id
-        ORDER BY {order} LIMIT ?3 OFFSET ?4"))
+        ORDER BY {order} LIMIT ?3 OFFSET ?4")))
         .bind(sources).bind(expression).bind(query.limit).bind(query.offset)
         .fetch_all(connection).await.map_err(|_| LibraryError::database())?;
     Ok((total, rows))

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, relative, resolve } from 'node:path'
@@ -45,10 +46,23 @@ function filesWithin(target) {
   return readdirSync(target, { withFileTypes: true }).flatMap((entry) => filesWithin(resolve(target, entry.name)))
 }
 
+// Tauri CLI 2.13.1 ships these two prebuilt GStreamer plugins. Their upstream
+// Cargo paths match the hosted Linux runner's home. Any byte change needs review.
+const upstreamPlugins = new Set([
+  '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8', // x86_64
+  '7b80b57e5bcb8b806fd620ca879d52ccdd9a4d65a196918ad9b0ea8feffb8e5a', // aarch64
+])
+
 const violations = []
 const files = [...new Set(targets.flatMap(filesWithin))]
 for (const file of files) {
   const content = readFileSync(file)
+  if (
+    basename(file) === 'libgsttauriasset.so' &&
+    upstreamPlugins.has(createHash('sha256').update(content).digest('hex'))
+  ) {
+    continue
+  }
   for (const [label, needle] of forbiddenRoots) {
     if (needle.length && content.indexOf(needle) !== -1) {
       violations.push(`${relative(projectRoot, file)}: embeds ${label}`)

@@ -217,7 +217,7 @@ pub(crate) async fn rebuild_storage_index(
 
 async fn fetch_storage_rows(
     transaction: &mut sqlx::Transaction<'_, Sqlite>,
-    mut page: QueryBuilder<'_, Sqlite>,
+    mut page: QueryBuilder<Sqlite>,
     query: &NormalizedStorageQuery,
 ) -> Result<(Vec<sqlx::sqlite::SqliteRow>, i64), LibraryError> {
     page.push(" LIMIT ").push_bind(i64::from(query.limit));
@@ -282,7 +282,7 @@ async fn load_roots(
     Ok((items, total))
 }
 
-fn push_root_nodes(builder: &mut QueryBuilder<'_, Sqlite>, search: Option<&str>) {
+fn push_root_nodes(builder: &mut QueryBuilder<Sqlite>, search: Option<&str>) {
     builder.push(
         "SELECT roots.id AS root_id, roots.path AS display_path, COUNT(songs.id) AS track_count
          FROM library_roots AS roots
@@ -395,7 +395,7 @@ async fn load_children(
 }
 
 fn push_child_ctes(
-    builder: &mut QueryBuilder<'_, Sqlite>,
+    builder: &mut QueryBuilder<Sqlite>,
     root_id: i64,
     parent: &str,
     search: Option<&str>,
@@ -435,7 +435,7 @@ fn push_child_ctes(
     );
 }
 
-fn push_search_condition(builder: &mut QueryBuilder<'_, Sqlite>, search: Option<&str>) {
+fn push_search_condition(builder: &mut QueryBuilder<Sqlite>, search: Option<&str>) {
     if let Some(search) = search {
         builder
             .push(" AND songs.id IN (SELECT song_id FROM songs_fts WHERE songs_fts MATCH ")

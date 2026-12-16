@@ -40,7 +40,7 @@ impl ArtworkCache {
             return Ok(None);
         }
 
-        let digest = format!("{:x}", Sha256::digest(data));
+        let digest = hex::encode(Sha256::digest(data));
         let extension = safe_extension(media_type);
         let directory = self.root.join(&digest[..2]);
         let path = directory.join(format!("{digest}.{extension}"));
@@ -195,6 +195,8 @@ mod tests {
             .expect("image path");
 
         assert_eq!(first, second);
+        assert!(first
+            .ends_with("07/07e15e09b808ffecc6a1b6c296b5d77cae13a1d100d83b707627553f1e228c13.jpeg"));
         assert_eq!(
             fs::read(&first).expect("read cached image"),
             b"shared cover"

@@ -4,7 +4,7 @@ use crate::jellyfin::{JellyfinState, MusicItem};
 use crate::music_source::JellyfinItemRef;
 use crate::playback::MAX_CONTEXT_TRACKS;
 use serde::{Deserialize, Serialize};
-use sqlx::{QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{AssertSqlSafe, QueryBuilder, Row, Sqlite, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
@@ -347,7 +347,7 @@ pub(crate) async fn create_playlist(
     summary_by_id(pool, &id).await
 }
 
-fn playlist_search(q: &str, sources: &[String]) -> QueryBuilder<'static, Sqlite> {
+fn playlist_search(q: &str, sources: &[String]) -> QueryBuilder<Sqlite> {
     let mut sql = QueryBuilder::new("");
     if q.is_empty() {
         return sql;
@@ -368,7 +368,7 @@ fn playlist_search(q: &str, sources: &[String]) -> QueryBuilder<'static, Sqlite>
     sql
 }
 
-fn playlist_discovery(q: &str, sources: &[String], smart: &str) -> QueryBuilder<'static, Sqlite> {
+fn playlist_discovery(q: &str, sources: &[String], smart: &str) -> QueryBuilder<Sqlite> {
     let mut sql = playlist_search(q, sources);
     if !q.is_empty() {
         sql.push(", matching_playlists AS (SELECT playlist_id, COUNT(*) AS n FROM matching_entries GROUP BY playlist_id
@@ -377,7 +377,7 @@ fn playlist_discovery(q: &str, sources: &[String], smart: &str) -> QueryBuilder<
     sql
 }
 
-fn playlist_filter(builder: &mut QueryBuilder<'_, Sqlite>, q: &str, sources: Option<&[String]>) {
+fn playlist_filter(builder: &mut QueryBuilder<Sqlite>, q: &str, sources: Option<&[String]>) {
     builder.push(" WHERE 1 = 1");
     if !q.is_empty() {
         builder
@@ -898,11 +898,7 @@ async fn create_playlist_from_snapshots(
     Ok(summary)
 }
 
-fn playlist_entry_filter(
-    builder: &mut QueryBuilder<'_, Sqlite>,
-    playlist_id: &str,
-    searching: bool,
-) {
+fn playlist_entry_filter(builder: &mut QueryBuilder<Sqlite>, playlist_id: &str, searching: bool) {
     builder
         .push(
             " FROM playlist_entries AS entries
@@ -986,18 +982,18 @@ pub(crate) async fn playlist_playback(
         LEFT JOIN songs ON entries.source_id = 'local' AND songs.id = entries.song_id
         WHERE entries.playlist_id = ? AND (entries.source_id <> 'local' OR songs.availability = 'available')";
 
-    let selected = sqlx::query_as::<_, (i64, String)>(&format!(
+    let selected = sqlx::query_as::<_, (i64, String)>(AssertSqlSafe(format!(
         "SELECT entries.position, entries.song_id{PLAYABLE} AND entries.id = ?"
-    ))
+    )))
     .bind(&playlist_id)
     .bind(entry_id)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|_| LibraryError::database())?
     .ok_or_else(|| LibraryError::invalid_query("That playlist entry is no longer available."))?;
-    let before: i64 = sqlx::query_scalar(&format!(
+    let before: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*){PLAYABLE} AND entries.position < ?"
-    ))
+    )))
     .bind(&playlist_id)
     .bind(selected.0)
     .fetch_one(&mut *transaction)
@@ -1009,10 +1005,10 @@ pub(crate) async fn playlist_playback(
         0
     };
     let index = (before - offset) as usize;
-    let mut rows = sqlx::query_as::<_, (String, String)>(&format!(
+    let mut rows = sqlx::query_as::<_, (String, String)>(AssertSqlSafe(format!(
         "SELECT entries.id, entries.song_id{PLAYABLE}
          ORDER BY entries.position, entries.id LIMIT ? OFFSET ?"
-    ))
+    )))
     .bind(&playlist_id)
     .bind(MAX_CONTEXT_TRACKS as i64 + 1)
     .bind(offset)

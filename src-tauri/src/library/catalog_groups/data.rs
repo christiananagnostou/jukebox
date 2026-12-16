@@ -421,7 +421,7 @@ pub(super) async fn load_index(
                     dateAdded, favorRating, sampleRate, visualsPath)
              FROM songs WHERE {LOCAL_AVAILABLE} ORDER BY id"
         );
-        let mut rows = sqlx::query(&sql).fetch(&mut *connection);
+        let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(&mut *connection);
         while let Some(row) = rows
             .try_next()
             .await
