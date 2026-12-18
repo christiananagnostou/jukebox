@@ -107,7 +107,7 @@ struct RemoteAggregateQuery {
     q: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteTrackSummary {
     id: String,

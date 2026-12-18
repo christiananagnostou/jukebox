@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use super::super::music_identity::{name_key, same_credit, EditionEvidence, TrackEvidence};
 use super::BrowseKind;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Origin {
     pub source_id: String,

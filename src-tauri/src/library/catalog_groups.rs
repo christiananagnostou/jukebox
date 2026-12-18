@@ -1,5 +1,6 @@
 mod data;
 mod index;
+mod listen;
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -84,6 +85,7 @@ pub(crate) struct GroupedQuery {
     pub sort: TrackSort,
     pub offset: u32,
     pub limit: u32,
+    pub(crate) listen: Option<listen::Listen>,
     #[serde(skip)]
     pub(crate) known_revision: Option<i64>,
 }
@@ -100,6 +102,7 @@ impl Default for GroupedQuery {
             sort: TrackSort::Default,
             offset: 0,
             limit: 50,
+            listen: None,
             known_revision: None,
         }
     }
@@ -128,6 +131,8 @@ pub(crate) struct GroupedPage {
     source_unavailable: bool,
     collapse: bool,
     collection: Option<CollectionHeading>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sessions: Vec<listen::Session>,
 }
 
 #[derive(Clone, Serialize)]
@@ -173,7 +178,7 @@ enum GroupedItem {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum TrackItem {
     Local(Box<TrackSummary>),
@@ -187,6 +192,7 @@ struct Hits {
     artists: HashSet<String>,
 }
 
+#[derive(Clone)]
 struct Selection {
     group: usize,
     primary: usize,
@@ -535,6 +541,9 @@ impl Index {
                 );
             }
         }
+        if query.listen.is_some() {
+            return choices;
+        }
         if query.view == BrowseKind::Tracks {
             choices.sort_unstable_by(|left, right| {
                 let left = &self.copies.tracks[left.primary];
@@ -750,6 +759,13 @@ impl LibraryState {
         {
             return Err(invalid_query());
         }
+        if let Some(request) = &query.listen {
+            if mobile || !request.valid(&query) {
+                return Err(invalid_query());
+            }
+            // A catalog revision alone does not capture listening history or ratings.
+            query.known_revision = None;
+        }
         query.source_ids.sort_unstable();
         query.source_ids.dedup();
         let local = query.source_ids.iter().any(|source| source == "local");
@@ -804,7 +820,21 @@ impl LibraryState {
                 }
             }
         };
-        let ordered = index.ordered(&mut connection, &revision, &query).await?;
+        let (ordered, sessions) = if let Some(request) = &query.listen {
+            let (rows, sessions) = request.read(&mut connection, &index.index, &query).await?;
+            (
+                Arc::new(OrderedCatalog {
+                    rows,
+                    heading: None,
+                }),
+                sessions,
+            )
+        } else {
+            (
+                index.ordered(&mut connection, &revision, &query).await?,
+                Vec::new(),
+            )
+        };
         let index = &index.index;
         let total = ordered.rows.len();
         let offset = (query.offset as usize).min(total);
@@ -878,9 +908,13 @@ impl LibraryState {
                     let track = &index.copies.tracks[copy];
                     GroupedItem::Tracks {
                         id,
-                        track: tracks
-                            .remove(&track.row)
-                            .ok_or_else(LibraryError::database)?,
+                        track: if sessions.is_empty() {
+                            tracks.remove(&track.row)
+                        } else {
+                            // Replaying a session preserves repeated tracks.
+                            tracks.get(&track.row).cloned()
+                        }
+                        .ok_or_else(LibraryError::database)?,
                         copies: members(),
                         artist_id: index.artist_id(&track.artists, &track.evidence.credit),
                         album_id: track.album.map(|album| {
@@ -905,6 +939,7 @@ impl LibraryState {
             source_unavailable,
             collapse: query.collapse,
             collection: ordered.heading.clone(),
+            sessions,
         }))
     }
 }

@@ -649,22 +649,12 @@ fn cached_grouped_search_requires_current_sources_and_revision() {
     });
 }
 
-#[test]
-fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
-    tauri::async_runtime::block_on(async {
-        use crate::library::LibraryState;
-        use tower::ServiceExt;
-
-        let (mut state, fixture, upstream) = fixture(true).await;
-        fixture.index_fixture.store(5, Ordering::SeqCst);
-        let pool = crate::database::empty_test_pool().await;
-        let library = LibraryState::from_pool(pool.clone());
-        library.ensure_initialized().await.unwrap();
-        for (id, title, artist, track) in [
-            ("local-forest-1", "Glass Lantern", "Mira Bell", 1),
-            ("local-forest-2", "Silver Shore", "Eden Cross", 2),
-        ] {
-            sqlx::query(
+async fn seed_forest_album(pool: &sqlx::SqlitePool) {
+    for (id, title, artist, track) in [
+        ("local-forest-1", "Glass Lantern", "Mira Bell", 1),
+        ("local-forest-2", "Silver Shore", "Eden Cross", 2),
+    ] {
+        sqlx::query(
                 "INSERT INTO songs
                  (id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
                   trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating,
@@ -678,10 +668,24 @@ fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
             .bind(artist)
             .bind(track)
             .bind(serde_json::json!({"releaseId": CO_CREDIT_RELEASE_ID, "albumArtist": "Mira Bell"}).to_string())
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
-        }
+    }
+}
+
+#[test]
+fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
+    tauri::async_runtime::block_on(async {
+        use crate::library::LibraryState;
+        use tower::ServiceExt;
+
+        let (mut state, fixture, upstream) = fixture(true).await;
+        fixture.index_fixture.store(5, Ordering::SeqCst);
+        let pool = crate::database::empty_test_pool().await;
+        let library = LibraryState::from_pool(pool.clone());
+        library.ensure_initialized().await.unwrap();
+        seed_forest_album(&pool).await;
         state.catalog = Some(catalog::Catalog::new(library.clone()));
         let session = state.session(true).await.unwrap();
         let source = session.source_id("a1");
@@ -2457,3 +2461,143 @@ fn saved_playlist_tracks_use_authorized_music_roots_and_keep_the_session_on_deni
 
 #[path = "jellyfin_mixed_performance.rs"]
 mod mixed_performance;
+
+#[test]
+fn listen_uses_selected_sources_exact_copies_and_real_history() {
+    use crate::library::{catalog_groups::GroupedQuery, LibraryState};
+    use serde_json::json;
+
+    tauri::async_runtime::block_on(async {
+        let (mut state, fixture, upstream) = fixture(true).await;
+        fixture.index_fixture.store(5, Ordering::SeqCst);
+        let pool = crate::database::empty_test_pool().await;
+        let library = LibraryState::from_pool(pool.clone());
+        library.ensure_initialized().await.unwrap();
+        seed_forest_album(&pool).await;
+        state.catalog = Some(catalog::Catalog::new(library.clone()));
+        let session = state.session(true).await.unwrap();
+        let remote = session.source_id("a1");
+        state.refresh_catalog().await.unwrap();
+        let query = |sources: serde_json::Value,
+                     listen: serde_json::Value,
+                     collapse: bool|
+         -> GroupedQuery {
+            serde_json::from_value(json!({
+                "sourceIds":sources, "limit":100, "collapse":collapse,
+                "view":if listen["kind"]=="crate" {"albums"}else{"tracks"}, "listen":listen
+            }))
+            .unwrap()
+        };
+        let read = |q: GroupedQuery| async {
+            serde_json::to_value(library.grouped_catalog(&state, q, false).await.unwrap()).unwrap()
+        };
+        let both = json!(["local", remote]);
+        let shelf = |name: &str| json!({"kind":"crate","shelf":name,"seed":100});
+        let radio = |name: &str| json!({"kind":"radio","station":name,"seed":42});
+        let all = read(query(both.clone(), shelf("shuffle"), true)).await;
+        let forest = |v: &serde_json::Value| {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["name"] == "Forest Sessions")
+                .count()
+        };
+        assert_eq!(forest(&all), 1);
+        assert_eq!(
+            forest(&read(query(both.clone(), shelf("shuffle"), false)).await),
+            2
+        );
+        let mix = query(both.clone(), radio("blend"), true);
+        let page = read(mix.clone()).await;
+        assert_eq!(page, read(mix).await);
+        let song = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["track"]["title"] == "Glass Lantern")
+            .unwrap();
+        assert_eq!(song["copies"][1]["sourceId"], remote);
+        let jellyfin = song["copies"][1]["id"].as_str().unwrap();
+        let rewind = json!({"kind":"rewind"});
+        assert!(library
+            .grouped_catalog(&state, query(both.clone(), rewind.clone(), true), true)
+            .await
+            .is_err());
+        assert_eq!(
+            read(query(both.clone(), rewind.clone(), true)).await["total"],
+            0
+        );
+        for (at, source, id) in [
+            ("08:00", "local", "local-forest-1"),
+            ("17:00", remote.as_str(), jellyfin),
+            ("17:03", "local", "local-forest-1"),
+            ("17:06", remote.as_str(), jellyfin),
+        ] {
+            sqlx::query(
+                "INSERT INTO play_history(track_id,catalog_source_id,title_snapshot,artist_snapshot,album_snapshot,
+                source_kind,started_at,ended_at,completed,listened_ms,open_slot)
+                VALUES (?1,?2,'Glass Lantern','','','context',?3,?3,1,120000,NULL)"
+            ).bind(id).bind(source).bind(format!("2026-01-01T{at}:00Z")).execute(&pool).await.unwrap();
+        }
+        let history = read(query(both.clone(), rewind.clone(), true)).await;
+        assert_eq!(history["sessions"].as_array().unwrap().len(), 2);
+        assert_eq!(history["sessions"][0]["listenedMs"], 360000);
+        assert_eq!(history["total"], 3);
+        for (i, id) in [jellyfin, "local-forest-1", jellyfin]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(history["items"][i]["track"]["id"], id);
+        }
+        let earlier = json!({"kind":"rewind","session":history["sessions"][1]["id"]});
+        assert_eq!(read(query(both.clone(), earlier, true)).await["total"], 1);
+        assert_eq!(
+            read(query(json!([remote]), rewind.clone(), true)).await["total"],
+            2
+        );
+        assert_eq!(
+            read(query(json!(["local"]), rewind, true)).await["total"],
+            1
+        );
+        assert_eq!(
+            forest(&read(query(both.clone(), shelf("barelyPlayed"), true)).await),
+            1
+        );
+        assert_eq!(
+            forest(&read(query(both.clone(), shelf("unplayed"), true)).await),
+            0
+        );
+        assert_eq!(
+            forest(&read(query(both.clone(), shelf("rediscover"), true)).await),
+            1
+        );
+        assert_eq!(
+            read(query(both.clone(), radio("familiar"), true)).await["total"],
+            1
+        );
+        assert_eq!(
+            read(query(both.clone(), radio("familiar"), false)).await["total"],
+            2
+        );
+        assert_eq!(
+            read(query(json!(["local"]), radio("unplayed"), true)).await["total"],
+            1
+        );
+        sqlx::query("INSERT INTO jellyfin_track_ratings(track_id,source_id,rating) VALUES(?,?,1)")
+            .bind(jellyfin)
+            .bind(&remote)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            read(query(both, radio("favorites"), true)).await["total"],
+            1
+        );
+        assert_eq!(
+            read(query(json!(["local"]), radio("favorites"), true)).await["total"],
+            0
+        );
+        upstream.abort();
+    });
+}
