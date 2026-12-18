@@ -21,7 +21,7 @@ pub(crate) mod transfer;
 
 const PAIRING_TIME: Duration = Duration::from_secs(120);
 const UNAVAILABLE: &str = "Could not access paired devices. Try again.";
-const NO_ROUTE: &str = "Start private listening on a dedicated HTTPS address first.";
+const NO_ROUTE: &str = "Check that Tailscale is connected and try pairing again.";
 
 #[derive(Clone)]
 pub(crate) struct Companion {

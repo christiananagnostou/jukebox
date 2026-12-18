@@ -24,7 +24,10 @@ type FixtureWindow = Window & {
 }
 type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
+  noTailscale?: boolean
+  listenerEnabled?: boolean
   serveUrl?: string
+  pairingUrl?: string
   failOpenLogs?: boolean
   playbackPhone?: boolean
   firstDeviceStatus?: 'pending' | 'failed'
@@ -370,6 +373,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     }
     const groupId = (kind: string, remote: boolean, index: number) =>
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
+    window.addEventListener('fixture-tailscale-installed', () => {
+      options.noTailscale = false
+    })
     let serving = false
     let pairingId: string | null = null
     const phone = { id: 'phone', name: 'iPhone', connected: true }
@@ -383,7 +389,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
         JSON.stringify({
           closeOnX: false,
           musicFolder: '/music/fixture',
-          remoteAccessEnabled: true,
+          remoteAccessEnabled: options.listenerEnabled ?? true,
           collapseDuplicateCopies: true,
         })
     )
@@ -1455,7 +1461,16 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               },
               { once: true }
             )
-            return { id: pairingId, uri: 'jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#' + 'a'.repeat(64) }
+            return {
+              id: pairingId,
+              uri:
+                'jukebox://pair?v=1&origin=' +
+                encodeURIComponent(
+                  new URL(options.pairingUrl || options.serveUrl || 'https://music.example.test:8443').origin
+                ) +
+                '#' +
+                'a'.repeat(64),
+            }
           case 'cancel_companion_pairing':
             if (args.id === pairingId) pairingId = null
             return
@@ -1506,7 +1521,17 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             phoneSelected = false
             emitFixtureEvent('companion://devices', '')
             return
+          case 'open_tailscale_download':
+            return
           case 'get_tailscale_status':
+            if (options.noTailscale)
+              return { installed: false, connected: false, serveManaged: false, serveConfigured: false }
+            if (holdFirstRouteCheck) {
+              holdFirstRouteCheck = false
+              await new Promise<void>((resolve) => {
+                ;(window as FixtureWindow).finishRouteCheck = resolve
+              })
+            } else if (!serving && !options.serveUrl) await wait(80)
             if (serving || options.serveUrl)
               return {
                 installed: true,
@@ -1515,12 +1540,6 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 serveManaged: serving,
                 url: options.serveUrl || 'https://music.example.test:8443',
               }
-            if (holdFirstRouteCheck) {
-              holdFirstRouteCheck = false
-              await new Promise<void>((resolve) => {
-                ;(window as FixtureWindow).finishRouteCheck = resolve
-              })
-            } else await wait(80)
             return { installed: true, connected: true, serveConfigured: false, recommendedHttpsPort: 8443 }
           case 'plugin:event|listen':
             subscriptions.set(args.handler as number, args.event as string)
@@ -1568,7 +1587,8 @@ export function recordedCalls(page: Page) {
   return page.evaluate(() => (window as FixtureWindow).jukeboxCalls)
 }
 
-export function finishRouteCheck(page: Page) {
+export async function finishRouteCheck(page: Page) {
+  await page.waitForFunction(() => !!(window as FixtureWindow).finishRouteCheck)
   return page.evaluate(() => (window as FixtureWindow).finishRouteCheck?.())
 }
 

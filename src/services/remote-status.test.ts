@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { invoke } from './native-command'
-import { changeListening, listeningStatus, RecentStatus, routeDescription } from './remote-status'
+import { changeListening, listeningStatus, RecentStatus } from './remote-status'
 
 vi.mock('./native-command', () => ({ invoke: vi.fn() }))
 
@@ -58,25 +58,25 @@ describe('remote listening setup', () => {
     url: 'https://music.example.test:8443',
   }
 
-  it('uses the active machine, tailnet, port and existing Serve path without rewriting them', () => {
+  it('keeps the verified HTTPS origin and port for each machine', () => {
     for (const url of [
       'https://laptop.first.example.test:8443',
       'https://desktop.second.example.test:9443',
-      'https://music.example.test/listen/',
+      'https://music.example.test/',
     ]) {
-      expect(listeningStatus(player, { ...route, url }).address).toBe(url)
+      expect(listeningStatus(player, { ...route, url })).toEqual({ kind: 'online', address: new URL(url).origin })
     }
   })
 
   it('only offers an address for a running player on a connected, healthy route', () => {
-    expect(listeningStatus(player, route).address).toBe(route.url)
+    expect(listeningStatus(player, route)).toEqual({ kind: 'online', address: route.url })
     for (const local of [
       undefined,
       { ...player, enabled: false },
       { ...player, running: false },
       { ...player, error: 'Error' },
     ]) {
-      expect(listeningStatus(local, route).address).toBeUndefined()
+      expect(listeningStatus(local, route)).not.toHaveProperty('address')
     }
     for (const remote of [
       undefined,
@@ -88,9 +88,11 @@ describe('remote listening setup', () => {
       { ...route, url: 'http://music.example.test' },
       { ...route, url: 'https://music.example.test/?token=private' },
       { ...route, url: 'https://user@music.example.test' },
+      { ...route, url: 'https://music.example.test/listen/' },
+      { ...route, url: 'https://music.example.test/#fragment' },
       { ...route, url: 'invalid' },
     ]) {
-      expect(listeningStatus(player, remote).address).toBeUndefined()
+      expect(listeningStatus(player, remote)).not.toHaveProperty('address')
     }
   })
 
@@ -98,9 +100,9 @@ describe('remote listening setup', () => {
     for (const enabled of [false, true]) {
       for (const running of [false, true]) {
         const local = { ...player, enabled, running }
-        expect(listeningStatus(local, route).action).toBe(enabled && running ? 'stop' : 'start')
-        expect(listeningStatus(local, { ...route, serveConfigured: false, recommendedHttpsPort: 8443 }).action).toBe(
-          'start'
+        expect(listeningStatus(local, route).kind).toBe(enabled && running ? 'online' : 'offline')
+        expect(listeningStatus(local, { ...route, serveConfigured: false, recommendedHttpsPort: 8443 }).kind).toBe(
+          'offline'
         )
         for (const unusable of [
           { ...route, connected: false },
@@ -109,7 +111,7 @@ describe('remote listening setup', () => {
           { ...route, url: 'invalid' },
           { ...route, error: 'offline' },
         ]) {
-          expect(listeningStatus(local, unusable).action).toBeUndefined()
+          expect(listeningStatus(local, unusable).kind).toBe('setup')
         }
       }
     }
@@ -149,11 +151,52 @@ describe('remote listening setup', () => {
   })
 
   it('distinguishes installation, sign-in, port conflicts and availability', () => {
-    expect(listeningStatus(player, { ...route, installed: false }).title).toBe('Install Tailscale')
-    expect(listeningStatus(player, { ...route, connected: false }).title).toBe('Connect to Tailscale')
+    expect(listeningStatus(player, { ...route, installed: false })).toMatchObject({
+      title: 'Install Tailscale',
+      download: true,
+    })
+    expect(listeningStatus(player, { ...route, connected: false })).toMatchObject({ title: 'Connect to Tailscale' })
     const disconnected = { ...route, serveConfigured: false }
-    expect(listeningStatus(player, disconnected).title).toBe('No private port available')
-    expect(listeningStatus(player, { ...disconnected, recommendedHttpsPort: 8443 }).title).toBe('Ready to connect')
-    expect(routeDescription({ ...route, serveManaged: false })).toContain('managed outside Jukebox')
+    expect(listeningStatus(player, disconnected)).toMatchObject({ title: 'No private port available' })
+    expect(listeningStatus(player, { ...disconnected, recommendedHttpsPort: 8443 }).kind).toBe('offline')
+  })
+
+  it('does not open the listener on a missing, invalid or shared-path route', async () => {
+    const command = vi.mocked(invoke).mockReset()
+    const local = { ...player, enabled: false, running: false }
+    for (const unavailable of [
+      undefined,
+      { ...route, installed: false },
+      { ...route, connected: false },
+      { ...route, url: route.url + '/other' },
+    ]) {
+      await expect(changeListening('start', local, unavailable)).rejects.toThrow('Check the connection')
+    }
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('can still take the listener offline when Tailscale is unavailable', async () => {
+    const command = vi
+      .mocked(invoke)
+      .mockReset()
+      .mockResolvedValue({ ...player, enabled: false, running: false })
+    await changeListening('stop', player, undefined)
+    expect(command.mock.calls).toEqual([['set_remote_access_enabled', { enabled: false }]])
+  })
+
+  it('rolls back only a new listener if starting its private route fails', async () => {
+    const command = vi.mocked(invoke).mockReset()
+    const local = { ...player, enabled: false, running: false }
+    const connection = { ...route, serveConfigured: false, serveManaged: false, recommendedHttpsPort: 8443 }
+    command.mockResolvedValueOnce(player).mockRejectedValueOnce(new Error('failed')).mockResolvedValueOnce(local)
+    await expect(changeListening('start', local, connection)).rejects.toThrow('failed')
+    expect(command.mock.calls).toEqual([
+      ['set_remote_access_enabled', { enabled: true }],
+      ['start_tailscale_serve'],
+      ['set_remote_access_enabled', { enabled: false }],
+    ])
+    command.mockReset().mockRejectedValueOnce(new Error('failed'))
+    await expect(changeListening('start', player, connection)).rejects.toThrow('failed')
+    expect(command.mock.calls).toEqual([['start_tailscale_serve']])
   })
 })

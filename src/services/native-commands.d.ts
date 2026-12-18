@@ -55,6 +55,7 @@ export type NativeCommand =
   | 'move_playlist_entry'
   | 'observe_playback_position'
   | 'open_diagnostics_directory'
+  | 'open_tailscale_download'
   | 'phone_playback_tracks'
   | 'pick_import_directories'
   | 'pick_import_files'

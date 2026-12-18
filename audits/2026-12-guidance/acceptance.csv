@@ -173,7 +173,7 @@ historical_units,disposition,evidence,qualification
 606-608,Tested,src-tauri/src/catalog_mutations.rs::favorite_updates_validate_rating_and_existing_track | src-tauri/src/catalog_mutations.rs::empty_mutations_are_noops_and_clear_is_atomic | src/services/library-db.test.ts::does not invoke native commands for empty chunkable mutations,
 "614,616,618",CI gate,.github/workflows/ci.yml | package.json,
 615,Retired,.github/workflows/ci.yml,The JavaScript lint tools were replaced; rustfmt and Clippy remain required CI gates.
-617,Manual acceptance,"tests/desktop/loading.spec.ts::loads local status independently, reuses it on return and rechecks both on request",Installed native Library and Settings smoke test.
+617,Manual acceptance,"tests/desktop/loading.spec.ts::holds the connection row steady, reuses it on return and silently refreshes on focus",Installed native Library and Settings smoke test.
 619,Retired,,Instructions for shipping an already merged branch.
 620,Retired,src-tauri/src/artwork.rs::cache_deduplicates_bytes_and_skips_oversized_images,Describes the duplicate cache files in a previous implementation.
 "621-623,629-633,635",Tested,src-tauri/src/artwork.rs::cache_deduplicates_bytes_and_skips_oversized_images | src-tauri/src/artwork.rs::collection_preserves_references_and_skips_symlinks,

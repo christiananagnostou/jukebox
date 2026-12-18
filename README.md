@@ -18,9 +18,9 @@ Right-click a track or press **Shift+F10** on its title to queue it. The pencil 
 
 ## Pair an iPhone
 
-Sign in to the same Jellyfin account in both apps and connect both devices to the same private Tailscale network. Open **Settings → Playback devices**, choose **Start** if needed, then **Pair iPhone**. On the phone, go to **Profile → Playback devices → Scan QR code**. The two-minute invitation is private. Pairing verifies the signed-in session through Jellyfin.
+Sign in to the same Jellyfin account in both apps and connect both devices to the same private Tailscale network. Open **Settings → Playback devices**, then choose **Pair iPhone**. Pairing starts the private connection. On the phone, go to **Profile → Playback devices → Scan QR code**. The two-minute invitation is private. Pairing verifies the signed-in session through Jellyfin.
 
-Use the devices button beside volume to change the output. A paired iPhone can see and control Jellyfin playback, including changing the queue. Keep both apps open when switching devices. Choose **Unpair** to revoke access.
+Use the devices button beside volume to change the output. A paired iPhone can see and control Jellyfin playback, including changing the queue. Keep both apps open when switching devices. Turn off **Allow connections** to go offline and keep your devices paired. Select **+** to pair another iPhone or **Unpair** to revoke access.
 
 Each device streams from Jellyfin. Add local files to your Jellyfin library to play them across devices. The previous browser player and its offline downloads are no longer served.
 

@@ -42,24 +42,25 @@ export class RecentStatus<T> {
 export const remotePlayerStatus = new RecentStatus(() => invoke<RemoteAccessStatus>('get_remote_access_status'))
 export const privateRouteStatus = new RecentStatus(() => invoke<TailscaleStatus>('get_tailscale_status'))
 
-export type ListeningAction = 'start' | 'stop' | 'toggle-server'
+export type ListeningAction = 'start' | 'stop'
 
 async function setServer(enabled: boolean) {
   const player = await invoke<RemoteAccessStatus>('set_remote_access_enabled', { enabled })
   remotePlayerStatus.set(player)
-  if (enabled && (!player.running || player.error)) throw new Error(player.error || 'Could not start the local server.')
+  if (enabled && (!player.enabled || !player.running || player.error))
+    throw new Error(player.error || 'Could not accept connections.')
 }
 
 async function updateListening(action: ListeningAction, player: RemoteAccessStatus, route?: TailscaleStatus) {
-  if (action === 'toggle-server') return setServer(!player.enabled)
-  if (!route) throw new Error('Check Tailscale status and try again.')
   if (action === 'stop') {
     // A shared Serve endpoint can host other apps. Only stop our local server in that case.
-    if (route.serveManaged) privateRouteStatus.set(await invoke<TailscaleStatus>('stop_tailscale_serve'))
+    if (route?.serveManaged) privateRouteStatus.set(await invoke<TailscaleStatus>('stop_tailscale_serve'))
     if (player.enabled || player.running) await setServer(false)
     return
   }
 
+  if (listeningStatus(player, route).kind !== 'offline' || !route)
+    throw new Error('Check the connection and try again.')
   if (!player.enabled || !player.running || player.error) await setServer(true)
   if (route.serveConfigured) return
   try {
@@ -80,57 +81,49 @@ export function changeListening(action: ListeningAction, player: RemoteAccessSta
   return listeningChange
 }
 
-function isPrivatePlayerAddress(value: string) {
-  if (!URL.canParse(value)) return false
-  const url = new URL(value)
-  return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
-}
+export type ConnectionStatus =
+  | { kind: 'checking' }
+  | { kind: 'setup'; title: string; help: string; download?: boolean }
+  | { kind: 'offline' }
+  | { kind: 'online'; address: string }
 
-export function listeningStatus(
-  player?: RemoteAccessStatus,
-  route?: TailscaleStatus
-): {
-  title: string
-  help?: string
-  action?: 'start' | 'stop'
-  address?: string
-} {
-  if (!player || !route) return { title: 'Checking connection…' }
+export function listeningStatus(player?: RemoteAccessStatus, route?: TailscaleStatus): ConnectionStatus {
+  if (!player || !route) return { kind: 'checking' }
   if (!route.installed)
-    return { title: 'Install Tailscale', help: 'Install it on both devices and sign in to the same private network.' }
+    return {
+      kind: 'setup',
+      title: 'Install Tailscale',
+      help: 'Join the same private Tailscale network on this computer and your iPhone.',
+      download: true,
+    }
   if (!route.connected)
     return {
+      kind: 'setup',
       title: 'Connect to Tailscale',
-      help: route.error || 'Open Tailscale on this computer and sign in, then check status again.',
+      help: 'Open Tailscale and connect both devices to the same private network.',
     }
-  if (route.error) return { title: 'Check your private connection', help: route.error }
-  if (route.serveConfigured && (!route.url || !isPrivatePlayerAddress(route.url)))
-    return { title: 'Private address unavailable', help: 'Check status to look up the address again.' }
-  if (!route.serveConfigured && !route.recommendedHttpsPort)
-    return { title: 'No private port available', help: 'Stop an unused Tailscale endpoint, then check status again.' }
-  if (player.error) return { title: 'Local server unavailable', help: player.error, action: 'start' }
-  if (player.enabled && player.running && route.serveConfigured) {
+  if (route.error) return { kind: 'setup', title: 'Connection unavailable', help: route.error }
+  if (!route.serveConfigured) {
+    if (route.recommendedHttpsPort) return { kind: 'offline' }
     return {
-      title: 'Private listening is ready',
-      action: 'stop',
-      address: route.url,
-      help: 'Keep Jukebox open and both devices on your Tailscale network.',
+      kind: 'setup',
+      title: 'No private port available',
+      help: 'Stop an unused Tailscale endpoint and try again.',
     }
   }
-  return {
-    title: 'Ready to connect',
-    action: 'start',
-    help: 'Connect this computer to Jukebox for iPhone over Tailscale.',
-  }
-}
-
-export function routeDescription(route?: TailscaleStatus) {
-  if (!route) return 'Checking Tailscale…'
-  if (!route.installed) return 'Not installed'
-  if (!route.connected) return 'Disconnected'
-  if (route.error) return 'Connection unavailable'
-  if (route.serveConfigured)
-    return route.serveManaged ? 'Private route active' : 'Shared route · managed outside Jukebox'
-  if (!route.recommendedHttpsPort) return 'No available route'
-  return `Private HTTPS on port ${route.recommendedHttpsPort}. Other routes stay unchanged.`
+  const url = route.url && URL.canParse(route.url) ? new URL(route.url) : null
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    return {
+      kind: 'setup',
+      title: 'Private address unavailable',
+      help: 'Check the Tailscale connection and try again.',
+    }
+  if (url.pathname !== '/')
+    return {
+      kind: 'setup',
+      title: 'Can’t pair on a shared path',
+      help: 'Pairing needs a dedicated HTTPS address. Your existing shared route was left in place.',
+    }
+  if (!player.enabled || !player.running || player.error) return { kind: 'offline' }
+  return { kind: 'online', address: url.origin }
 }
