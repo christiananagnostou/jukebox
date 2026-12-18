@@ -3,9 +3,6 @@
 /lib
 /lib-types
 /server
-/.mobile-dist
-/.mobile-build
-/.mobile-ssr
 /test-results
 /playwright-report
 /.impeccable/review

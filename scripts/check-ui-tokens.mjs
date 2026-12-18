@@ -12,13 +12,10 @@ read(palette).walkDecls((d) => {
 })
 // Browser chrome requires literal colors in HTML and the install manifest.
 const themeColor = tokens.get('--app-control-surface')
-const manifest = JSON.parse(readFileSync('src-tauri/src/remote_access/manifest.webmanifest', 'utf8'))
-if (manifest.theme_color !== themeColor || manifest.background_color !== themeColor)
-  errors.push('Mobile install colors must match --app-control-surface')
 const color = /#[\da-f]{3,8}\b|(?:rgba?|hsla?|oklch|oklab|hwb|lab|lch)\s*\(/i
 const utility =
   /\b(?:bg|text|border|ring|outline|fill|stroke)-(?:[a-z]+-\d{2,3}|white\b|black\b)|\brounded-(?:xs|sm|md|lg|(?:\d+)?xl)\b|\b(?:text|rounded|[mp][xytblr]?|gap)-\[\d+(?:\.\d+)?(?:px|rem)\]/g
-const cssFiles = ['src-tauri/src/remote_access/app.css']
+const cssFiles = []
 for (const entry of readdirSync('src', { recursive: true, withFileTypes: true })) {
   if (!entry.isFile()) continue
   const file = join(entry.parentPath, entry.name)
@@ -58,4 +55,4 @@ for (const file of cssFiles) {
 if (errors.length) {
   console.error(errors.join('\n'))
   process.exitCode = 1
-} else console.log(`Validated ${tokens.size} UI tokens across desktop and mobile styles.`)
+} else console.log(`Validated ${tokens.size} UI tokens across desktop styles.`)

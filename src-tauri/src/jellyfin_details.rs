@@ -111,7 +111,7 @@ impl JellyfinState {
         id: &str,
         album_id: Option<&str>,
     ) -> Result<TrackDetails, JellyfinError> {
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let (library, track) = session.parse_identity(id)?;
         let mut ids = vec![track];
         if let Some(album_id) = album_id {

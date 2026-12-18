@@ -393,7 +393,7 @@ fn search_fixture_page(kind: &str, query: &HashMap<String, String>) -> Response 
     Json(serde_json::json!({"Items":items,"TotalRecordCount":total})).into_response()
 }
 
-pub(crate) async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::task::JoinHandle<()>) {
+pub(crate) async fn fixture() -> (JellyfinState, Fixture, tokio::task::JoinHandle<()>) {
     let f = Fixture::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -408,7 +408,6 @@ pub(crate) async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::tas
             "synthetic-user".into(),
             "synthetic-password".into(),
             true,
-            mobile,
         )
         .await
         .unwrap();
@@ -429,10 +428,46 @@ pub(crate) fn tracks(library: &str) -> MusicQuery {
 }
 
 #[test]
+fn incoming_phone_tracks_require_real_music_membership_and_preserve_duplicate_occurrences() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, upstream) = fixture().await;
+        let session = state.session().await.unwrap();
+        assert!(state.transfer_account().await.is_none());
+        state
+            .set_sharing(state.status().await.generation, true)
+            .await
+            .unwrap();
+        let account = state.transfer_account().await.unwrap();
+        let (tracks, duration) = account.resolve(&["aa", "ad", "aa"]).await.unwrap();
+        assert_eq!(duration, 120000);
+        assert_eq!(
+            tracks,
+            ["aa", "ad", "aa"].map(|id| session.identity("a1", id))
+        );
+        assert_eq!(
+            fixture
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|p| *p == "/Items")
+                .count(),
+            1
+        );
+        for invalid in ["bb", "cc"] {
+            assert!(account.resolve(&["aa", invalid]).await.is_none());
+        }
+        fixture.mixed.store(true, Ordering::SeqCst);
+        assert!(account.resolve(&["aa"]).await.is_none());
+        upstream.abort();
+    });
+}
+
+#[test]
 fn player_details_only_expose_verified_music_and_the_matching_album() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, upstream) = fixture(false).await;
-        let session = state.session(false).await.unwrap();
+        let (state, fixture, upstream) = fixture().await;
+        let session = state.session().await.unwrap();
         let id = |item: &str| session.identity("a1", item);
         let details = |item: &str, album: Option<&str>| {
             let track = id(item);
@@ -481,14 +516,13 @@ fn player_details_only_expose_verified_music_and_the_matching_album() {
 fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
     tauri::async_runtime::block_on(async {
         use crate::library::LibraryState;
-        use tower::ServiceExt;
 
-        let (mut state, fixture, upstream) = fixture(true).await;
+        let (mut state, fixture, upstream) = fixture().await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool.clone());
         library.ensure_initialized().await.unwrap();
-        let source = state.session(true).await.unwrap().source_id("a1");
+        let source = state.session().await.unwrap().source_id("a1");
         state.catalog = Some(catalog::Catalog::new(library.clone()));
 
         for (id, title, folder, year, track, compilation) in [
@@ -522,7 +556,6 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
             .unwrap();
         state.refresh_catalog().await.unwrap();
         fixture.calls.lock().unwrap().clear();
-        let app = crate::remote_access::fixture_router(library.clone(), state.clone());
         let read = |view: &str,
                     q: &str,
                     collapse,
@@ -535,34 +568,13 @@ fn grouped_browse_pages_editions_and_credits_without_upstream_reads() {
             } else {
                 vec!["local", source.as_str()]
             };
-            let request = axum::http::Request::builder()
-                .method("POST")
-                .uri("/api/catalog/groups")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({
-                        "sourceIds": source_ids, "view": view, "q": q, "collapse": collapse,
-                        "offset": offset, "limit": limit, "collection": collection
-                    })
-                    .to_string(),
-                ))
-                .unwrap();
-            let app = app.clone();
-            async move {
-                let result = app.oneshot(request).await.unwrap();
-                let (parts, body) = result.into_parts();
-                let bytes = to_bytes(body, 100_000).await.unwrap();
-                assert_eq!(
-                    parts.status,
-                    StatusCode::OK,
-                    "{}",
-                    String::from_utf8_lossy(&bytes)
-                );
-                assert_eq!(parts.headers["cache-control"], "no-store");
-                let page: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert!(!String::from_utf8_lossy(&bytes).contains("/synthetic/"));
-                page
-            }
+            let request = serde_json::from_value(serde_json::json!({
+                "sourceIds": source_ids, "view": view, "q": q, "collapse": collapse,
+                "offset": offset, "limit": limit, "collection": collection
+            }))
+            .unwrap();
+            let result = library.grouped_catalog(&state, request);
+            async move { serde_json::to_value(result.await.unwrap()).unwrap() }
         };
         let none = serde_json::Value::Null;
         let artists = read("artists", "alina ver", true, 0, 50, none.clone(), false).await;
@@ -622,12 +634,12 @@ fn cached_grouped_search_requires_current_sources_and_revision() {
         LibraryState,
     };
     tauri::async_runtime::block_on(async {
-        let (mut state, fixture, upstream) = fixture(false).await;
+        let (mut state, fixture, upstream) = fixture().await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool);
         state.catalog = Some(catalog::Catalog::new(library.clone()));
-        let session = state.session(false).await.unwrap();
+        let session = state.session().await.unwrap();
         let mut query = GroupedQuery {
             source_ids: vec![session.source_id("a1")],
             view: BrowseKind::Tracks,
@@ -635,8 +647,7 @@ fn cached_grouped_search_requires_current_sources_and_revision() {
             ..Default::default()
         };
         let read = |query: GroupedQuery| async {
-            serde_json::to_value(library.grouped_catalog(&state, query, false).await.unwrap())
-                .unwrap()
+            serde_json::to_value(library.grouped_catalog(&state, query).await.unwrap()).unwrap()
         };
         let indexing = read(query.clone()).await;
         assert_eq!(indexing["indexing"], true);
@@ -689,20 +700,18 @@ async fn seed_forest_album(pool: &sqlx::SqlitePool) {
 fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
     tauri::async_runtime::block_on(async {
         use crate::library::LibraryState;
-        use tower::ServiceExt;
 
-        let (mut state, fixture, upstream) = fixture(true).await;
+        let (mut state, fixture, upstream) = fixture().await;
         fixture.index_fixture.store(5, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool.clone());
         library.ensure_initialized().await.unwrap();
         seed_forest_album(&pool).await;
         state.catalog = Some(catalog::Catalog::new(library.clone()));
-        let session = state.session(true).await.unwrap();
+        let session = state.session().await.unwrap();
         let source = session.source_id("a1");
         let artist = session.identity("a1", "ac");
         state.refresh_catalog().await.unwrap();
-        let app = crate::remote_access::fixture_router(library, state);
 
         for collapse in [true, false] {
             for (view, kind, expected) in [
@@ -723,22 +732,14 @@ fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
                     ],
                 ),
             ] {
-                let request = axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/api/catalog/groups")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        serde_json::json!({
-                            "sourceIds": ["local", source.as_str()], "view": view, "collapse": collapse,
-                            "collection": {"kind": "artist", "id": artist},
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap();
-                let response = app.clone().oneshot(request).await.unwrap();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = to_bytes(response.into_body(), 100_000).await.unwrap();
-                let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let query = serde_json::from_value(serde_json::json!({
+                    "sourceIds": ["local", source.as_str()], "view": view, "collapse": collapse,
+                    "collection": {"kind": "artist", "id": artist},
+                }))
+                .unwrap();
+                let page =
+                    serde_json::to_value(library.grouped_catalog(&state, query).await.unwrap())
+                        .unwrap();
                 let mut names = page["items"]
                     .as_array()
                     .unwrap()
@@ -776,9 +777,8 @@ fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
 fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
     tauri::async_runtime::block_on(async {
         use crate::library::{AggregateQuery, LibraryState, TrackQuery};
-        use tower::ServiceExt;
 
-        let (mut state, fixture, task) = fixture(true).await;
+        let (mut state, fixture, task) = fixture().await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         let local = LibraryState::from_pool(pool.clone());
@@ -807,35 +807,19 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
             .unwrap();
         }
 
-        let session = state.session(true).await.unwrap();
+        let session = state.session().await.unwrap();
         let source_id = session.source_id("a1");
-        let app = crate::remote_access::fixture_router(local.clone(), state.clone());
-        let batch = |kind, query| {
-            let request = reqwest::Url::parse_with_params(
-                "http://localhost/api/catalog/search",
-                [
-                    ("kind", kind),
-                    ("q", query),
-                    ("sources", source_id.as_str()),
-                ],
-            )
+        let cold = state
+            .query(MusicQuery {
+                search: "cafe de ros".into(),
+                ..tracks("a1")
+            })
+            .await
             .unwrap();
-            let request = axum::http::Request::builder()
-                .uri(format!("{}?{}", request.path(), request.query().unwrap()))
-                .body(Body::empty())
-                .unwrap();
-            app.clone().oneshot(request)
-        };
-        let cold = batch("tracks", "cafe de ros").await.unwrap();
-        assert_eq!(cold.status(), StatusCode::OK);
-        let cold: serde_json::Value =
-            serde_json::from_slice(&to_bytes(cold.into_body(), 30_000).await.unwrap()).unwrap();
-        assert_eq!(cold["local"]["items"].as_array().unwrap().len(), 3);
-        assert_eq!(cold["jellyfin"][&source_id]["indexing"], true);
-
+        assert!(cold.indexing);
         fixture.calls.lock().unwrap().clear();
-        for mobile in [false, true] {
-            let libraries = state.libraries(mobile).await.unwrap();
+        {
+            let libraries = state.libraries().await.unwrap();
             assert_eq!(libraries.len(), 1);
             assert_eq!(libraries[0].name, "Synthetic Music");
             assert_eq!(libraries[0].source_id, source_id);
@@ -916,51 +900,22 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
                     .desktop_query(query.clone(), |_, _| String::new())
                     .await
                     .unwrap();
-                let response = batch(kind, q).await.unwrap();
-                assert_eq!(response.status(), StatusCode::OK);
-                assert_eq!(response.headers()["cache-control"], "no-store");
-                let combined: serde_json::Value =
-                    serde_json::from_slice(&to_bytes(response.into_body(), 100_000).await.unwrap())
-                        .unwrap();
-                assert_eq!(
-                    combined["jellyfin"][&source_id]["revision"],
-                    loaded.revision
-                );
-                for (group, field) in [
-                    (
-                        &combined["local"],
-                        if kind == "tracks" { "title" } else { "name" },
-                    ),
-                    (&combined["jellyfin"][&source_id], "name"),
-                ] {
-                    let mut matches = group["items"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|item| item[field].as_str().unwrap().to_owned())
-                        .collect::<Vec<_>>();
-                    matches.sort();
-                    assert_eq!(matches, local_matches, "mobile {kind}, {q:?}");
-                }
-                let mut mobile_ids = Vec::new();
+                let mut paged_ids = Vec::new();
                 for offset in 0..=(local_matches.len() as u32) {
-                    let mobile = state
-                        .query(
-                            MusicQuery {
-                                limit: 1,
-                                offset,
-                                ..query.clone()
-                            },
-                            true,
-                        )
+                    let page = state
+                        .query(MusicQuery {
+                            limit: 1,
+                            offset,
+                            ..query.clone()
+                        })
                         .await
                         .unwrap();
-                    assert_eq!(mobile.revision, Some(loaded.revision));
-                    assert_eq!(mobile.total, local_matches.len() as u64);
-                    mobile_ids.extend(mobile.items.into_iter().map(|item| item.id));
+                    assert_eq!(page.revision, Some(loaded.revision));
+                    assert_eq!(page.total, local_matches.len() as u64);
+                    paged_ids.extend(page.items.into_iter().map(|item| item.id));
                 }
                 assert_eq!(
-                    mobile_ids,
+                    paged_ids,
                     desktop
                         .items
                         .iter()
@@ -988,13 +943,10 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
             version: None,
         }));
         let alias = state
-            .query(
-                MusicQuery {
-                    search: "roses session".into(),
-                    ..self::tracks("a1")
-                },
-                true,
-            )
+            .query(MusicQuery {
+                search: "roses session".into(),
+                ..self::tracks("a1")
+            })
             .await
             .unwrap();
         assert_eq!(alias.total, 1);
@@ -1013,14 +965,11 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
                 .await
                 .unwrap();
             let remote = state
-                .query(
-                    MusicQuery {
-                        album: "ab".into(),
-                        search: q.into(),
-                        ..self::tracks("a1")
-                    },
-                    true,
-                )
+                .query(MusicQuery {
+                    album: "ab".into(),
+                    search: q.into(),
+                    ..self::tracks("a1")
+                })
                 .await
                 .unwrap();
             assert_eq!(
@@ -1047,10 +996,10 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         reopened.catalog = Some(catalog::Catalog::new(local));
         reopened.restore().await.unwrap();
-        let session = reopened.session(true).await.unwrap();
+        let session = reopened.session().await.unwrap();
         reopened.sync_catalog(&session, false).await.unwrap();
         assert_eq!(*fixture.calls.lock().unwrap(), ["/UserViews"]);
-        let page = reopened.query(self::tracks("a1"), true).await.unwrap();
+        let page = reopened.query(self::tracks("a1")).await.unwrap();
         assert_eq!(page.revision, Some(loaded.revision));
         assert_eq!(*fixture.calls.lock().unwrap(), ["/UserViews"]);
         task.abort();
@@ -1060,7 +1009,7 @@ fn warm_search_matches_the_local_catalog_without_jellyfin_reads() {
 #[test]
 fn refresh_replaces_stale_metadata_and_respects_failed_refresh_and_revoked_access() {
     tauri::async_runtime::block_on(async {
-        let (mut state, fixture, task) = fixture(true).await;
+        let (mut state, fixture, task) = fixture().await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         state.catalog = Some(catalog::Catalog::new(
@@ -1070,25 +1019,25 @@ fn refresh_replaces_stale_metadata_and_respects_failed_refresh_and_revoked_acces
 
         fixture.index_fixture.store(3, Ordering::SeqCst);
         assert!(state.refresh_catalog().await.is_err());
-        let page = state.query(tracks("a1"), false).await.unwrap();
+        let page = state.query(tracks("a1")).await.unwrap();
         assert_eq!(page.revision, Some(initial));
         assert_eq!(page.total, INDEX_TRACKS.len() as u64);
 
         fixture.index_fixture.store(2, Ordering::SeqCst);
         let refreshed = state.refresh_catalog().await.unwrap().revision;
         assert!(refreshed > initial);
-        let page = state.query(tracks("a1"), false).await.unwrap();
+        let page = state.query(tracks("a1")).await.unwrap();
         assert_eq!(page.revision, Some(refreshed));
         assert_eq!(page.total, INDEX_TRACKS.len() as u64 - 1);
         assert!(page.items.iter().any(|item| item.name == "First Dawn"));
         assert!(!page.items.iter().any(|item| item.name == "Café de Rosas"));
 
         fixture.index_revoked.store(true, Ordering::SeqCst);
-        let session = state.session(false).await.unwrap();
+        let session = state.session().await.unwrap();
         state.sync_catalog(&session, false).await.unwrap();
         fixture.calls.lock().unwrap().clear();
         assert_eq!(
-            state.query(tracks("a1"), true).await.err().unwrap().code,
+            state.query(tracks("a1")).await.err().unwrap().code,
             "access_denied"
         );
         assert!(fixture.calls.lock().unwrap().is_empty());
@@ -1099,7 +1048,7 @@ fn refresh_replaces_stale_metadata_and_respects_failed_refresh_and_revoked_acces
 #[test]
 fn restored_session_initializes_the_index_before_the_first_local_query() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(true).await;
+        let (state, fixture, task) = fixture().await;
         fixture.index_fixture.store(1, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         let mut restored = JellyfinState::with_credentials(
@@ -1112,7 +1061,7 @@ fn restored_session_initializes_the_index_before_the_first_local_query() {
         restored.restore().await.unwrap();
         let status = restored.refresh_catalog().await.unwrap();
         assert_eq!(status.indexed_libraries, 1);
-        let page = restored.query(tracks("a1"), true).await.unwrap();
+        let page = restored.query(tracks("a1")).await.unwrap();
         assert_eq!(page.revision, Some(status.revision));
         task.abort();
     });
@@ -1121,7 +1070,7 @@ fn restored_session_initializes_the_index_before_the_first_local_query() {
 #[test]
 fn refresh_handles_compressed_pages_and_removes_the_previous_snapshot() {
     tauri::async_runtime::block_on(async {
-        let (mut state, fixture, task) = fixture(true).await;
+        let (mut state, fixture, task) = fixture().await;
         fixture.index_fixture.store(4, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         state.catalog = Some(catalog::Catalog::new(
@@ -1133,7 +1082,7 @@ fn refresh_handles_compressed_pages_and_removes_the_previous_snapshot() {
             *fixture.index_track_reads.lock().unwrap(),
             [(0, true), (100, false), (200, false), (300, true)]
         );
-        let page = state.query(self::tracks("a1"), true).await.unwrap();
+        let page = state.query(self::tracks("a1")).await.unwrap();
         assert_eq!(page.total, 305);
         assert_eq!(page.revision, Some(status.revision));
 
@@ -1161,8 +1110,8 @@ fn reference_100k_jellyfin_search_performance() {
     tauri::async_runtime::block_on(async {
         use std::time::Instant;
 
-        let (state, _, server) = fixture(true).await;
-        let session = state.session(true).await.unwrap();
+        let (state, _, server) = fixture().await;
+        let session = state.session().await.unwrap();
         server.abort();
         let pool = crate::database::empty_test_pool().await;
         let catalog = catalog::Catalog::new(crate::library::LibraryState::from_pool(pool));
@@ -1265,42 +1214,33 @@ fn reference_100k_jellyfin_search_performance() {
 }
 
 #[test]
-fn mobile_track_metadata_requires_mobile_sharing_and_exact_music_membership() {
+fn desktop_metadata_requires_exact_music_membership() {
     tauri::async_runtime::block_on(async {
-        let (desktop_only, f, desktop_task) = fixture(false).await;
-        let id = desktop_only
-            .session(false)
-            .await
-            .unwrap()
-            .identity("a1", "aa");
-        f.calls.lock().unwrap().clear();
-        assert_eq!(
-            desktop_only.mobile_track(id).await.unwrap_err().code,
-            "disconnected"
-        );
-        assert!(f.calls.lock().unwrap().is_empty());
-        assert!(desktop_only.status().await.connected);
-        desktop_task.abort();
-
-        let (shared, f, task) = fixture(true).await;
-        let session = shared.session(true).await.unwrap();
+        let (state, f, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let track = session.identity("a1", "aa");
         f.calls.lock().unwrap().clear();
-        let found = shared.mobile_track(track.clone()).await.unwrap();
-        assert_eq!(found.id, track);
-        assert_eq!(found.name, "Synthetic track");
+        let found = state
+            .tracks_for_player(std::slice::from_ref(&track))
+            .await
+            .unwrap();
+        assert_eq!(found[0].id, track);
+        assert_eq!(found[0].name, "Synthetic track");
         assert_eq!(*f.calls.lock().unwrap(), ["/UserViews", "/Items"]);
-        let missing = shared
-            .mobile_track(session.identity("a1", "bb"))
+        assert!(state
+            .tracks_for_player(&[session.identity("a1", "bb")])
             .await
-            .unwrap_err();
-        assert_eq!(missing.code, "item_missing");
-        let denied = shared
-            .mobile_track(session.identity("b1", "aa"))
-            .await
-            .unwrap_err();
-        assert_eq!(denied.code, "access_denied");
-        assert!(shared.status().await.connected);
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            state
+                .tracks_for_player(&[session.identity("b1", "aa")])
+                .await
+                .unwrap_err()
+                .code,
+            "access_denied"
+        );
+        assert!(state.status().await.connected);
         task.abort();
     });
 }
@@ -1308,16 +1248,17 @@ fn mobile_track_metadata_requires_mobile_sharing_and_exact_music_membership() {
 #[test]
 fn id_lookup_cannot_graft_an_item_onto_an_authorized_library() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(true).await;
-        let session = state.session(true).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let outside = session.identity("a1", "cc");
-        assert_eq!(
-            state.mobile_track(outside.clone()).await.unwrap_err().code,
-            "item_missing"
-        );
+        assert!(state
+            .tracks_for_player(std::slice::from_ref(&outside))
+            .await
+            .unwrap()
+            .is_empty());
         for artwork in [false, true] {
             let rejected = state
-                .media(&outside, artwork, &HeaderMap::new(), true)
+                .media(&outside, artwork, &HeaderMap::new())
                 .await
                 .unwrap_err();
             assert_eq!(rejected.code, "item_missing");
@@ -1348,9 +1289,9 @@ fn id_lookup_cannot_graft_an_item_onto_an_authorized_library() {
         let older_server_track = session.identity("a1", "cd");
         assert_eq!(
             state
-                .mobile_track(older_server_track.clone())
+                .tracks_for_player(std::slice::from_ref(&older_server_track))
                 .await
-                .unwrap()
+                .unwrap()[0]
                 .id,
             older_server_track
         );
@@ -1376,12 +1317,10 @@ fn account_key_matches_existing_saved_track_ids() {
 #[test]
 fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(true).await;
-        let original_session = state.session(false).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let original_session = state.session().await.unwrap();
         let url = original_session.base.to_string();
-        let original = state.query(tracks("a1"), false).await.unwrap().items[0]
-            .id
-            .clone();
+        let original = state.query(tracks("a1")).await.unwrap().items[0].id.clone();
         let reference = JellyfinItemRef::parse(&original).unwrap();
         assert!(matches!(
             reference.binding,
@@ -1390,11 +1329,11 @@ fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
         for (scope, same_binding) in [(0, true), (1, false), (2, false), (3, false), (0, true)] {
             fixture.scope.store(scope, Ordering::SeqCst);
             state
-                .connect(url.clone(), "user".into(), "password".into(), true, true)
+                .connect(url.clone(), "user".into(), "password".into(), true)
                 .await
                 .unwrap();
-            let session = state.session(false).await.unwrap();
-            let result = state.query(tracks("a1"), false).await.unwrap();
+            let session = state.session().await.unwrap();
+            let result = state.query(tracks("a1")).await.unwrap();
             assert_eq!(result.items[0].id == original, same_binding);
             assert_eq!(session.parse_identity(&original).is_ok(), same_binding);
             assert_ne!(session.namespace, original_session.namespace);
@@ -1419,14 +1358,15 @@ fn legacy_credentials(session: &Session) -> String {
     let saved = saved.as_object_mut().unwrap();
     saved.remove("server_id");
     saved.remove("phone");
+    saved.insert("mobile".into(), true.into());
     serde_json::to_string(saved).unwrap()
 }
 
 #[test]
 fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(true).await;
-        let current = state.session(false).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let current = state.session().await.unwrap();
         let legacy = format!("jf_{}_a1_aa", current.namespace);
         let stable = current.identity("a1", "aa");
         state
@@ -1444,7 +1384,7 @@ fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
 
         let requested = [legacy.clone()];
         let (page, resolution) = tokio::join!(
-            restored.query(tracks("a1"), false),
+            restored.query(tracks("a1")),
             restored.desktop_tracks(&requested, |id, _| id.to_owned()),
         );
         assert_eq!(page.unwrap().items[0].id, stable);
@@ -1463,8 +1403,8 @@ fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
 #[test]
 fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
     tauri::async_runtime::block_on(async {
-        let (fixture_state, fixture, task) = fixture(true).await;
-        let old_session = fixture_state.session(false).await.unwrap();
+        let (fixture_state, fixture, task) = fixture().await;
+        let old_session = fixture_state.session().await.unwrap();
         let old_id = format!("jf_{}_a1_aa", old_session.namespace);
         let pool = crate::database::migrated_test_pool().await;
         let aliases = JellyfinAliases::persistent(pool.clone());
@@ -1472,12 +1412,10 @@ fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
         credentials.save(&legacy_credentials(&old_session)).unwrap();
         let upgraded = JellyfinState::with_credentials(credentials.clone(), aliases.clone());
         upgraded.restore().await.unwrap();
-        let original_source = upgraded.libraries(false).await.unwrap()[0]
-            .source_id
-            .clone();
+        let original_source = upgraded.libraries().await.unwrap()[0].source_id.clone();
         assert_eq!(
             upgraded
-                .session(false)
+                .session()
                 .await
                 .unwrap()
                 .parse_identity(&old_id)
@@ -1496,16 +1434,15 @@ fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
                     "user".into(),
                     "password".into(),
                     true,
-                    true,
                 )
                 .await
                 .unwrap();
-            let current = reconnected.libraries(false).await.unwrap();
+            let current = reconnected.libraries().await.unwrap();
             assert_eq!(current[0].source_id == original_source, allowed);
             let mut scoped_query = tracks("a1");
             scoped_query.source_id = Some(original_source.clone());
             let reads = fixture.calls.lock().unwrap().len();
-            let page = reconnected.query(scoped_query, false).await;
+            let page = reconnected.query(scoped_query).await;
             assert_eq!(page.is_ok(), allowed);
             if !allowed {
                 assert_eq!(fixture.calls.lock().unwrap().len(), reads);
@@ -1531,8 +1468,8 @@ fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
 #[test]
 fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(false).await;
-        let session = state.session(false).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let track = session.identity("a1", "aa");
         let another = session.identity("a1", "ab");
         let missing = session.identity("a1", "bb");
@@ -1577,32 +1514,26 @@ fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() 
 #[test]
 fn sharing_changes_survive_restart_without_another_login_or_a_wider_grant() {
     tauri::async_runtime::block_on(async {
-        let (state, upstream, task) = fixture(false).await;
-        let original = state.session(false).await.unwrap();
+        let (state, upstream, task) = fixture().await;
+        let original = state.session().await.unwrap();
         let initial = state.status().await;
-        assert!(!initial.mobile_enabled && !initial.phone_enabled);
+        assert!(!initial.phone_enabled);
         upstream.calls.lock().unwrap().clear();
-        let updated = state
-            .set_sharing(initial.generation, SharingTarget::Phone, true)
-            .await
-            .unwrap();
-        assert!(!updated.mobile_enabled && updated.phone_enabled);
-        assert!(state.session(true).await.is_err());
+        let updated = state.set_sharing(initial.generation, true).await.unwrap();
+        assert!(updated.phone_enabled);
+        let binding = state.transfer_account().await.unwrap().key;
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         let after = restored.status().await;
-        assert!(!after.mobile_enabled && after.phone_enabled);
-        let session = restored.session(false).await.unwrap();
+        assert!(after.phone_enabled);
+        assert_eq!(restored.transfer_account().await.unwrap().key, binding);
+        let session = restored.session().await.unwrap();
         assert_eq!(session.namespace, original.namespace);
         assert_eq!(session.device_id, original.device_id);
-        assert!(restored.libraries(true).await.is_err());
         assert!(upstream.calls.lock().unwrap().is_empty());
         let old = session.phone_access.unwrap();
-        restored
-            .set_sharing(after.generation, SharingTarget::Phone, false)
-            .await
-            .unwrap();
+        restored.set_sharing(after.generation, false).await.unwrap();
         assert!(old.is_cancelled());
         assert!(!session.cancel.is_cancelled());
         restored.disconnect().await.unwrap();
@@ -1612,65 +1543,16 @@ fn sharing_changes_survive_restart_without_another_login_or_a_wider_grant() {
                 "other".into(),
                 "password".into(),
                 true,
-                false,
             )
             .await
             .unwrap();
-        assert!(restored
-            .set_sharing(after.generation, SharingTarget::Web, true)
-            .await
-            .is_err());
-        assert!(restored.session(true).await.is_err());
-        task.abort();
-    });
-}
-
-#[test]
-fn revoking_web_access_ends_its_stream_and_keeps_desktop_and_phone_active() {
-    tauri::async_runtime::block_on(async {
-        let (state, _, task) = fixture(true).await;
-        let before = state.status().await;
-        assert!(!before.phone_enabled);
-        state
-            .set_sharing(before.generation, SharingTarget::Phone, true)
+        assert!(restored.set_sharing(after.generation, true).await.is_err());
+        assert!(!restored.status().await.phone_enabled);
+        restored
+            .set_sharing(restored.status().await.generation, true)
             .await
             .unwrap();
-        let desktop = state.session(false).await.unwrap();
-        let id = desktop.identity("a1", "aa");
-        let web = state.session(true).await.unwrap();
-        let stream = state
-            .media(&id, false, &HeaderMap::new(), true)
-            .await
-            .unwrap();
-        let local = state
-            .media(&id, false, &HeaderMap::new(), false)
-            .await
-            .unwrap();
-        let updated = state
-            .set_sharing(before.generation, SharingTarget::Web, false)
-            .await
-            .unwrap();
-        assert!(updated.phone_enabled && !updated.mobile_enabled);
-        assert!(!desktop.phone_access.unwrap().is_cancelled());
-        assert!(!desktop.cancel.is_cancelled());
-        assert!(web.cancel.is_cancelled());
-        assert!(state.finish(&web, Ok(())).await.is_err());
-        assert!(to_bytes(stream.into_body(), 100).await.unwrap().is_empty());
-        assert_eq!(
-            &to_bytes(local.into_body(), 100).await.unwrap()[..],
-            b"0123456789"
-        );
-        assert!(state.mobile_track(id.clone()).await.is_err());
-        assert!(state
-            .media(&id, false, &HeaderMap::new(), true)
-            .await
-            .is_err());
-        state
-            .set_sharing(before.generation, SharingTarget::Web, true)
-            .await
-            .unwrap();
-        assert!(web.cancel.is_cancelled());
-        assert!(state.mobile_track(id).await.is_ok());
+        assert_ne!(restored.transfer_account().await.unwrap().key, binding);
         task.abort();
     });
 }
@@ -1678,40 +1560,39 @@ fn revoking_web_access_ends_its_stream_and_keeps_desktop_and_phone_active() {
 #[test]
 fn storage_failure_never_publishes_or_claims_to_revoke_a_grant() {
     tauri::async_runtime::block_on(async {
-        let (mut state, _, task) = fixture(true).await;
-        let old = state.session(true).await.unwrap();
-        state.credentials = Arc::new(FailingCredentials);
-        let generation = state.status().await.generation;
-        for (target, enabled) in [(SharingTarget::Phone, true), (SharingTarget::Web, false)] {
+        for enabled in [true, false] {
+            let (mut state, _, task) = fixture().await;
+            let generation = state.status().await.generation;
+            state.set_sharing(generation, !enabled).await.unwrap();
+            let old = state.session().await.unwrap();
+            state.credentials = Arc::new(FailingCredentials);
             assert!(
-                matches!(state.set_sharing(generation, target, enabled).await, Err(error) if error.code == "credential_store")
+                matches!(state.set_sharing(generation,enabled).await,Err(error) if error.code=="credential_store")
             );
             let actual = state.status().await;
-            assert!(actual.connected && actual.mobile_enabled && !actual.phone_enabled);
+            assert!(actual.connected && actual.phone_enabled != enabled);
             assert!(!old.cancel.is_cancelled());
+            if let Some(grant) = old.phone_access {
+                assert!(!grant.is_cancelled());
+            }
+            task.abort();
         }
-        task.abort();
     });
 }
 
 #[test]
-fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
+fn restores_saved_token_identity_without_a_password() {
     tauri::async_runtime::block_on(async {
-        let (state, _, task) = fixture(true).await;
-        let id = state.query(tracks("a1"), false).await.unwrap().items[0]
-            .id
-            .clone();
+        let (state, _, task) = fixture().await;
+        let id = state.query(tracks("a1")).await.unwrap().items[0].id.clone();
         let saved = state.credentials.load().unwrap().unwrap();
         assert!(!saved.contains("synthetic-password"));
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         assert!(restored.status().await.connected);
-        assert!(restored.status().await.mobile_enabled);
-        assert_eq!(
-            restored.query(tracks("a1"), true).await.unwrap().items[0].id,
-            id
-        );
+        assert!(!restored.status().await.phone_enabled);
+        assert_eq!(restored.query(tracks("a1")).await.unwrap().items[0].id, id);
         restored.disconnect().await.unwrap();
         assert!(state.credentials.load().unwrap().is_none());
         let restarted =
@@ -1725,8 +1606,8 @@ fn restores_saved_token_identity_and_mobile_consent_without_a_password() {
 #[test]
 fn connection_probe_bypasses_cached_access_and_bounds_an_unresponsive_server() {
     tauri::async_runtime::block_on(async {
-        let (state, f, server) = fixture(false).await;
-        state.libraries(false).await.unwrap();
+        let (state, f, server) = fixture().await;
+        state.libraries().await.unwrap();
         f.calls.lock().unwrap().clear();
         state.check_connection().await.unwrap();
         assert_eq!(*f.calls.lock().unwrap(), vec!["/UserViews"]);
@@ -1755,37 +1636,27 @@ fn connection_probe_bypasses_cached_access_and_bounds_an_unresponsive_server() {
 #[test]
 fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(false).await;
+        let (state, f, task) = fixture().await;
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
-        assert!(!restored.status().await.mobile_enabled);
+        assert!(!restored.status().await.phone_enabled);
         f.expired.store(true, Ordering::SeqCst);
         assert_eq!(
-            restored
-                .query(tracks("a1"), false)
-                .await
-                .err()
-                .unwrap()
-                .code,
+            restored.query(tracks("a1")).await.err().unwrap().code,
             "expired"
         );
         assert!(state.credentials.load().unwrap().is_none());
         task.abort();
 
-        let (state, _, task) = fixture(false).await;
+        let (state, _, task) = fixture().await;
         task.abort();
         let _ = task.await;
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         assert_eq!(
-            restored
-                .query(tracks("a1"), false)
-                .await
-                .err()
-                .unwrap()
-                .code,
+            restored.query(tracks("a1")).await.err().unwrap().code,
             "unavailable"
         );
         assert!(restored.status().await.connected);
@@ -1843,7 +1714,7 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
             device_id: None,
             base: "http://127.0.0.1:8096/".to_owned(),
             allow_http: true,
-            mobile: true,
+            _legacy_web: true,
             phone: false,
             namespace: "aa10aa10aa10aa10".to_owned(),
             server_id: None,
@@ -1903,7 +1774,7 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
             assert_eq!(restore.await.unwrap().is_err(), warned);
             let status = status.await.unwrap();
             assert_eq!(status.connected, connected);
-            assert_eq!(status.mobile_enabled, connected);
+            assert!(!status.phone_enabled);
             assert_eq!(status.warning.is_some(), warned);
         }
     });
@@ -1945,7 +1816,7 @@ impl CredentialStore for LockedCredentials {
 #[test]
 fn failed_credential_deletion_keeps_sign_out_retryable_and_truthful() {
     tauri::async_runtime::block_on(async {
-        let (original, _, task) = fixture(false).await;
+        let (original, _, task) = fixture().await;
         let store = Arc::new(LockedCredentials {
             inner: MemoryCredentials::default(),
             locked: AtomicBool::new(true),
@@ -1972,8 +1843,8 @@ fn failed_credential_deletion_keeps_sign_out_retryable_and_truthful() {
 #[test]
 fn secure_save_failure_does_not_claim_persistent_sign_in() {
     tauri::async_runtime::block_on(async {
-        let (fixture_state, _, task) = fixture(false).await;
-        let server = fixture_state.session(false).await.unwrap().base.to_string();
+        let (fixture_state, _, task) = fixture().await;
+        let server = fixture_state.session().await.unwrap().base.to_string();
         let state =
             JellyfinState::with_credentials(Arc::new(FailingCredentials), JellyfinAliases::empty());
         let error = state
@@ -1982,7 +1853,6 @@ fn secure_save_failure_does_not_claim_persistent_sign_in() {
                 "synthetic-user".into(),
                 "synthetic-password".into(),
                 true,
-                false,
             )
             .await
             .err()
@@ -1996,7 +1866,7 @@ fn secure_save_failure_does_not_claim_persistent_sign_in() {
 #[test]
 fn prefix_search_unions_artist_credits_and_titles_with_stable_page_boundaries() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(true).await;
+        let (state, fixture, task) = fixture().await;
         fixture.search_fixture.store(true, Ordering::SeqCst);
         for kind in ["tracks", "albums", "artists"] {
             let query = MusicQuery {
@@ -2009,18 +1879,15 @@ fn prefix_search_unions_artist_credits_and_titles_with_stable_page_boundaries() 
             } else {
                 &["Blue Hour", "Alina Verse", "Open Water", "Alina Verdict"]
             };
-            for mobile in [false, true] {
+            {
                 for limit in [1, 2, 3, 5] {
                     for offset in 0..=expected.len() + 1 {
                         let page = state
-                            .query(
-                                MusicQuery {
-                                    limit,
-                                    offset: offset as u32,
-                                    ..query.clone()
-                                },
-                                mobile,
-                            )
+                            .query(MusicQuery {
+                                limit,
+                                offset: offset as u32,
+                                ..query.clone()
+                            })
                             .await
                             .unwrap();
                         let names = page
@@ -2038,13 +1905,10 @@ fn prefix_search_unions_artist_credits_and_titles_with_stable_page_boundaries() 
         }
         let reads = fixture.calls.lock().unwrap().len();
         let error = state
-            .query(
-                MusicQuery {
-                    search: "Alina Ver".into(),
-                    ..tracks("b1")
-                },
-                false,
-            )
+            .query(MusicQuery {
+                search: "Alina Ver".into(),
+                ..tracks("b1")
+            })
             .await
             .err()
             .unwrap();
@@ -2057,13 +1921,13 @@ fn prefix_search_unions_artist_credits_and_titles_with_stable_page_boundaries() 
 #[test]
 fn music_only_browse_search_range_stream_and_disconnect() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(true).await;
-        let roots = state.libraries(true).await.unwrap();
+        let (state, f, task) = fixture().await;
+        let roots = state.libraries().await.unwrap();
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0].id, "a1");
         let mut query = tracks("a1");
         query.search = "Synthetic".into();
-        let page = state.query(query, true).await.unwrap();
+        let page = state.query(query).await.unwrap();
         assert_eq!(page.items[0].duration, "2:00");
         assert!(!serde_json::to_string(&page)
             .unwrap()
@@ -2071,7 +1935,7 @@ fn music_only_browse_search_range_stream_and_disconnect() {
         let id = &page.items[0].id;
         let mut headers = HeaderMap::new();
         headers.insert("range", "bytes=0-3".parse().unwrap());
-        let response = state.media(id, false, &headers, true).await.unwrap();
+        let response = state.media(id, false, &headers).await.unwrap();
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(response.headers()["cache-control"], "no-store");
         assert_eq!(
@@ -2080,10 +1944,7 @@ fn music_only_browse_search_range_stream_and_disconnect() {
                 .unwrap(),
             "0123"
         );
-        let response = state
-            .media(id, true, &HeaderMap::new(), true)
-            .await
-            .unwrap();
+        let response = state.media(id, true, &HeaderMap::new()).await.unwrap();
         assert_eq!(response.headers()["content-type"], "image/png");
         assert!(f
             .calls
@@ -2095,7 +1956,7 @@ fn music_only_browse_search_range_stream_and_disconnect() {
         assert!(!state.status().await.connected);
         assert_eq!(
             state
-                .media(id, false, &HeaderMap::new(), false)
+                .media(id, false, &HeaderMap::new())
                 .await
                 .err()
                 .unwrap()
@@ -2115,10 +1976,10 @@ fn music_only_browse_search_range_stream_and_disconnect() {
 #[test]
 fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() {
     tauri::async_runtime::block_on(async {
-        let (state, _, task) = fixture(false).await;
-        let session = state.session(false).await.unwrap();
+        let (state, _, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let id = session.identity("a1", "aa");
-        let track = state.query(tracks("a1"), false).await.unwrap();
+        let track = state.query(tracks("a1")).await.unwrap();
         let timeline = track.items[0].audio.as_ref().unwrap();
         assert!(timeline.transcodes);
         assert_eq!(timeline.duration_ms, 120_000);
@@ -2218,13 +2079,13 @@ fn desktop_time_seek_restarts_only_authorized_audio_at_an_in_bounds_timestamp() 
 #[test]
 fn mp4_aliases_use_original_audio_and_repair_old_catalog_timelines() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, server) = fixture(false).await;
+        let (state, fixture, server) = fixture().await;
         let container = "mov,mp4,m4a,3gp,3g2,mj2";
         *fixture.audio_container.lock().unwrap() = Some(container.into());
-        let session = state.session(false).await.unwrap();
+        let session = state.session().await.unwrap();
         let id = session.identity("a1", "aa");
         let item = state
-            .query(tracks("a1"), false)
+            .query(tracks("a1"))
             .await
             .unwrap()
             .items
@@ -2272,8 +2133,8 @@ fn mp4_aliases_use_original_audio_and_repair_old_catalog_timelines() {
 #[test]
 fn desktop_reload_uses_one_distinct_transcode_session_per_media_load() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(false).await;
-        let session = state.session(false).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let id = session.identity("a1", "aa");
         for (start_ms, stream_id) in [
             (None, "run-1"),
@@ -2321,13 +2182,13 @@ fn desktop_reload_uses_one_distinct_transcode_session_per_media_load() {
 #[test]
 fn artwork_uses_one_music_root_check_and_one_scoped_album_lookup() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(true).await;
-        let session = state.session(true).await.unwrap();
+        let (state, f, task) = fixture().await;
+        let session = state.session().await.unwrap();
         f.calls.lock().unwrap().clear();
         let album_id = session.identity("a1", "ab");
         assert_eq!(
             state
-                .media(&album_id, true, &HeaderMap::new(), true)
+                .media(&album_id, true, &HeaderMap::new())
                 .await
                 .unwrap()
                 .status(),
@@ -2342,7 +2203,7 @@ fn artwork_uses_one_music_root_check_and_one_scoped_album_lookup() {
         let track_id = session.identity("a1", "aa");
         assert_eq!(
             state
-                .media(&track_id, true, &HeaderMap::new(), true)
+                .media(&track_id, true, &HeaderMap::new())
                 .await
                 .unwrap()
                 .status(),
@@ -2356,7 +2217,7 @@ fn artwork_uses_one_music_root_check_and_one_scoped_album_lookup() {
         f.calls.lock().unwrap().clear();
         f.mixed.store(true, Ordering::SeqCst);
         assert!(state
-            .media(&album_id, true, &HeaderMap::new(), true)
+            .media(&album_id, true, &HeaderMap::new())
             .await
             .is_err());
         assert_eq!(*f.calls.lock().unwrap(), ["/UserViews", "/Items"]);
@@ -2367,7 +2228,7 @@ fn artwork_uses_one_music_root_check_and_one_scoped_album_lookup() {
 #[test]
 fn desktop_album_covers_reuse_catalog_authorization_and_cache_by_version() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(false).await;
+        let (state, f, task) = fixture().await;
         let mut albums = tracks("a1");
         albums.kind = "albums".into();
         let url = |id: &str, tag: Option<&str>| format!("{id}?v={}", tag.unwrap_or_default());
@@ -2425,8 +2286,8 @@ fn desktop_album_covers_reuse_catalog_authorization_and_cache_by_version() {
 #[test]
 fn a_cold_album_cover_must_match_its_version_before_entering_the_cache() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(false).await;
-        let s = state.session(false).await.unwrap();
+        let (state, f, task) = fixture().await;
+        let s = state.session().await.unwrap();
         let album = s.identity("a1", "ab");
         f.calls.lock().unwrap().clear();
         assert!(state.desktop_artwork(&album, Some("e2")).await.is_err());
@@ -2460,8 +2321,8 @@ fn a_cold_album_cover_must_match_its_version_before_entering_the_cache() {
 #[test]
 fn direct_collection_links_resolve_exact_albums_and_scoped_artist_credits() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(false).await;
-        let s = state.session(false).await.unwrap();
+        let (state, f, task) = fixture().await;
+        let s = state.session().await.unwrap();
         let artwork_url = |id: &str, _tag: Option<&str>| id.to_owned();
         let track = state
             .desktop_query(tracks("a1"), artwork_url)
@@ -2508,21 +2369,15 @@ fn direct_collection_links_resolve_exact_albums_and_scoped_artist_credits() {
 #[test]
 fn rejects_nonmusic_roots_items_and_forged_streams() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(false).await;
-        assert_eq!(
-            state.libraries(true).await.err().unwrap().code,
-            "disconnected"
-        );
+        let (state, f, task) = fixture().await;
         for root in ["b1", "c1", "d1", "../../outside"] {
-            assert!(state.query(tracks(root), false).await.is_err());
+            assert!(state.query(tracks(root)).await.is_err());
         }
         assert!(!f.calls.lock().unwrap().iter().any(|path| path == "/Items"));
-        let id = state.query(tracks("a1"), false).await.unwrap().items[0]
-            .id
-            .clone();
+        let id = state.query(tracks("a1")).await.unwrap().items[0].id.clone();
         let forged = id.replace("_aa", "_bb");
         assert!(state
-            .media(&forged, false, &HeaderMap::new(), false)
+            .media(&forged, false, &HeaderMap::new())
             .await
             .is_err());
         assert!(!f
@@ -2533,7 +2388,7 @@ fn rejects_nonmusic_roots_items_and_forged_streams() {
             .any(|path| path.starts_with("/Audio/")));
         f.mixed.store(true, Ordering::SeqCst);
         assert_eq!(
-            state.query(tracks("a1"), false).await.err().unwrap().code,
+            state.query(tracks("a1")).await.err().unwrap().code,
             "invalid_response"
         );
         task.abort();
@@ -2543,21 +2398,21 @@ fn rejects_nonmusic_roots_items_and_forged_streams() {
 #[test]
 fn expires_sessions_and_rejects_inflight_results_after_disconnect() {
     tauri::async_runtime::block_on(async {
-        let (state, f, task) = fixture(true).await;
-        let cancel = state.session(false).await.unwrap().cancel;
+        let (state, f, task) = fixture().await;
+        let cancel = state.session().await.unwrap().cancel;
         f.expired.store(true, Ordering::SeqCst);
         assert_eq!(
-            state.query(tracks("a1"), false).await.err().unwrap().code,
+            state.query(tracks("a1")).await.err().unwrap().code,
             "expired"
         );
         assert!(!state.status().await.connected);
         assert!(cancel.is_cancelled());
         task.abort();
-        let (state, _, task) = fixture(true).await;
+        let (state, _, task) = fixture().await;
         let concurrent = state.clone();
         let mut query = tracks("a1");
         query.search = "slow".into();
-        let pending = tokio::spawn(async move { concurrent.query(query, false).await });
+        let pending = tokio::spawn(async move { concurrent.query(query).await });
         tokio::time::sleep(Duration::from_millis(30)).await;
         state.disconnect().await.unwrap();
         assert_eq!(pending.await.unwrap().err().unwrap().code, "disconnected");
@@ -2568,8 +2423,8 @@ fn expires_sessions_and_rejects_inflight_results_after_disconnect() {
 #[test]
 fn saved_playlist_tracks_use_authorized_music_roots_and_keep_the_session_on_denial() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(false).await;
-        let session = state.session(false).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let track = session.identity("a1", "aa");
         let missing = session.identity("a1", "bb");
         let forbidden_root = session.identity("b1", "aa");
@@ -2606,8 +2461,8 @@ mod mixed_performance;
 #[test]
 fn legacy_device_binding_survives_upgrade_and_sign_out_without_reusing_track_namespaces() {
     tauri::async_runtime::block_on(async {
-        let (state, _, task) = fixture(true).await;
-        let first = state.session(false).await.unwrap();
+        let (state, _, task) = fixture().await;
+        let first = state.session().await.unwrap();
         let mut old: serde_json::Value =
             serde_json::from_str(&state.credentials.load().unwrap().unwrap()).unwrap();
         old.as_object_mut().unwrap().remove("device_id");
@@ -2625,10 +2480,7 @@ fn legacy_device_binding_survives_upgrade_and_sign_out_without_reusing_track_nam
         };
         let upgraded = reopen();
         upgraded.restore().await.unwrap();
-        assert_eq!(
-            upgraded.session(false).await.unwrap().device_id,
-            first.namespace
-        );
+        assert_eq!(upgraded.session().await.unwrap().device_id, first.namespace);
         upgraded.disconnect().await.unwrap();
         let restarted = reopen();
         restarted
@@ -2637,11 +2489,10 @@ fn legacy_device_binding_survives_upgrade_and_sign_out_without_reusing_track_nam
                 "user".into(),
                 "password".into(),
                 true,
-                true,
             )
             .await
             .unwrap();
-        let next = restarted.session(false).await.unwrap();
+        let next = restarted.session().await.unwrap();
         assert_eq!(next.device_id, first.namespace);
         assert_ne!(next.namespace, first.namespace);
         assert_ne!(
@@ -2653,16 +2504,13 @@ fn legacy_device_binding_survives_upgrade_and_sign_out_without_reusing_track_nam
 }
 
 #[test]
-fn reporting_ignores_mobile_streams_and_never_retargets_old_plays_after_disconnect() {
+fn reporting_ignores_unselected_streams_and_never_retargets_old_plays_after_disconnect() {
     tauri::async_runtime::block_on(async {
-        let (state, fixture, task) = fixture(true).await;
-        let session = state.session(false).await.unwrap();
+        let (state, fixture, task) = fixture().await;
+        let session = state.session().await.unwrap();
         let track = session.identity("a1", "aa");
         let mut reporter = reporting::Reporter::new(state.clone());
-        state
-            .media(&track, false, &HeaderMap::new(), true)
-            .await
-            .unwrap();
+        state.media(&track, false, &HeaderMap::new()).await.unwrap();
         reporter.playing(&track, 0);
         reporter.finish(false);
         reporter.drain().unwrap().await.unwrap();
@@ -2686,7 +2534,6 @@ fn reporting_ignores_mobile_streams_and_never_retargets_old_plays_after_disconne
                 session.base.to_string(),
                 "user".into(),
                 "password".into(),
-                true,
                 true,
             )
             .await
@@ -2717,7 +2564,6 @@ pub(crate) async fn companion_track(
         user,
         token: "synthetic".to_owned(),
         namespace: "a".repeat(16),
-        web_access: None,
         phone_access: shared.then(|| cancel.child_token()),
         client: http_client().unwrap(),
         cancel,
@@ -2726,6 +2572,16 @@ pub(crate) async fn companion_track(
         artwork: Arc::default(),
         catalog_access: Arc::default(),
     };
+    let id = remember_companion_track(&session, track);
+    for next in track["upNext"].as_array().into_iter().flatten() {
+        remember_companion_track(&session, next);
+    }
+    state.connection.write().await.session = Some(session);
+    (state, id)
+}
+
+fn remember_companion_track(session: &Session, track: &serde_json::Value) -> String {
+    let source = &track["source"];
     let item = Item {
         id: source["itemId"].as_str().unwrap().to_owned(),
         kind: "Audio".into(),
@@ -2738,10 +2594,9 @@ pub(crate) async fn companion_track(
     session.desktop_streams.remember(reporting::Stream {
         id: id.clone(),
         direct: true,
-        metadata: Arc::new(music_item(&session, "a1", "tracks", item)),
+        metadata: Arc::new(music_item(session, "a1", "tracks", item)),
     });
-    state.connection.write().await.session = Some(session);
-    (state, id)
+    id
 }
 
 #[test]
@@ -2750,14 +2605,14 @@ fn listen_uses_selected_sources_exact_copies_and_real_history() {
     use serde_json::json;
 
     tauri::async_runtime::block_on(async {
-        let (mut state, fixture, upstream) = fixture(true).await;
+        let (mut state, fixture, upstream) = fixture().await;
         fixture.index_fixture.store(5, Ordering::SeqCst);
         let pool = crate::database::empty_test_pool().await;
         let library = LibraryState::from_pool(pool.clone());
         library.ensure_initialized().await.unwrap();
         seed_forest_album(&pool).await;
         state.catalog = Some(catalog::Catalog::new(library.clone()));
-        let session = state.session(true).await.unwrap();
+        let session = state.session().await.unwrap();
         let remote = session.source_id("a1");
         state.refresh_catalog().await.unwrap();
         let query = |sources: serde_json::Value,
@@ -2771,14 +2626,10 @@ fn listen_uses_selected_sources_exact_copies_and_real_history() {
             .unwrap()
         };
         let read = |q: GroupedQuery| async {
-            serde_json::to_value(library.grouped_catalog(&state, q, false).await.unwrap()).unwrap()
+            serde_json::to_value(library.grouped_catalog(&state, q).await.unwrap()).unwrap()
         };
         let both = json!(["local", remote]);
         let overview = json!({"kind":"overview","start":20260101,"end":20260131,"previousStart":20251201,"previousEnd":20251231});
-        assert!(library
-            .grouped_catalog(&state, query(both.clone(), overview.clone(), true), true)
-            .await
-            .is_err());
         assert_eq!(
             read(query(both.clone(), overview.clone(), true)).await["overview"]["days"],
             json!([])

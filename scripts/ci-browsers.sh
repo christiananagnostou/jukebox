@@ -8,13 +8,8 @@ docker pull "$image" --quiet &
 pull=$!
 
 npm ci --no-audit --no-fund
-if [[ "$1" == mobile ]]; then
-  npm run build.mobile
-  args=(-c playwright.mobile.config.ts)
-else
-  npm run build.desktop
-  args=(-c playwright.desktop.config.ts --fully-parallel --shard="$1" --workers=2)
-fi
+npm run build.desktop
+args=(-c playwright.desktop.config.ts --fully-parallel --shard="$1" --workers=2)
 wait "$pull"
 
 node_home="$(dirname "$(dirname "$(command -v node)")")"

@@ -159,7 +159,7 @@ impl JellyfinState {
         {
             return Err(JellyfinError::invalid());
         }
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         if let Some(id) = only {
             playlist_id(&session, id)?;
         }

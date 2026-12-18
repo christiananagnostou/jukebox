@@ -14,7 +14,6 @@ use tokio::sync::Mutex;
 use crate::jellyfin::{GroupCatalogAccess, JellyfinState, MusicItem};
 use crate::metadata::hash_string;
 use crate::playback_assets::PlaybackAssetServer;
-use crate::remote_access::RemoteTrackSummary;
 
 use super::music_identity::name_key;
 use super::query::SortDirection;
@@ -166,7 +165,6 @@ enum GroupedItem {
         track_count: usize,
         copies: Vec<Origin>,
         cover: Option<String>,
-        cover_track: Option<String>,
     },
     Tracks {
         id: String,
@@ -183,7 +181,6 @@ enum GroupedItem {
 enum TrackItem {
     Local(Box<TrackSummary>),
     Jellyfin(Box<MusicItem>),
-    Mobile(Box<RemoteTrackSummary>),
 }
 
 #[derive(Default)]
@@ -655,7 +652,6 @@ async fn load_tracks(
     connection: &mut SqliteConnection,
     index: &Index,
     selected: &[Selection],
-    mobile: bool,
 ) -> Result<HashMap<Row, TrackItem>, LibraryError> {
     let mut local_ids = Vec::new();
     let mut remote_ids = Vec::new();
@@ -683,11 +679,7 @@ async fn load_tracks(
             let item = track_from_row(&row)?;
             tracks.insert(
                 Row::Local(row.try_get(0).map_err(|_| LibraryError::database())?),
-                if mobile {
-                    TrackItem::Mobile(Box::new(RemoteTrackSummary::from(item)))
-                } else {
-                    TrackItem::Local(Box::new(item))
-                },
+                TrackItem::Local(Box::new(item)),
             );
         }
     }
@@ -746,7 +738,6 @@ impl LibraryState {
         &self,
         jellyfin: &JellyfinState,
         mut query: GroupedQuery,
-        mobile: bool,
     ) -> Result<Option<GroupedPage>, LibraryError> {
         if query.source_ids.len() > MAX_SOURCES
             || query.q.chars().count() > 256
@@ -757,7 +748,7 @@ impl LibraryState {
             return Err(invalid_query());
         }
         if let Some(request) = &query.listen {
-            if mobile || !request.valid(&query) {
+            if !request.valid(&query) {
                 return Err(invalid_query());
             }
             // A catalog revision alone does not capture listening history or ratings.
@@ -777,7 +768,7 @@ impl LibraryState {
         } else {
             tokio::time::timeout(
                 Duration::from_millis(750),
-                jellyfin.group_catalog_access(&remote, mobile),
+                jellyfin.group_catalog_access(&remote),
             )
             .await
             .ok()
@@ -837,7 +828,7 @@ impl LibraryState {
         let offset = (query.offset as usize).min(total);
         let selected = &ordered.rows[offset..(offset + query.limit as usize).min(total)];
         let mut tracks = if query.view == BrowseKind::Tracks {
-            load_tracks(&mut connection, index, selected, mobile).await?
+            load_tracks(&mut connection, index, selected).await?
         } else {
             HashMap::new()
         };
@@ -895,10 +886,7 @@ impl LibraryState {
                             &index.track_groups,
                         ),
                         copies: members(),
-                        cover: (!mobile)
-                            .then(|| track.map(|track| track.artwork.clone()))
-                            .flatten(),
-                        cover_track: track.map(|track| track.origin.id.clone()),
+                        cover: track.map(|track| track.artwork.clone()),
                     }
                 }
                 BrowseKind::Tracks => {
@@ -950,7 +938,7 @@ pub(crate) async fn query_grouped_catalog(
     known_revision: Option<i64>,
 ) -> Result<Option<GroupedPage>, LibraryError> {
     query.known_revision = known_revision;
-    let Some(mut page) = library.grouped_catalog(&jellyfin, query, false).await? else {
+    let Some(mut page) = library.grouped_catalog(&jellyfin, query).await? else {
         return Ok(None);
     };
     for item in &mut page.items {

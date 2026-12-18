@@ -161,7 +161,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       window.Audio = new Proxy(window.Audio, {
         construct(Audio, args: [string?]) {
           const element = new Audio(...args)
-          ;(window as FixtureWindow).fixtureAudio = element
+          ;(window as FixtureWindow).fixtureAudio ??= element
           return element
         },
       })
@@ -187,7 +187,6 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const jellyfinStatus = () => ({
       connected,
       generation: 1,
-      mobileEnabled: localStorage.getItem('fixture-share-web') === 'true',
       phoneEnabled: localStorage.getItem('fixture-share-phone') === 'true',
     })
     let catalogRevision = 0
@@ -373,7 +372,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
     let serving = false
     let pairingId: string | null = null
-    let devices: { id: string; name: string }[] = []
+    let devices: { id: string; name: string; playHere: boolean }[] = []
     let fixtureRoot = { id: 1, path: '/music', enabled: true, watchStatus: 'watching' }
     const settingsKey = 'jukebox.fixture-settings'
     let settings = JSON.parse(
@@ -540,6 +539,22 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               .filter((id) => id === firstTrackId || id === secondTrackId)
               .map(providerTrack)
           }
+          case 'take_companion_audio':
+            switch (args.ticket) {
+              case 'preflight':
+                return { type: 'preload', trackId: secondTrackId, positionMs: 9500 }
+              case 'receive':
+                return {
+                  type: 'receiveTransfer',
+                  generation: 2,
+                  trackIds: [secondTrackId, firstTrackId, secondTrackId],
+                  positionMs: 11000,
+                  durationMs: 30000,
+                }
+              case 'release':
+                return { type: 'releaseTransfer', generation: 4, trackId: secondTrackId }
+            }
+            return null
           case 'get_playback_snapshot':
             if (options.holdQueueRestore) {
               options.holdQueueRestore = false
@@ -557,23 +572,28 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               playback.volumePercent = command.volumePercent
             }
             if (command.type === 'enqueue') playback.queue = [...playback.queue, ...(command.entries || [])]
-            if (command.type === 'replaceContext' && command.trackIds && command.startIndex !== undefined) {
+            if (command.type === 'releaseTransfer') {
+              playback.status = 'paused'
+              playback.positionMs = command.positionMs
+            }
+            if (command.type === 'replaceContext' || command.type === 'receiveTransfer') {
+              const startIndex = command.type === 'receiveTransfer' ? 0 : command.startIndex
               rollback = structuredClone(playback)
               playback.error = null
               const trackIds = command.trackIds
-              const trackId = trackIds[command.startIndex]
+              const trackId = trackIds[startIndex]
               playback.context = {
                 epoch: playback.revision + 1,
-                cursor: command.startIndex,
+                cursor: startIndex,
                 trackIds,
                 order: trackIds.map((_, index) => index),
               }
-              playback.current = { contextIndex: command.startIndex, trackId }
-              playback.positionMs = 0
-              playback.durationMs = 0
+              playback.current = { contextIndex: startIndex, trackId }
+              playback.durationMs = command.type === 'receiveTransfer' ? command.durationMs : 0
+              playback.positionMs = command.type === 'receiveTransfer' ? command.positionMs : 0
+              if (command.type === 'receiveTransfer') playback.queue = []
               playback.status = 'playing'
               playback.transitionPending = true
-              playback.positionMs = 0
             }
             if (command.type === 'extendContext' && command.trackIds) {
               const length = playback.context.trackIds.length
@@ -1252,13 +1272,13 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'jellyfin_connect':
             connected = true
             localStorage.removeItem('jukebox.fixture-jellyfin-disconnected')
-            localStorage.setItem('fixture-share-web', String(args.mobile))
             localStorage.removeItem('fixture-share-phone')
             return jellyfinStatus()
           case 'jellyfin_set_sharing':
             if (options.failSharingSave) throw new Error('Unlock the credential store and try again.')
             if (!connected || args.generation !== 1) throw new Error('Account changed.')
-            localStorage.setItem('fixture-share-' + args.target, String(args.enabled))
+            localStorage.setItem('fixture-share-phone', String(args.enabled))
+            if (!args.enabled) devices.forEach((device) => (device.playHere = false))
             return jellyfinStatus()
           case 'jellyfin_disconnect':
             connected = false
@@ -1425,7 +1445,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               'fixture-pair',
               () => {
                 if (!pairingId) return
-                devices = [{ id: 'phone', name: 'iPhone' }]
+                devices = [{ id: 'phone', name: 'iPhone', playHere: false }]
                 pairingId = null
               },
               { once: true }
@@ -1435,7 +1455,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (args.id === pairingId) pairingId = null
             return
           case 'companion_status':
-            return { pendingId: pairingId, devices }
+            return { pendingId: pairingId, devices, canTransfer: jellyfinStatus().phoneEnabled }
+          case 'set_companion_transfers':
+            devices = devices.map((device) => (device.id === args.id ? { ...device, playHere: args.enabled } : device))
+            return
           case 'revoke_companion':
             devices = devices.filter((device) => device.id !== args.id)
             return
@@ -1555,4 +1578,22 @@ export function desktopAudioState(page: Page) {
     const audio = (window as FixtureWindow).fixtureAudio
     return audio && { src: audio.src, time: audio.currentTime, paused: audio.paused }
   })
+}
+
+export async function companionAudio(page: Page, ticket: 'preflight' | 'receive' | 'release') {
+  await page.evaluate((ticket) => (window as FixtureWindow).emitFixtureEvent('companion://audio', ticket), ticket)
+  await page.waitForFunction(
+    (ticket) =>
+      (window as FixtureWindow).jukeboxCalls.some(
+        (call) => call.command === 'finish_companion_audio' && call.args.ticket === ticket
+      ),
+    ticket
+  )
+  return page.evaluate(
+    (ticket) =>
+      (window as FixtureWindow).jukeboxCalls.find(
+        (call) => call.command === 'finish_companion_audio' && call.args.ticket === ticket
+      )!.args.positionMs as number | null,
+    ticket
+  )
 }

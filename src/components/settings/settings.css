@@ -88,8 +88,7 @@
 .settings-control-row,
 .settings-group-header,
 .settings-root-main,
-.settings-scan,
-.remote-address {
+.settings-scan {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -131,8 +130,7 @@
   margin-bottom: var(--space-8);
 }
 
-:is(.settings-root-main, .settings-scan, .settings-control-row, .settings-group-header, .remote-address)
-  > :first-child {
+:is(.settings-root-main, .settings-scan, .settings-control-row, .settings-group-header) > :first-child {
   min-width: 0;
   flex: 1;
 }
@@ -349,18 +347,8 @@ label.settings-control-row {
   box-shadow: 0 0 0 1.3px var(--app-accent);
 }
 
-.remote-overview .settings-action-row,
-.remote-address {
+.remote-overview .settings-action-row {
   margin-block: var(--space-7);
-}
-.remote-address code {
-  user-select: all;
-  overflow-wrap: anywhere;
-  color: var(--app-accent-strong);
-}
-.remote-address button {
-  width: 36px;
-  padding: 0;
 }
 .settings-section-content .import-drop-zone h2 {
   font-size: var(--type-heading);
@@ -473,9 +461,6 @@ label.settings-control-row {
   }
   .settings-select {
     padding-inline-start: var(--space-4);
-  }
-  .remote-address code {
-    font-size: var(--type-caption);
   }
 }
 .settings-control-group:has(h2:target) {

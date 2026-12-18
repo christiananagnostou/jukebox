@@ -5,8 +5,7 @@ import { pathToFileURL } from 'node:url'
 // of renames, even when GitHub's changed-files API would truncate the list.
 export function needsNative(paths) {
   return (
-    !paths.length ||
-    paths.some((path) => !/^(?:src\/.*\.(?:ts|tsx|js|css)|tests\/(?:desktop|mobile)\/.*|README\.md)$/.test(path))
+    !paths.length || paths.some((path) => !/^(?:src\/.*\.(?:ts|tsx|js|css)|tests\/desktop\/.*|README\.md)$/.test(path))
   )
 }
 

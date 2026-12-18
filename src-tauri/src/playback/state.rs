@@ -187,6 +187,16 @@ pub struct PlaybackPositionState {
     rename_all_fields = "camelCase"
 )]
 pub enum PlaybackCommand {
+    ReceiveTransfer {
+        generation: u64,
+        track_ids: Vec<String>,
+        position_ms: u64,
+        duration_ms: u64,
+    },
+    ReleaseTransfer {
+        generation: u64,
+        position_ms: u64,
+    },
     ReplaceContext {
         autoplay: bool,
         start_index: usize,
@@ -315,6 +325,7 @@ struct PlaybackRollback {
 #[derive(Default)]
 struct PlaybackMachine {
     structural_revision: u64,
+    generation: u64,
     occurrence: u64,
     reporter: Option<Reporter>,
     queue_undo: Option<Vec<QueueEntry>>,
@@ -426,6 +437,9 @@ impl PlaybackState {
                 .lock()
                 .map_err(|_| PlaybackCommandError::unavailable())?;
             let position = machine.observe_position(observation)?;
+            if discontinuity {
+                machine.generation = machine.generation.saturating_add(1);
+            }
             let paused = machine.snapshot.status == PlaybackStatus::Paused;
             if let Some(reporter) = machine.reporter.as_mut() {
                 reporter.observe(position.position_ms, paused, discontinuity);
@@ -467,7 +481,9 @@ impl PlaybackState {
                     history.started(sample);
                 }
             }
-            PlaybackCommand::Pause | PlaybackCommand::Seek { .. } => {
+            PlaybackCommand::Pause
+            | PlaybackCommand::ReleaseTransfer { .. }
+            | PlaybackCommand::Seek { .. } => {
                 if let Some(mut sample) = after.listening_sample() {
                     sample.playing = false;
                     history.observe(sample, true);
@@ -539,6 +555,16 @@ impl PlaybackState {
         let previous_track = previous.current.clone();
         let revision = previous.revision;
         let snapshot = machine.dispatch(request)?;
+        if revision != snapshot.revision
+            && !matches!(
+                command,
+                PlaybackCommand::SetVolume { .. }
+                    | PlaybackCommand::UpdateDuration { .. }
+                    | PlaybackCommand::DiscardQueueUndo
+            )
+        {
+            machine.generation = machine.generation.saturating_add(1);
+        }
         if !snapshot.transition_pending {
             let changed_track = previous_track != snapshot.current;
             let selected = changed_track
@@ -583,7 +609,7 @@ impl PlaybackSnapshot {
                     }
                 }
             }
-            Pause | Seek { .. } | Previous if !changed_track => {
+            Pause | ReleaseTransfer { .. } | Seek { .. } | Previous if !changed_track => {
                 reporter.observe(
                     self.position_ms,
                     self.status == PlaybackStatus::Paused,
@@ -634,7 +660,19 @@ impl PlaybackMachine {
         let previous = machine.snapshot.clone();
         let previous_queue_undo = machine.queue_undo.clone();
         let requires_confirmation = request.command.requires_transition_confirmation();
-        let replaces_context = matches!(request.command, PlaybackCommand::ReplaceContext { .. });
+        if let PlaybackCommand::ReceiveTransfer { generation, .. }
+        | PlaybackCommand::ReleaseTransfer { generation, .. } = &request.command
+        {
+            if *generation != machine.generation {
+                return Err(PlaybackCommandError::stale_context(
+                    machine.snapshot.revision,
+                ));
+            }
+        }
+        let replaces_context = matches!(
+            request.command,
+            PlaybackCommand::ReplaceContext { .. } | PlaybackCommand::ReceiveTransfer { .. }
+        );
         let is_queue_edit = request.command.is_queue_edit();
         let can_invalidate_queue_undo = request.command.can_invalidate_queue_undo();
         let mut next = previous.clone();
@@ -1106,6 +1144,44 @@ impl PlaybackSnapshot {
 
     fn apply(&mut self, command: PlaybackCommand) -> Result<bool, PlaybackCommandError> {
         match command {
+            PlaybackCommand::ReceiveTransfer {
+                track_ids,
+                position_ms,
+                duration_ms,
+                ..
+            } => {
+                if track_ids.is_empty()
+                    || track_ids.len() > 100
+                    || position_ms >= duration_ms
+                    || track_ids
+                        .iter()
+                        .any(|id| JellyfinItemRef::parse(id).is_none())
+                {
+                    return Err(PlaybackCommandError::invalid(
+                        self.revision,
+                        "Invalid transfer.",
+                    ));
+                }
+                // The sender already materialized the playing order, including repeats.
+                self.shuffle.enabled = false;
+                self.repeat_mode = RepeatMode::Off;
+                self.queue.clear();
+                self.replace_context(track_ids, 0, true)?;
+                self.duration_ms = duration_ms;
+                self.position_ms = position_ms;
+                Ok(true)
+            }
+            PlaybackCommand::ReleaseTransfer { position_ms, .. } => {
+                if self.current.is_none() || position_ms >= self.duration_ms {
+                    return Err(PlaybackCommandError::invalid(
+                        self.revision,
+                        "Invalid transfer position.",
+                    ));
+                }
+                self.status = PlaybackStatus::Paused;
+                self.position_ms = position_ms;
+                Ok(true)
+            }
             PlaybackCommand::ReplaceContext {
                 autoplay,
                 start_index,
@@ -1570,7 +1646,8 @@ impl PlaybackCommand {
     fn persists_immediately(&self) -> bool {
         matches!(
             self,
-            Self::ReplaceContext { .. }
+            Self::ReleaseTransfer { .. }
+                | Self::ReplaceContext { .. }
                 | Self::ExtendContext { .. }
                 | Self::Enqueue { .. }
                 | Self::RemoveQueueEntry { .. }
@@ -1593,7 +1670,11 @@ impl PlaybackCommand {
     fn requires_transition_confirmation(&self) -> bool {
         match self {
             Self::ReplaceContext { autoplay, .. } => *autoplay,
-            Self::Next | Self::Previous | Self::Ended | Self::MarkUnavailable { .. } => true,
+            Self::ReceiveTransfer { .. }
+            | Self::Next
+            | Self::Previous
+            | Self::Ended
+            | Self::MarkUnavailable { .. } => true,
             _ => false,
         }
     }
@@ -1623,7 +1704,8 @@ impl PlaybackCommand {
     fn can_invalidate_queue_undo(&self) -> bool {
         matches!(
             self,
-            Self::ReplaceContext { .. }
+            Self::ReceiveTransfer { .. }
+                | Self::ReplaceContext { .. }
                 | Self::Next
                 | Self::Previous
                 | Self::Ended
@@ -1738,8 +1820,8 @@ mod tests {
         };
         use PlaybackCommand::*;
         tauri::async_runtime::block_on(async {
-            let (remote, fixture, task) = fixture(false).await;
-            let track = remote.query(tracks("a1"), false).await.unwrap().items[0]
+            let (remote, fixture, task) = fixture().await;
+            let track = remote.query(tracks("a1")).await.unwrap().items[0]
                 .id
                 .clone();
             let state = PlaybackState::default();

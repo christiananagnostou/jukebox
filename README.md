@@ -8,7 +8,7 @@ Published installers are currently unsigned and lack notarization and automatic 
 
 Add music folders in **Settings → Library** or drop them into Jukebox. Clearing the index leaves the music files on disk.
 
-For Jellyfin, open **Settings → Library → Jellyfin** and enter your full server URL and account credentials. Use **All sources** above **Listen** to switch libraries. **Folders** shows music on this computer.
+For Jellyfin, open **Settings → Jellyfin** and enter your full server URL and account credentials. Use **All sources** above **Listen** to switch libraries. **Folders** shows music on this computer.
 
 Use HTTPS. Enable **Connection options → Allow HTTP** only on a trusted private network. HTTP exposes credentials and audio in transit. Jukebox stores the session token in the operating system's credential store and discards your password. **Disconnect** removes the saved session.
 
@@ -16,13 +16,13 @@ Use HTTPS. Enable **Connection options → Allow HTTP** only on a trusted privat
 
 Right-click a track or press **Shift+F10** on its title to queue it. The pencil in a track list header chooses columns. Drag a divider to resize or double-click to reset.
 
-## Listen on a phone
+## Pair an iPhone
 
-Connect both devices to the same Tailscale network. In Jukebox, choose **Remote listening → Start**, then scan the QR code on your phone. Keep Jukebox running while you listen. On iPhone, use **Share → Add to Home Screen** in Safari.
+Sign in to the same Jellyfin account in both apps and connect both devices to the same private Tailscale network. In **Remote listening**, choose **Start** if needed, then **Pair iPhone**. Scan the two-minute code in Jukebox for iPhone. Treat the pairing link like a password.
 
-Keep the URL private. To include Jellyfin, select **Listen on mobile** before signing in. Anyone who can reach the private player can then listen to that account's music. Only local tracks can be saved for offline listening.
+Pairing starts read-only. **Share Jellyfin playback** shows the current and upcoming Jellyfin tracks on paired phones. Turn on **Play Here** for a trusted phone to let it pause this computer or replace its queue and start playback. Choose the destination on your phone. Keep Jukebox open on your computer.
 
-Background and lock-screen playback on iPhone still need verification on a physical device.
+Each device streams from Jellyfin. Add local files to your Jellyfin library to play them across devices. The previous browser player and its offline downloads are no longer served.
 
 ## Build from source
 

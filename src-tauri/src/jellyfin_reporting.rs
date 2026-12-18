@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
 // Only an authorized Desktop audio request can supply a reporting target. Queue
-// references, cover lookups and independent mobile web streams never do.
+// references and cover lookups never do.
 #[derive(Default, Clone)]
 pub(super) struct DesktopStreams(Arc<Mutex<VecDeque<Stream>>>);
 
@@ -226,7 +226,90 @@ pub(crate) struct SharedTrack {
     pub cancelled: tokio_util::sync::CancellationToken,
 }
 
+pub(crate) struct TransferAccount {
+    pub key: String,
+    pub server_id: String,
+    pub user_id: String,
+    pub grant: tokio_util::sync::CancellationToken,
+    session: Session,
+}
+
+impl TransferAccount {
+    pub fn item_id<'a>(&self, id: &'a str) -> Option<&'a str> {
+        self.session.parse_identity(id).ok().map(|(_, item)| item)
+    }
+
+    // Resolve raw IDs against this account's actual music roots. Never accept
+    // a URL, library, or a desktop identifier supplied by the other device.
+    pub async fn resolve(&self, ids: &[&str]) -> Option<(Vec<String>, u64)> {
+        let session = &self.session;
+        let mut found = std::collections::HashMap::new();
+        if let Ok(streams) = session.desktop_streams.0.lock() {
+            for stream in streams.iter() {
+                if let Some(item) = self.item_id(&stream.id) {
+                    found.insert(
+                        item.to_owned(),
+                        (
+                            stream.id.clone(),
+                            stream.metadata.audio.as_ref().map_or(0, |a| a.duration_ms),
+                        ),
+                    );
+                }
+            }
+        }
+        let missing: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| !found.contains_key(*id))
+            .collect();
+        if !missing.is_empty() {
+            let roots = JellyfinState::music_roots(session).await.ok()?;
+            let roots: Vec<_> = roots.iter().map(String::as_str).collect();
+            let tracks = JellyfinState::library_items_by_id::<super::Item>(
+                session, &roots, missing, "Audio", false,
+            )
+            .await
+            .ok()?;
+            for (root, item) in tracks {
+                let track_id = session.identity(&root, &item.id);
+                found.insert(
+                    item.id,
+                    (track_id, item.run_time_ticks.unwrap_or_default() / 10_000),
+                );
+            }
+        }
+        let duration = found.get(*ids.first()?)?.1;
+        let order = ids
+            .iter()
+            .map(|id| Some(found.get(*id)?.0.clone()))
+            .collect::<Option<Vec<_>>>()?;
+        Some((order, duration))
+    }
+}
+
 impl JellyfinState {
+    pub(crate) async fn transfer_account(&self) -> Option<TransferAccount> {
+        let session = self.connection.read().await.session.clone()?;
+        let super::AccountIdentity::Verified(account) = &session.identity else {
+            return None;
+        };
+        let grant = session.phone_access.clone()?;
+        if grant.is_cancelled() {
+            return None;
+        }
+        // Restoring this sign-in keeps the grant. Reconnecting, even as the
+        // same user, issues a new namespace and requires fresh phone consent.
+        use sha2::{Digest, Sha256};
+        let binding = Sha256::digest(format!("{}:{}", account.key, session.namespace));
+        Some(TransferAccount {
+            key: hex::encode(&binding[..16]),
+            server_id: account.server_id.clone(),
+            user_id: session.user.clone(),
+            grant,
+            session,
+        })
+    }
+
     // Polling the companion must never trigger sign-in, a catalog refresh or a
     // request to Jellyfin. Only use authorized streams or a currently leased index.
     pub(crate) async fn shared_track(&self, id: &str) -> Option<SharedTrack> {
@@ -274,10 +357,8 @@ mod tests {
     #[test]
     fn periodic_progress_is_bounded_and_failures_stop_only_the_current_play() {
         tauri::async_runtime::block_on(async {
-            let (state, fixture, task) = fixture(false).await;
-            let track = state.query(tracks("a1"), false).await.unwrap().items[0]
-                .id
-                .clone();
+            let (state, fixture, task) = fixture().await;
+            let track = state.query(tracks("a1")).await.unwrap().items[0].id.clone();
             state
                 .desktop_audio(
                     &track,

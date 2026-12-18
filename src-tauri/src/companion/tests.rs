@@ -243,20 +243,14 @@ fn contract_uses_occurrences_and_committed_queue_revisions_only() {
 }
 
 #[test]
-fn phone_access_is_independent_of_browser_access_and_can_be_revoked_live() {
-    use crate::jellyfin::SharingTarget;
+fn phone_access_is_opt_in_and_can_be_revoked_live() {
     block_on(async {
         let (state, _) = fixture(false, true).await;
         let generation = state.jellyfin.status().await.generation;
-        let set = |target, enabled| state.jellyfin.set_sharing(generation, target, enabled);
         assert_eq!(read(&state).await, contract()["stopped"]);
-        set(SharingTarget::Web, true).await.unwrap();
-        assert_eq!(read(&state).await, contract()["stopped"]);
-        set(SharingTarget::Web, false).await.unwrap();
-        set(SharingTarget::Phone, true).await.unwrap();
+        state.jellyfin.set_sharing(generation, true).await.unwrap();
         assert_eq!(read(&state).await["current"]["title"], "Night Ferry");
-        assert!(!state.jellyfin.status().await.mobile_enabled);
-        set(SharingTarget::Phone, false).await.unwrap();
+        state.jellyfin.set_sharing(generation, false).await.unwrap();
         assert_eq!(read(&state).await, contract()["stopped"]);
     });
 }
@@ -424,4 +418,61 @@ fn empty_and_oversize_music_tags_cannot_break_the_phone_decoder() {
         assert_eq!(local["artist"].as_str().unwrap().len(), 2046);
         assert!(!body.to_string().contains("audio.flac"));
     });
+}
+
+#[test]
+fn old_web_player_can_only_update_to_a_retirement_worker() {
+    block_on(async {
+        let (state, _) = fixture(true, true).await;
+        let response = state
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/javascript; charset=utf-8"
+        );
+        let bytes = to_bytes(response.into_body(), 2048).await.unwrap();
+        let worker = std::str::from_utf8(&bytes).unwrap();
+        assert!(worker.contains("registration.unregister()"));
+        assert!(!worker.contains("fetch"));
+    });
+}
+
+#[test]
+fn private_listener_never_serves_a_web_player_catalog_or_audio() {
+    block_on(async {
+        let (state, _) = fixture(true, true).await;
+        for path in [
+            "/",
+            "/app.css",
+            "/manifest.webmanifest",
+            "/api/tracks",
+            "/api/artwork",
+            "/api/albums",
+            "/api/artists",
+            "/api/catalog/groups",
+            "/api/catalog/search",
+            "/api/tracks/local-id/stream",
+            "/api/jellyfin/libraries",
+            "/api/jellyfin/items",
+            "/api/jellyfin/example/stream",
+        ] {
+            let response = state
+                .router()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(call(&state, "GET", "").await.0, StatusCode::UNAUTHORIZED);
+    })
 }

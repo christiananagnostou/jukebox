@@ -47,6 +47,7 @@ mod diagnostics;
 mod import_paths;
 mod jellyfin;
 mod library;
+mod media_range;
 mod metadata;
 mod music_source;
 mod playback;
@@ -129,7 +130,8 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             let playback = PlaybackState::new(library.pool(), Some(app.handle().clone()));
             app.manage(
                 companion::Companion::new(library.clone(), jellyfin.clone(), playback.reader())
-                    .map_err(std::io::Error::other)?,
+                    .map_err(std::io::Error::other)?
+                    .with_renderer(app.handle().clone()),
             );
             app.manage(playback);
             tauri::async_runtime::spawn(async move {
@@ -222,6 +224,9 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             companion::cancel_companion_pairing,
             companion::companion_status,
             companion::revoke_companion,
+            companion::transfer::set_companion_transfers,
+            companion::transfer::take_companion_audio,
+            companion::transfer::finish_companion_audio,
             jellyfin::jellyfin_connect,
             jellyfin::jellyfin_set_sharing,
             jellyfin::jellyfin_disconnect,

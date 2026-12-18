@@ -4,6 +4,7 @@ import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/model'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
 import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
+import { bindCompanionAudio, preflightAudio, type CompanionAudio } from '~/services/companion-audio'
 import {
   EQUALIZER_STORAGE_KEY,
   equalizerPreset,
@@ -112,6 +113,7 @@ type PlaybackContinuation = {
 }
 
 export interface PlaybackController {
+  transfer(action: CompanionAudio, signal: AbortSignal): Promise<number>
   clearUpcoming(): Promise<void>
   clearPlayback(): Promise<void>
   dispose(): void
@@ -496,7 +498,7 @@ export function createPlaybackController(
 
     let source: string | undefined
     try {
-      if (transport.loadedSongId !== song.id) {
+      if (command.type === 'receiveTransfer' || transport.loadedSongId !== song.id) {
         source = selection?.url ?? (await waitForIntent(resolveSource(song), signal))
       }
     } catch (error) {
@@ -519,7 +521,11 @@ export function createPlaybackController(
       mediaChanged = true
       const position = snapshot.positionMs / 1000
       if (source !== undefined) {
-        loadMedia({ url: source, id: song.id, audio: song.jellyfinAudio }, position)
+        loadMedia(
+          { url: source, id: song.id, audio: song.jellyfinAudio },
+          position,
+          command.type === 'receiveTransfer' && position > 0
+        )
       } else if (
         loadedMedia &&
         ((loadedMedia.origin !== undefined && position < loadedMedia.origin) ||
@@ -779,7 +785,7 @@ export function createPlaybackController(
       }
     }
     if (
-      command.type === 'replaceContext' &&
+      (command.type === 'replaceContext' || command.type === 'receiveTransfer') &&
       snapshot.context.epoch &&
       mirroredSnapshot?.context.epoch === snapshot.context.epoch
     ) {
@@ -1067,6 +1073,61 @@ export function createPlaybackController(
     playByTransport({ type: 'recoverRemote', position: Math.min(Math.max(0, position), duration), duration })
 
   return {
+    transfer: async (action, signal) => {
+      signal.throwIfAborted()
+      const failed = () => new Error('Playback changed during transfer')
+      if (disposed || intent || transition.state !== 'idle') throw failed()
+      if (action.type === 'releaseTransfer') {
+        const current = mirroredSnapshot
+        if (!current || current.current?.trackId !== action.trackId) throw failed()
+        const loaded = isCommittedMedia()
+        if (!loaded && current.status === 'playing') throw failed()
+        if (loaded) transport.pause()
+        const positionMs = loaded ? milliseconds(transport.currentTime) : current.positionMs
+        const paused = await bridge.dispatch({ type: 'releaseTransfer', generation: action.generation, positionMs })
+        mirrorSnapshot(paused)
+        return paused.positionMs
+      }
+      const trackId = action.type === 'preload' ? action.trackId : action.trackIds[0]
+      const generation = remoteGeneration
+      const { song } = await resolveSelectedTrack({ trackId }, signal)
+      if (!song || !song.jellyfinAudio?.durationMs || signal.aborted) throw failed()
+      const url = await waitForIntent(resolveSource(song), signal)
+      if (
+        !url ||
+        signal.aborted ||
+        generation !== remoteGeneration ||
+        disposed ||
+        intent ||
+        transition.state !== 'idle'
+      )
+        throw failed()
+      if (action.type === 'preload') {
+        await preflightAudio(url, action.positionMs, signal)
+        return action.positionMs
+      }
+      const epoch = mirroredSnapshot?.context.epoch
+      await withIntent(async (local) => {
+        const combined = AbortSignal.any([signal, local])
+        await runTransition(action, combined, {
+          trackIds: action.trackIds,
+          index: 0,
+          song,
+          songs: [song],
+          remoteGeneration: generation,
+          url,
+        })
+        if (combined.aborted) throw failed()
+      })
+      if (
+        mirroredSnapshot?.context.epoch === epoch ||
+        mirroredSnapshot?.current?.trackId !== trackId ||
+        mirroredSnapshot.status !== 'playing' ||
+        !isCommittedMedia()
+      )
+        throw failed()
+      return milliseconds(transport.currentTime)
+    },
     clearUpcoming: async () => {
       await waitForTransition()
       await dispatchQueueEdit({ type: 'clearUpcoming' })
@@ -1456,6 +1517,7 @@ export function useAudioPlayer(store: Store) {
     )
     let disposed = false
     let unbindEvents = () => {}
+    let unbindCompanion = () => {}
     let unbindMediaActions = () => {}
     const unbindJellyfin = subscribeJellyfinSession((event) => {
       if (event === 'settled') playbackController.refreshVisibleMetadata()
@@ -1471,6 +1533,7 @@ export function useAudioPlayer(store: Store) {
       .then(() => {
         if (disposed) return
         unbindEvents = bindPlaybackEvents(store, transport, playbackController)
+        unbindCompanion = bindCompanionAudio(playbackController.transfer)
         if ('mediaSession' in navigator) {
           unbindMediaActions = bindPlaybackMediaActions(navigator.mediaSession, {
             next: () => playbackController.nextSong(),
@@ -1497,6 +1560,7 @@ export function useAudioPlayer(store: Store) {
       playbackController.dispose()
       controller.value = undefined
       unbindEvents()
+      unbindCompanion()
       unbindMediaActions()
       unbindJellyfin()
       transport.clear()

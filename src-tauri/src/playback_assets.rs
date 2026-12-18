@@ -1,7 +1,7 @@
 use crate::jellyfin::DesktopAudioRequest;
 use crate::library::LibraryState;
+use crate::media_range::{stream_file, ApiError};
 use crate::music_source::JellyfinItemRef;
-use crate::remote_access::{stream_file, ApiError};
 use crate::DiagnosticsState;
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header::RANGE;

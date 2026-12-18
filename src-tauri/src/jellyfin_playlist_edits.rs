@@ -146,7 +146,7 @@ impl JellyfinState {
         revision: &str,
         edit: PlaylistEdit,
     ) -> Result<(), JellyfinError> {
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let item = playlist_id(&session, id)?;
         // Serialize edits originating in this app, then re-read the server before committing.
         let _guard = self.playlist_edits.lock().await;
@@ -283,7 +283,7 @@ pub async fn get_jellyfin_playlist_edit_access(
     state: tauri::State<'_, JellyfinState>,
     id: String,
 ) -> Result<bool, JellyfinError> {
-    let session = state.session(false).await?;
+    let session = state.session().await?;
     let item = playlist_id(&session, &id)?;
     state.can_edit_playlist(&session, item).await
 }

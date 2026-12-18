@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8, mobile]
+        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -126,17 +126,14 @@ jobs:
           package-manager-cache: false
           cache-dependency-path: package-lock.json
       - name: Build assets alongside Rust setup
+        if: matrix.phase == 'bundle'
         shell: bash
         run: |
           # Run Tauri's production hook early. Fail if its definition changes.
-          script=build.mobile
-          if [ "${{ matrix.phase }}" = bundle ]; then
-            node -e "require('node:assert/strict').equal(require('./src-tauri/tauri.conf.json').build.beforeBuildCommand, 'npm run build')"
-            script=build
-          fi
+          node -e "require('node:assert/strict').equal(require('./src-tauri/tauri.conf.json').build.beforeBuildCommand, 'npm run build')"
           (
             status=0
-            npm ci && npm run "$script" || status=$?
+            npm ci && npm run build || status=$?
             echo "$status" > "$RUNNER_TEMP/npm.exit"
           ) </dev/null > "$RUNNER_TEMP/npm.log" 2>&1 &
       - name: Install pinned Rust toolchain
@@ -148,6 +145,7 @@ jobs:
           workspaces: |
             src-tauri -> target
       - name: Verify asset build
+        if: matrix.phase == 'bundle'
         shell: bash
         timeout-minutes: 5
         run: |
