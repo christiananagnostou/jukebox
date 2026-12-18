@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
 // Only an authorized Desktop audio request can supply a reporting target. Queue
-// references, cover lookups and independent mobile web streams never do.
+// references and cover lookups never do.
 #[derive(Default, Clone)]
 pub(super) struct DesktopStreams(Arc<Mutex<VecDeque<Stream>>>);
 
@@ -297,8 +297,12 @@ impl JellyfinState {
         if grant.is_cancelled() {
             return None;
         }
+        // Restoring this sign-in keeps the grant. Reconnecting, even as the
+        // same user, issues a new namespace and requires fresh phone consent.
+        use sha2::{Digest, Sha256};
+        let binding = Sha256::digest(format!("{}:{}", account.key, session.namespace));
         Some(TransferAccount {
-            key: account.key.clone(),
+            key: hex::encode(&binding[..16]),
             server_id: account.server_id.clone(),
             user_id: session.user.clone(),
             grant,
@@ -353,10 +357,8 @@ mod tests {
     #[test]
     fn periodic_progress_is_bounded_and_failures_stop_only_the_current_play() {
         tauri::async_runtime::block_on(async {
-            let (state, fixture, task) = fixture(false).await;
-            let track = state.query(tracks("a1"), false).await.unwrap().items[0]
-                .id
-                .clone();
+            let (state, fixture, task) = fixture().await;
+            let track = state.query(tracks("a1")).await.unwrap().items[0].id.clone();
             state
                 .desktop_audio(
                     &track,

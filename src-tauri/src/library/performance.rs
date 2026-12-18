@@ -53,7 +53,7 @@ fn grouped_100k_library_performance() {
                 let scope_cold = view == first_view && search.is_empty();
                 let start = Instant::now();
                 let first = library
-                    .grouped_catalog(&jellyfin, query.clone(), false)
+                    .grouped_catalog(&jellyfin, query.clone())
                     .await
                     .unwrap();
                 let first_page = start.elapsed();
@@ -77,7 +77,6 @@ fn grouped_100k_library_performance() {
                                 offset,
                                 ..query.clone()
                             },
-                            false,
                         )
                         .await
                         .unwrap();

@@ -47,6 +47,7 @@ mod diagnostics;
 mod import_paths;
 mod jellyfin;
 mod library;
+mod media_range;
 mod metadata;
 mod music_source;
 mod playback;

@@ -81,9 +81,8 @@ impl JellyfinState {
     pub(crate) async fn group_catalog_access(
         &self,
         selected: &[String],
-        mobile: bool,
     ) -> Result<GroupCatalogAccess, JellyfinError> {
-        let session = self.session(mobile).await?;
+        let session = self.session().await?;
         let available = self.catalog_libraries(&session, false).await?;
         let sources: Vec<_> = available
             .iter()
@@ -222,7 +221,6 @@ impl JellyfinState {
         &self,
         session: &Session,
         query: &MusicQuery,
-        desktop: bool,
     ) -> Result<MusicPage, JellyfinError> {
         let item_type = Self::query_item_type(query)?;
         let source = session.source_id(&query.library);
@@ -270,7 +268,7 @@ impl JellyfinState {
         // The live, scoped read remains usable while the first snapshot is built.
         self.finish(
             session,
-            Self::query_session(session, query, desktop, item_type).await,
+            Self::query_session(session, query, item_type).await,
         )
         .await
     }
@@ -279,7 +277,7 @@ impl JellyfinState {
         if self.catalog.is_none() {
             return;
         }
-        let Ok(session) = self.session(false).await else {
+        let Ok(session) = self.session().await else {
             return;
         };
         if session
@@ -302,7 +300,7 @@ impl JellyfinState {
     }
 
     pub(super) async fn catalog_status(&self) -> Result<CatalogStatus, JellyfinError> {
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let Some(catalog) = &self.catalog else {
             return Ok(CatalogStatus::default());
         };
@@ -324,7 +322,7 @@ impl JellyfinState {
     }
 
     pub(super) async fn refresh_catalog(&self) -> Result<CatalogStatus, JellyfinError> {
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         self.sync_catalog(&session, true).await?;
         self.catalog_status().await
     }

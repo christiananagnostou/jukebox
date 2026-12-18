@@ -92,7 +92,6 @@ struct Session {
     user: String,
     namespace: String,
     identity: AccountIdentity,
-    web_access: Option<CancellationToken>,
     phone_access: Option<CancellationToken>,
     client: Client,
     cancel: CancellationToken,
@@ -226,17 +225,9 @@ impl IntoResponse for JellyfinError {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionStatus {
     pub connected: bool,
-    pub mobile_enabled: bool,
     pub phone_enabled: bool,
     pub generation: u64,
     pub warning: Option<&'static str>,
-}
-
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
-pub enum SharingTarget {
-    Phone,
-    Web,
 }
 
 impl Connection {
@@ -244,7 +235,6 @@ impl Connection {
         let session = self.session.as_ref();
         ConnectionStatus {
             connected: session.is_some(),
-            mobile_enabled: session.is_some_and(|s| s.web_access.is_some()),
             phone_enabled: session.is_some_and(|s| s.phone_access.is_some()),
             generation: self.generation,
             warning: self.warning,
@@ -263,7 +253,9 @@ struct SavedSession {
     namespace: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_id: Option<String>,
-    mobile: bool,
+    // Retain the previous credential schema without restoring browser access.
+    #[serde(default, rename = "mobile", skip_serializing)]
+    _legacy_web: bool,
     #[serde(default)]
     phone: bool,
     allow_http: bool,
@@ -670,7 +662,7 @@ impl Session {
                 AccountIdentity::Verified(account) => Some(account.server_id.clone()),
                 AccountIdentity::Legacy(_) => None,
             },
-            mobile: self.web_access.is_some(),
+            _legacy_web: false,
             phone: self.phone_access.is_some(),
             allow_http: self.base.scheme() == "http",
         })
@@ -845,7 +837,6 @@ impl JellyfinState {
                     token: saved.token,
                     user: saved.user,
                     namespace: saved.namespace,
-                    web_access: saved.mobile.then(|| cancel.child_token()),
                     phone_access: saved.phone.then(|| cancel.child_token()),
                     client: http_client()?,
                     cancel,
@@ -901,7 +892,6 @@ impl JellyfinState {
     pub(crate) async fn set_sharing(
         &self,
         generation: u64,
-        target: SharingTarget,
         enabled: bool,
     ) -> Result<ConnectionStatus, JellyfinError> {
         let mut inner = self.connection.write().await;
@@ -912,10 +902,7 @@ impl JellyfinState {
             .session
             .clone()
             .ok_or_else(JellyfinError::disconnected)?;
-        let grant = match target {
-            SharingTarget::Web => &mut next.web_access,
-            SharingTarget::Phone => &mut next.phone_access,
-        };
+        let grant = &mut next.phone_access;
         if grant.is_some() == enabled {
             return Ok(inner.status());
         }
@@ -944,7 +931,7 @@ impl JellyfinState {
             .unwrap_or_else(|_| Err(JellyfinError::unavailable()));
         self.finish(&session, result).await.map(|_| ())
     }
-    async fn session(&self, mobile: bool) -> Result<Session, JellyfinError> {
+    async fn session(&self) -> Result<Session, JellyfinError> {
         let mut session = self
             .connection
             .read()
@@ -953,12 +940,6 @@ impl JellyfinState {
             .as_ref()
             .cloned()
             .ok_or_else(JellyfinError::disconnected)?;
-        if mobile {
-            session.cancel = session
-                .web_access
-                .clone()
-                .ok_or_else(JellyfinError::disconnected)?;
-        }
         if let AccountIdentity::Legacy(verification) = &session.identity {
             let verified = verification
                 .get_or_try_init(|| self.upgrade_legacy_identity(&session))
@@ -1009,7 +990,6 @@ impl JellyfinState {
         username: String,
         password: String,
         allow_http: bool,
-        mobile: bool,
     ) -> Result<ConnectionStatus, JellyfinError> {
         let base = server_url(&server, allow_http)?;
         if username.is_empty() || username.len() > 256 || password.len() > 4096 {
@@ -1073,7 +1053,6 @@ impl JellyfinState {
             token: auth.access_token,
             namespace,
             client,
-            web_access: mobile.then(|| cancel.child_token()),
             phone_access: None,
             cancel,
             device_id,
@@ -1145,8 +1124,8 @@ impl JellyfinState {
             .collect())
     }
 
-    pub async fn libraries(&self, mobile: bool) -> Result<Vec<MusicLibrary>, JellyfinError> {
-        let s = self.session(mobile).await?;
+    pub async fn libraries(&self) -> Result<Vec<MusicLibrary>, JellyfinError> {
+        let s = self.session().await?;
         if self.catalog.is_some() {
             let libraries = self.catalog_libraries(&s, false).await?;
             return self.finish(&s, Ok(libraries.to_vec())).await;
@@ -1367,7 +1346,6 @@ impl JellyfinState {
     async fn query_session(
         s: &Session,
         query: &MusicQuery,
-        desktop: bool,
         item_type: &str,
     ) -> Result<MusicPage, JellyfinError> {
         let query = MusicQuery {
@@ -1383,16 +1361,9 @@ impl JellyfinState {
             && query.artist.is_empty()
             && query.album.is_empty()
         {
-            Self::search_music_items(s, &query, desktop, item_type).await?
+            Self::search_music_items(s, &query, item_type).await?
         } else {
-            Self::browse_items(
-                s,
-                &query,
-                desktop,
-                item_type,
-                ArtistFilter::Include(&query.artist),
-            )
-            .await?
+            Self::browse_items(s, &query, item_type, ArtistFilter::Include(&query.artist)).await?
         };
         Ok(MusicPage {
             items: result
@@ -1409,7 +1380,6 @@ impl JellyfinState {
     async fn search_music_items(
         s: &Session,
         query: &MusicQuery,
-        desktop: bool,
         item_type: &str,
     ) -> Result<Items, JellyfinError> {
         let artist_query = MusicQuery {
@@ -1420,7 +1390,6 @@ impl JellyfinState {
         let matches = Self::browse_items(
             s,
             &artist_query,
-            false,
             "MusicArtist",
             ArtistFilter::Include(&query.artist),
         )
@@ -1432,14 +1401,8 @@ impl JellyfinState {
             .collect::<Vec<_>>()
             .join(",");
         if artist_ids.is_empty() {
-            return Self::browse_items(
-                s,
-                query,
-                desktop,
-                item_type,
-                ArtistFilter::Include(&query.artist),
-            )
-            .await;
+            return Self::browse_items(s, query, item_type, ArtistFilter::Include(&query.artist))
+                .await;
         }
 
         // The credit filter and its inverse partition the results, including titles that
@@ -1448,23 +1411,12 @@ impl JellyfinState {
             search: String::new(),
             ..query.clone()
         };
-        let credit_page = Self::browse_items(
-            s,
-            &by_credit,
-            desktop,
-            item_type,
-            ArtistFilter::Include(&artist_ids),
-        );
+        let credit_page =
+            Self::browse_items(s, &by_credit, item_type, ArtistFilter::Include(&artist_ids));
         let (mut credits, titles) = if query.offset == 0 {
             tokio::try_join!(
                 credit_page,
-                Self::browse_items(
-                    s,
-                    query,
-                    desktop,
-                    item_type,
-                    ArtistFilter::Exclude(&artist_ids)
-                )
+                Self::browse_items(s, query, item_type, ArtistFilter::Exclude(&artist_ids))
             )?
         } else {
             let credits = credit_page.await?;
@@ -1476,7 +1428,6 @@ impl JellyfinState {
             let titles = Self::browse_items(
                 s,
                 &title_query,
-                desktop,
                 item_type,
                 ArtistFilter::Exclude(&artist_ids),
             )
@@ -1496,7 +1447,6 @@ impl JellyfinState {
     async fn browse_items(
         s: &Session,
         query: &MusicQuery,
-        desktop: bool,
         item_type: &str,
         artists: ArtistFilter<'_>,
     ) -> Result<Items, JellyfinError> {
@@ -1507,7 +1457,7 @@ impl JellyfinState {
         };
         let mut request = primary_images(
             Self::library_request(s, &query.library, path, item_types)?,
-            desktop && item_type == "MusicAlbum",
+            item_type == "MusicAlbum",
         )
         .query(&[
             ("SearchTerm", query.search.as_str()),
@@ -1550,9 +1500,10 @@ impl JellyfinState {
         Ok(result)
     }
 
-    pub async fn query(&self, query: MusicQuery, mobile: bool) -> Result<MusicPage, JellyfinError> {
-        let s = self.session(mobile).await?;
-        self.query_catalog(&s, &query, false).await
+    #[cfg(test)]
+    pub(crate) async fn query(&self, query: MusicQuery) -> Result<MusicPage, JellyfinError> {
+        let s = self.session().await?;
+        self.query_catalog(&s, &query).await
     }
 
     async fn desktop_query(
@@ -1560,8 +1511,8 @@ impl JellyfinState {
         query: MusicQuery,
         artwork_url: impl Fn(&str, Option<&str>) -> String,
     ) -> Result<MusicPage, JellyfinError> {
-        let s = self.session(false).await?;
-        let mut page = self.query_catalog(&s, &query, true).await?;
+        let s = self.session().await?;
+        let mut page = self.query_catalog(&s, &query).await?;
         Self::set_artwork(&s, &mut page.items, page.revision.is_none(), artwork_url).await;
         Ok(page)
     }
@@ -1602,24 +1553,16 @@ impl JellyfinState {
         track_ids: &[String],
         artwork_url: impl Fn(&str, Option<&str>) -> String,
     ) -> Result<Vec<MusicItem>, JellyfinError> {
-        let mut tracks = self.tracks_for_player(track_ids, false).await?;
+        let mut tracks = self.tracks_for_player(track_ids).await?;
         for track in &mut tracks {
             track.artwork = Some(artwork_url(&track.id, None));
         }
         Ok(tracks)
     }
 
-    pub(crate) async fn mobile_track(&self, id: String) -> Result<MusicItem, JellyfinError> {
-        self.tracks_for_player(&[id], true)
-            .await?
-            .pop()
-            .ok_or_else(JellyfinError::missing)
-    }
-
     async fn tracks_for_player(
         &self,
         track_ids: &[String],
-        mobile: bool,
     ) -> Result<Vec<MusicItem>, JellyfinError> {
         if track_ids.len() > MAX_TRACK_LOOKUP {
             return Err(JellyfinError::new(
@@ -1630,7 +1573,7 @@ impl JellyfinState {
         let Some(first) = track_ids.first() else {
             return Ok(Vec::new());
         };
-        let session = self.session(mobile).await?;
+        let session = self.session().await?;
         let (library, _) = session.parse_identity(first)?;
         self.finish(&session, Self::require_music_root(&session, library).await)
             .await?;
@@ -1664,7 +1607,7 @@ impl JellyfinState {
     }
 
     pub(crate) async fn favorite_track_id(&self, id: &str) -> Result<String, JellyfinError> {
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let (root, item) = session.parse_identity(id)?;
         if !matches!(session.identity, AccountIdentity::Verified(_)) {
             return Err(JellyfinError::new(
@@ -1682,7 +1625,7 @@ impl JellyfinState {
         if track_ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let mut groups = std::collections::BTreeMap::<&str, Vec<String>>::new();
         for id in track_ids {
             let (root, _) = session.parse_identity(id)?;
@@ -1749,7 +1692,7 @@ impl JellyfinState {
         kind: &str,
         artwork_url: impl Fn(&str, Option<&str>) -> String,
     ) -> Result<MusicItem, JellyfinError> {
-        let s = self.session(false).await?;
+        let s = self.session().await?;
         let (library, item_id) = s.parse_identity(id)?;
         let catalog_kind = match kind {
             "album" => "albums",
@@ -1841,7 +1784,7 @@ impl JellyfinState {
         id: &str,
         version: Option<&str>,
     ) -> Result<Response, JellyfinError> {
-        let s = self.session(false).await?;
+        let s = self.session().await?;
         let (library, item_id) = s.parse_identity(id)?;
         if version.is_some_and(|tag| !valid_id(tag)) {
             return Err(JellyfinError::invalid());
@@ -1929,14 +1872,14 @@ impl JellyfinState {
             request
         })
     }
-    pub async fn media(
+    #[cfg(test)]
+    async fn media(
         &self,
         id: &str,
         artwork: bool,
         headers: &HeaderMap,
-        mobile: bool,
     ) -> Result<Response, JellyfinError> {
-        let s = self.session(mobile).await?;
+        let s = self.session().await?;
         let media = if artwork {
             MediaRequest::Artwork
         } else {
@@ -1960,7 +1903,7 @@ impl JellyfinState {
         }) {
             return Err(JellyfinError::invalid());
         }
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let response = self
             .media_for_session(&session, id, MediaRequest::Audio(request), headers)
             .await?;
@@ -2074,12 +2017,10 @@ impl JellyfinState {
             if body.is_empty() || s.cancel.is_cancelled() {
                 return Err(JellyfinError::unavailable());
             }
-            return Ok(crate::remote_access::stream_buffer(
-                body,
-                "audio/mpeg",
-                headers.get("range"),
-            )
-            .unwrap_or_else(IntoResponse::into_response));
+            return Ok(
+                crate::media_range::stream_buffer(body, "audio/mpeg", headers.get("range"))
+                    .unwrap_or_else(IntoResponse::into_response),
+            );
         }
         if !direct {
             if let Some(id) = stream_id {
@@ -2189,20 +2130,24 @@ pub async fn jellyfin_connect(
     username: String,
     password: String,
     allow_http: bool,
-    mobile: bool,
 ) -> Result<ConnectionStatus, JellyfinError> {
-    state
-        .connect(server, username, password, allow_http, mobile)
-        .await
+    state.connect(server, username, password, allow_http).await
 }
 #[tauri::command]
 pub async fn jellyfin_set_sharing(
     state: tauri::State<'_, JellyfinState>,
+    companion: tauri::State<'_, crate::companion::Companion>,
     generation: u64,
-    target: SharingTarget,
     enabled: bool,
 ) -> Result<ConnectionStatus, JellyfinError> {
-    state.set_sharing(generation, target, enabled).await
+    let status = state.set_sharing(generation, enabled).await?;
+    if !enabled {
+        companion
+            .revoke_transfers()
+            .await
+            .map_err(|message| JellyfinError::new("source_storage", message))?;
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -2225,7 +2170,7 @@ pub async fn jellyfin_status(
 pub async fn jellyfin_libraries(
     state: tauri::State<'_, JellyfinState>,
 ) -> Result<Vec<MusicLibrary>, JellyfinError> {
-    state.libraries(false).await
+    state.libraries().await
 }
 
 #[tauri::command]
@@ -2315,14 +2260,11 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let state = JellyfinState::default();
             assert!(!state.status().await.connected);
-            assert_eq!(
-                state.libraries(false).await.err().unwrap().code,
-                "disconnected"
-            );
+            assert_eq!(state.libraries().await.err().unwrap().code, "disconnected");
             state.disconnect().await.unwrap();
             assert_eq!(
                 state
-                    .media("jf_aa_bb_cc", false, &HeaderMap::new(), true)
+                    .media("jf_aa_bb_cc", false, &HeaderMap::new())
                     .await
                     .err()
                     .unwrap()

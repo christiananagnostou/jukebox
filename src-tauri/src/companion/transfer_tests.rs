@@ -40,7 +40,7 @@ async fn fixture() -> (Companion, Arc<PlaybackState>) {
         let ticket = ticket.to_owned();
         let audio = audio.clone();
         tokio::spawn(async move {
-            let Some(action) = renderer.take(&ticket).await else {
+            let Some(action) = renderer.take(&ticket, &audio.reader()).await else {
                 return;
             };
             let position = match action {
@@ -188,6 +188,58 @@ fn transfer_contract_is_device_bound_exactly_once_and_preserves_repeats() {
 }
 
 #[test]
+fn a_late_audio_ticket_cannot_touch_the_renderer_after_a_local_seek() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        let (_, generation, track) = state.playback.transfer_stamp().unwrap();
+        let (reply, _receiver) = oneshot::channel();
+        *state.transfers.audio.lock().await = Some(PendingAudio {
+            device: "phone".into(),
+            ticket: "queued".into(),
+            action: Some(AudioAction::ReleaseTransfer {
+                generation,
+                track_id: track.unwrap(),
+            }),
+            reply,
+            cancelled: CancellationToken::new(),
+        });
+        player.test_command(json!({"type":"seek","positionMs":16000}));
+        assert!(state
+            .transfers
+            .take("queued", &state.playback)
+            .await
+            .is_none());
+        assert_eq!(state.playback.preview("test").unwrap().position_ms, 16000);
+    });
+}
+
+#[test]
+fn outgoing_queue_stops_at_the_first_private_item_or_the_limit() {
+    block_on(async {
+        for count in [1, MAX_NEXT, MAX_NEXT + 1] {
+            let (state, player) = fixture().await;
+            let (token, _) = pair(&state, true).await;
+            let (_, _, track) = state.playback.transfer_stamp().unwrap();
+            let mut entries: Vec<_> = (0..count)
+                .map(|i| json!({"entryId":format!("item{i}"),"trackId":track}))
+                .collect();
+            entries.push(json!({"entryId":"local","trackId":"unshared-file"}));
+            player.test_command(json!({"type":"enqueue","entries":entries}));
+            let req = request(&state, &token, "toPhone").await;
+            let (status, receipt) =
+                call(&state, &token, "POST", "transfer/prepare", req.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(
+                receipt["nextItemIds"],
+                json!(vec![&req["source"]["itemId"]; count.min(MAX_NEXT)])
+            );
+            assert_eq!(receipt["hasMore"], true);
+            assert!(!receipt.to_string().contains("unshared-file"));
+        }
+    });
+}
+
+#[test]
 fn stale_forged_expired_cancelled_or_revoked_transfers_cannot_pause() {
     block_on(async {
         for case in [
@@ -227,11 +279,7 @@ fn stale_forged_expired_cancelled_or_revoked_transfers_cannot_pause() {
                     STALE
                 }
                 "account" => {
-                    state
-                        .jellyfin
-                        .set_sharing(0, crate::jellyfin::SharingTarget::Phone, false)
-                        .await
-                        .unwrap();
+                    state.jellyfin.set_sharing(0, false).await.unwrap();
                     DENIED
                 }
                 "device" => {

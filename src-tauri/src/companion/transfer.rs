@@ -229,6 +229,21 @@ impl Companion {
         Ok(Response { playback, transfer })
     }
 
+    pub(crate) async fn revoke_transfers(&self) -> std::result::Result<(), &'static str> {
+        self.library
+            .ensure_initialized()
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        sqlx::query(
+            "UPDATE companion_devices SET transfer_account=NULL WHERE transfer_account IS NOT NULL",
+        )
+        .execute(&self.library.pool())
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+        self.transfers.invalidate(None).await;
+        Ok(())
+    }
+
     async fn set_control(&self, id: &str, enabled: bool) -> std::result::Result<(), &'static str> {
         self.library
             .ensure_initialized()
@@ -260,7 +275,7 @@ impl Companion {
         Ok(())
     }
 
-    fn validate(&self, request: &Prepare, account: &TransferAccount) -> Result<()> {
+    async fn validate(&self, request: &Prepare, account: &TransferAccount) -> Result<()> {
         let Source::Jellyfin {
             server_id, user_id, ..
         } = &request.source;
@@ -277,11 +292,13 @@ impl Companion {
         {
             return Err(STALE);
         }
-        if track
-            .as_ref()
-            .is_some_and(|id| account.item_id(id).is_none())
-        {
-            return Err(DENIED);
+        if let Some(id) = track {
+            if account.item_id(&id).is_none() || self.jellyfin.shared_track(&id).await.is_none() {
+                return Err(DENIED);
+            }
+            if self.playback.transfer_stamp().map(|s| s.1) != Some(generation) {
+                return Err(STALE);
+            }
         }
         Ok(())
     }
@@ -292,7 +309,7 @@ impl Companion {
         account: &TransferAccount,
         request: Prepare,
     ) -> Result<Record> {
-        self.validate(&request, account)?;
+        self.validate(&request, account).await?;
         let Source::Jellyfin { item_id, .. } = &request.source;
         let mut receipt = Receipt {
             request_id: request.request_id.clone(),
@@ -317,10 +334,6 @@ impl Companion {
                     || account.item_id(current) != Some(item_id)
                 {
                     return Err(STALE);
-                }
-                let track = self.jellyfin.shared_track(current).await.ok_or(DENIED)?;
-                if track.identity.is_none() {
-                    return Err(DENIED);
                 }
                 receipt.position_ms = preview.position_ms;
                 if preview.duration_ms <= preview.position_ms {
@@ -369,7 +382,7 @@ impl Companion {
                 if position_ms >= duration {
                     return Err(UNPLAYABLE);
                 }
-                self.validate(&request, account)?;
+                self.validate(&request, account).await?;
                 self.transfers
                     .render(
                         &device,
@@ -385,7 +398,7 @@ impl Companion {
                 (tracks, duration)
             }
         };
-        self.validate(&request, account)?;
+        self.validate(&request, account).await?;
         Ok(Record {
             device,
             request,
@@ -449,14 +462,28 @@ impl Transfers {
         result
     }
 
-    async fn take(&self, ticket: &str) -> Option<AudioAction> {
-        self.audio
+    async fn take(
+        &self,
+        ticket: &str,
+        playback: &crate::playback::PlaybackReader,
+    ) -> Option<AudioAction> {
+        let action = self
+            .audio
             .lock()
             .await
             .as_mut()
             .filter(|p| p.ticket == ticket && !p.cancelled.is_cancelled() && !p.reply.is_closed())?
             .action
-            .take()
+            .take()?;
+        // A local command may have won while the ticket waited in the WebView.
+        // Reject it before the renderer can pause a newer selection.
+        match &action {
+            AudioAction::Preload { .. } => Some(action),
+            AudioAction::ReceiveTransfer { generation, .. }
+            | AudioAction::ReleaseTransfer { generation, .. } => {
+                (playback.transfer_stamp()?.1 == *generation).then_some(action)
+            }
+        }
     }
 
     async fn finish(&self, ticket: &str, position_ms: Option<u64>) {
@@ -571,7 +598,7 @@ async fn commit(
             }
             return Ok(Json(record.receipt.clone()));
         }
-        state.validate(&record.request, &account)?;
+        state.validate(&record.request, &account).await?;
         let generation = record.request.generation;
         let action = match (record.receipt.direction, request.position_ms) {
             (Direction::ToPhone, None) => AudioAction::ReleaseTransfer {
@@ -621,7 +648,7 @@ pub(crate) async fn take_companion_audio(
     state: tauri::State<'_, Companion>,
     ticket: String,
 ) -> std::result::Result<Option<AudioAction>, ()> {
-    Ok(state.transfers.take(&ticket).await)
+    Ok(state.transfers.take(&ticket, &state.playback).await)
 }
 #[tauri::command]
 pub(crate) async fn finish_companion_audio(

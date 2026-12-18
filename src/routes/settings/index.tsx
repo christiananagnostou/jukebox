@@ -19,7 +19,7 @@ const destinations = [
     icon: 'jellyfin',
     label: 'Jellyfin',
     href: '/settings/jellyfin/',
-    detail: 'Server sign-in, mobile sharing and search index',
+    detail: 'Server sign-in and search index',
   },
   {
     icon: 'listen',
@@ -32,7 +32,7 @@ const destinations = [
     icon: 'remote',
     label: 'Remote listening',
     href: '/remote/',
-    detail: 'Connect a phone or another device with Tailscale',
+    detail: 'Pair an iPhone and move Jellyfin playback between devices',
   },
   {
     icon: 'privacy',

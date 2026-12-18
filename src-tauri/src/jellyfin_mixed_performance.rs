@@ -159,7 +159,7 @@ async fn measure(
     };
     let start = Instant::now();
     let first = library
-        .grouped_catalog(jellyfin, query.clone(), false)
+        .grouped_catalog(jellyfin, query.clone())
         .await
         .unwrap();
     let first_time = start.elapsed();
@@ -171,7 +171,7 @@ async fn measure(
         query.offset = max_offset * i as u32 / (SAMPLES as u32 - 1);
         let start = Instant::now();
         let page = library
-            .grouped_catalog(jellyfin, query.clone(), false)
+            .grouped_catalog(jellyfin, query.clone())
             .await
             .unwrap();
         samples.push(start.elapsed());
@@ -187,8 +187,8 @@ async fn measure(
 }
 
 async fn mixed_catalog(per_source: usize, repetitions: usize) {
-    let (state, upstream, task) = fixture(false).await;
-    let session = state.session(false).await.unwrap();
+    let (state, upstream, task) = fixture().await;
+    let session = state.session().await.unwrap();
     let directory = tempfile::tempdir().unwrap();
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -236,7 +236,6 @@ async fn mixed_catalog(per_source: usize, repetitions: usize) {
                     view,
                     ..Default::default()
                 },
-                false,
             )
             .await
             .unwrap();

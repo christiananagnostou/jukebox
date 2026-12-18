@@ -274,16 +274,10 @@ async fn fixture() -> (
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let jellyfin = JellyfinState::default();
     jellyfin
-        .connect(
-            url,
-            "test-account".into(),
-            "test-password".into(),
-            true,
-            false,
-        )
+        .connect(url, "test-account".into(), "test-password".into(), true)
         .await
         .unwrap();
-    let session = jellyfin.session(false).await.unwrap();
+    let session = jellyfin.session().await.unwrap();
     (jellyfin, session, fixture, task)
 }
 
@@ -307,16 +301,10 @@ fn duplicate_playlist_edits_survive_a_fresh_client_at_every_reconnect_boundary()
                         state.disconnect().await.unwrap();
                         state = JellyfinState::default();
                         state
-                            .connect(
-                                url,
-                                "test-account".into(),
-                                "test-password".into(),
-                                true,
-                                false,
-                            )
+                            .connect(url, "test-account".into(), "test-password".into(), true)
                             .await
                             .unwrap();
-                        session = state.session(false).await.unwrap();
+                        session = state.session().await.unwrap();
                         assert_eq!(id(&session, "e7"), owned);
                     }
                     let detail = serde_json::to_value(

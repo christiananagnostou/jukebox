@@ -14,7 +14,7 @@ it('uses browser coverage for UI-only changes and fails closed on unknown or mix
     'src-tauri/src/lib.rs',
     'src-tauri/Cargo.lock',
     'src-tauri/tauri.conf.json',
-    'src-tauri/src/remote_access/sw.js',
+    'src-tauri/src/companion/transfer.rs',
     'package-lock.json',
     'scripts/build.mjs',
     'vite.config.ts',

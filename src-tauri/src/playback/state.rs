@@ -1820,8 +1820,8 @@ mod tests {
         };
         use PlaybackCommand::*;
         tauri::async_runtime::block_on(async {
-            let (remote, fixture, task) = fixture(false).await;
-            let track = remote.query(tracks("a1"), false).await.unwrap().items[0]
+            let (remote, fixture, task) = fixture().await;
+            let track = remote.query(tracks("a1")).await.unwrap().items[0]
                 .id
                 .clone();
             let state = PlaybackState::default();

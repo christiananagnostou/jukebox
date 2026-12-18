@@ -216,6 +216,17 @@ impl Companion {
 
     pub fn router(&self) -> Router {
         Router::new()
+            // Existing installations cache their shell first, even when the server
+            // returns 404. Let their next worker update retire that shell.
+            .route(
+                "/sw.js",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                        include_str!("companion/retire-web-player.js"),
+                    )
+                }),
+            )
             .route("/api/v1/pair", post(pair).delete(unpair))
             .route("/api/v1/playback", get(playback))
             .layer(DefaultBodyLimit::max(1024))

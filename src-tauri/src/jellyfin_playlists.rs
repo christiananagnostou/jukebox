@@ -470,7 +470,7 @@ impl JellyfinState {
         revision: &str,
         name: String,
     ) -> Result<PlaylistSummary, LibraryError> {
-        let session = self.session(false).await?;
+        let session = self.session().await?;
         let detail = self
             .playlist_detail(&session, id, TrackRead::VerifyForWrite)
             .await?;
@@ -546,7 +546,7 @@ pub async fn get_jellyfin_playlist(
     assets: tauri::State<'_, PlaybackAssetServer>,
     id: String,
 ) -> Result<JellyfinPlaylistDetail, JellyfinError> {
-    let session = state.session(false).await?;
+    let session = state.session().await?;
     let mut detail = state
         .playlist_detail(&session, &id, TrackRead::Metadata)
         .await?;
@@ -565,7 +565,7 @@ pub async fn get_jellyfin_playlist_page(
     if offset > MAX_CONTEXT_TRACKS || !(1..=MAX_LIST_PAGE as usize).contains(&limit) {
         return Err(JellyfinError::invalid());
     }
-    let session = state.session(false).await?;
+    let session = state.session().await?;
     let mut page = state.playlist_window(&session, &id, offset, limit).await?;
     let tracks = match &mut page {
         PlaylistRead::Complete { detail } => &mut detail.tracks,
@@ -585,7 +585,7 @@ pub async fn get_jellyfin_playlist_tracks(
     if track_ids.len() > MAX_LIST_PAGE as usize {
         return Err(JellyfinError::invalid());
     }
-    let session = state.session(false).await?;
+    let session = state.session().await?;
     playlist_id(&session, &id)?;
     let raw = track_ids
         .iter()

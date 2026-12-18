@@ -237,7 +237,7 @@ impl JellyfinState {
                 "The playlist search is out of range.",
             ));
         }
-        let session = timeout_at(deadline, self.session(false))
+        let session = timeout_at(deadline, self.session())
             .await
             .map_err(timed_out)??;
         let libraries = timeout_at(deadline, self.catalog_libraries(&session, query.refresh))

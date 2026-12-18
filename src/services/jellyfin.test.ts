@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { trackArtwork, streamUrl } from '../mobile/model'
 import { jellyfinError, jellyfinItemId, jellyfinSong } from './jellyfin'
 import {
   artistCredits,
@@ -30,9 +29,6 @@ describe('Jellyfin playback identity', () => {
     expect(song.date).toBe('2001')
     expect(song.path).toBe('')
     expect(song.title).toBe('Synthetic song')
-    expect(streamUrl(song)).toBe(`/api/jellyfin/${id}/stream`)
-    expect(trackArtwork(song)).toBe(`/api/jellyfin/${id}/artwork`)
-    expect(streamUrl({ ...song, id: 'local-1' })).toBe('/api/tracks/local-1/stream')
     const destination = trackMetadataDestinations(song).album!
     const href = libraryDestinationHref(destination)
     expect(href).toBe(`/albums/view/#id=${albumId}`)

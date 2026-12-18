@@ -26,7 +26,7 @@ async function buildDesktop() {
 
 const tasks = await Promise.allSettled([
   buildDesktop(),
-  ...(desktopOnly ? [] : [runScript('build.mobile'), runScript('build.types'), runScript('lint')]),
+  ...(desktopOnly ? [] : [runScript('build.types'), runScript('lint')]),
 ])
 const failure = tasks.find((task) => task.status === 'rejected')
 if (failure) throw failure.reason

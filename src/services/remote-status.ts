@@ -114,13 +114,13 @@ export function listeningStatus(
       title: 'Private listening is ready',
       action: 'stop',
       address: route.url,
-      help: 'Open this address on a device connected to the same Tailscale network.',
+      help: 'Keep Jukebox open and both devices on your Tailscale network.',
     }
   }
   return {
     title: 'Ready to connect',
     action: 'start',
-    help: 'Share your music with devices on your Tailscale network.',
+    help: 'Connect this computer to Jukebox for iPhone over Tailscale.',
   }
 }
 

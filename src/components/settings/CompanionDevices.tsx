@@ -1,21 +1,25 @@
-import { $, component$, Slot, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { $, component$, useStore, useVisibleTask$ } from '@builder.io/qwik'
 import { Link } from '@builder.io/qwik-city'
 
+import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
+import { jellyfinSetSharing, jellyfinStatus, type JellyfinStatus } from '~/services/jellyfin'
 import { invoke } from '~/services/native-command'
 import { getErrorMessage } from '~/utils/Errors'
 
 import { PairingCode } from './PairingCode'
 
 type Invitation = { id: string; uri: string }
-type Device = { id: string; name: string }
-type DeviceStatus = { devices: Device[]; pendingId: string | null }
+type Device = { id: string; name: string; playHere: boolean }
+type DeviceStatus = { canTransfer: boolean; devices: Device[]; pendingId: string | null }
 
 const cancel = (id: string) => invoke<void>('cancel_companion_pairing', { id })
 
 export const CompanionDevices = component$(({ address }: { address?: string }) => {
   const state = useStore({
     devices: [] as Device[],
+    session: undefined as JellyfinStatus | undefined,
+    canTransfer: false,
     invitation: undefined as Invitation | undefined,
     busy: false,
     message: '',
@@ -35,6 +39,7 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
         state.invitation = undefined
       }
       state.devices = status.devices
+      state.canTransfer = status.canTransfer
       state.error = ''
     } catch {
       state.error = 'Could not check paired devices.'
@@ -44,6 +49,13 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
   useVisibleTask$(
     ({ cleanup }) => {
       void refresh()
+      void jellyfinStatus()
+        .then((session) => {
+          if (!state.closed) state.session = session
+        })
+        .catch(() => {
+          if (!state.closed) state.error = 'Could not check Jellyfin. Open Jellyfin settings and try again.'
+        })
       cleanup(() => {
         state.closed = true
         if (state.invitation) void cancel(state.invitation.id).catch(() => undefined)
@@ -65,6 +77,23 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
       clearInterval(poll)
       clearTimeout(timeout)
     })
+  })
+
+  const changeAccess = $(async (device?: Device) => {
+    const session = state.session
+    if (!session?.connected || state.busy) return
+    state.busy = true
+    state.error = ''
+    state.message = ''
+    try {
+      if (device) await invoke('set_companion_transfers', { id: device.id, enabled: !device.playHere })
+      else state.session = await jellyfinSetSharing(session.generation, !session.phoneEnabled)
+      await refresh()
+    } catch (error) {
+      state.error = getErrorMessage(error) || 'Could not update access. Try again.'
+    } finally {
+      state.busy = false
+    }
   })
 
   const pair = $(async () => {
@@ -105,10 +134,10 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
 
   const invitation = state.invitation
   const available = address && new URL(address).pathname === '/'
-  if (!available && !state.devices.length && !state.error) return <Slot />
+
   return (
     <>
-      {invitation ? (
+      {invitation && (
         <section class="remote-overview" aria-label="Pair iPhone">
           <div>
             <h2>
@@ -146,24 +175,60 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
           </div>
           <PairingCode address={invitation.uri} />
         </section>
-      ) : (
-        <Slot />
       )}
       <section class="settings-control-group" aria-label="Paired devices">
+        {address && !available && (
+          <p class="settings-message" role="alert">
+            Pairing needs a dedicated HTTPS address. Your existing shared route was left in place.
+          </p>
+        )}
         {available && !invitation && (
           <div class="settings-control-row">
             <div>
-              <h2>Jukebox for iPhone</h2>
-              <p>See what’s playing and up to three upcoming tracks on your phone.</p>
-              <Link class="companion-sharing-link" href="/settings/jellyfin/#paired-iphones">
-                Manage Jellyfin sharing
-              </Link>
+              <h2>
+                <NavigationIcon name="phone" />
+                Jukebox for iPhone
+              </h2>
+              <p>Pair to see Now Playing. Enable Play Here for each phone you trust to control playback.</p>
             </div>
             <button class="workspace-secondary-action" type="button" onClick$={pair} disabled={state.busy}>
               Pair iPhone
             </button>
           </div>
         )}
+        <div class="settings-control-row">
+          <div>
+            <h2>
+              <NavigationIcon name="jellyfin" />
+              Share Jellyfin playback
+            </h2>
+            <p>
+              {!state.session?.connected
+                ? 'Sign in to the same Jellyfin account on both devices.'
+                : state.session.phoneEnabled && !state.canTransfer
+                  ? 'Reconnect in Jellyfin settings to verify this account for Play Here.'
+                  : 'Share Now Playing and upcoming tracks with paired iPhones.'}
+            </p>
+            <p>Local files stay on this computer. Add them to your Jellyfin library to play across devices.</p>
+            {state.session?.phoneEnabled && !state.canTransfer && (
+              <Link class="companion-sharing-link" href="/settings/jellyfin/">
+                Jellyfin settings
+              </Link>
+            )}
+          </div>
+          {state.session?.connected ? (
+            <Switch
+              label="Share Jellyfin playback"
+              checked={!!state.session.phoneEnabled}
+              busy={state.busy}
+              onToggle$={() => changeAccess()}
+            />
+          ) : (
+            <Link class="workspace-secondary-action" href="/settings/jellyfin/">
+              Jellyfin settings
+            </Link>
+          )}
+        </div>
         {state.devices.map((device) => (
           <div key={device.id} class="settings-control-row">
             <div>
@@ -171,17 +236,34 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
                 <NavigationIcon name="phone" />
                 {device.name}
               </h2>
-              <p>Paired · Read-only access</p>
+              <p>
+                {device.playHere
+                  ? 'Play Here enabled · Can move playback in either direction'
+                  : 'Paired · Read-only access'}
+              </p>
             </div>
-            <button
-              type="button"
-              class="workspace-secondary-action"
-              disabled={state.busy}
-              aria-label={`Remove ${device.name}`}
-              onClick$={() => remove(device.id, false)}
-            >
-              Remove
-            </button>
+            <div class="settings-action-row">
+              {state.canTransfer && (
+                <>
+                  <span>Play Here</span>
+                  <Switch
+                    label={'Play Here for ' + device.name}
+                    checked={device.playHere}
+                    busy={state.busy}
+                    onToggle$={() => changeAccess(device)}
+                  />
+                </>
+              )}
+              <button
+                type="button"
+                class="workspace-secondary-action"
+                disabled={state.busy}
+                aria-label={'Remove ' + device.name}
+                onClick$={() => remove(device.id, false)}
+              >
+                Remove
+              </button>
+            </div>
           </div>
         ))}
         {state.message && (

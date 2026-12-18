@@ -32,13 +32,7 @@ export function pairingCode(address: string) {
 export const PairingCode = component$(({ address }: { address: string }) => {
   const { size, corners, path, logoSize } = pairingCode(address)
   return (
-    <div
-      role="img"
-      class="pairing-code"
-      aria-label={
-        address.startsWith('jukebox:') ? 'Scan to pair Jukebox for iPhone' : 'Scan to open Jukebox on your phone'
-      }
-    >
+    <div role="img" class="pairing-code" aria-label="Scan to pair Jukebox for iPhone">
       <svg aria-hidden="true" viewBox={`0 0 ${size} ${size}`} fill="currentColor" stroke="currentColor">
         <path d={path} stroke-width=".25" stroke-linejoin="round" />
         {corners.map(([x, y]) => (

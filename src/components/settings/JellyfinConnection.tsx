@@ -1,6 +1,6 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { Link } from '@builder.io/qwik-city'
 
-import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { RefreshIcon } from '~/components/svg/RefreshIcon'
 import { StoreContext } from '~/routes/layout'
@@ -11,7 +11,6 @@ import {
   jellyfinError,
   jellyfinHealth,
   jellyfinRefreshCatalog,
-  jellyfinSetSharing,
   jellyfinStatus,
   subscribeJellyfinCatalog,
   type JellyfinCatalogStatus,
@@ -26,7 +25,6 @@ export const JellyfinConnection = component$(() => {
     server: '',
     username: '',
     allowHttp: false,
-    webAtSignIn: false,
     session: undefined as JellyfinStatus | undefined,
     busy: false,
     checking: true,
@@ -74,20 +72,6 @@ export const JellyfinConnection = component$(() => {
   })
   const warning = useComputed$(() => connectionWarning(store.jellyfinHealth))
   const signedIn = useComputed$(() => state.session?.connected && store.jellyfinHealth !== 'expired')
-  const toggleSharing = $(async (target: 'phone' | 'web') => {
-    const session = state.session
-    if (state.busy || !session?.connected) return
-    state.busy = true
-    state.error = ''
-    const enabled = target === 'phone' ? session.phoneEnabled : session.mobileEnabled
-    try {
-      state.session = await jellyfinSetSharing(session.generation, target, !enabled)
-    } catch (error) {
-      state.error = jellyfinError(error)
-    } finally {
-      state.busy = false
-    }
-  })
   const checkConnection = $(async () => {
     if (state.testing) return
     state.testing = true
@@ -123,10 +107,8 @@ export const JellyfinConnection = component$(() => {
         username: state.username,
         password: secret,
         allowHttp: state.allowHttp,
-        mobile: state.webAtSignIn,
       })
       state.session = status
-      state.webAtSignIn = false
       if (!status.connected) throw new Error('Sign-in did not complete. Try again.')
       state.error = status.warning || ''
     } catch (error) {
@@ -218,34 +200,13 @@ export const JellyfinConnection = component$(() => {
             <div>
               <h2>
                 <NavigationIcon name="phone" />
-                Paired iPhones
+                Jukebox for iPhone
               </h2>
-              <p>Show the current Jellyfin track and up to three upcoming tracks. Read-only.</p>
+              <p>Manage pairing and Play Here in Remote listening.</p>
             </div>
-            <Switch
-              label="Paired iPhones"
-              checked={!!state.session?.phoneEnabled}
-              disabled={state.busy}
-              onToggle$={() => toggleSharing('phone')}
-            />
-          </div>
-          <div class="settings-control-row">
-            <div>
-              <h2>
-                <NavigationIcon name="window" />
-                Private web player
-              </h2>
-              <p>
-                Anyone who can reach your private player can browse and stream this account’s music. No pairing
-                required.
-              </p>
-            </div>
-            <Switch
-              label="Private web player"
-              checked={!!state.session?.mobileEnabled}
-              disabled={state.busy}
-              onToggle$={() => toggleSharing('web')}
-            />
+            <Link class="workspace-secondary-action" href="/remote/">
+              Remote listening
+            </Link>
           </div>
           <div class="settings-control-row">
             <div>
@@ -315,20 +276,6 @@ export const JellyfinConnection = component$(() => {
               />
               <span>
                 Allow HTTP<span>Only for a trusted private network. Your sign-in and music will not be encrypted.</span>
-              </span>
-            </label>
-            <label class="jellyfin-check">
-              <input
-                class="app-checkbox"
-                type="checkbox"
-                checked={state.webAtSignIn}
-                onChange$={(_, input) => (state.webAtSignIn = input.checked)}
-              />
-              <span>
-                Private web player
-                <span>
-                  Allow browsing and streaming without phone pairing. Manage paired iPhones separately after sign-in.
-                </span>
               </span>
             </label>
           </details>

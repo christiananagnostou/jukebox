@@ -30,7 +30,6 @@ export interface GroupAlbum {
   trackCount: number
   copies: CatalogCopy[]
   cover?: string | null
-  coverTrack?: string | null
 }
 
 export interface GroupTrack {
