@@ -1,3 +1,6 @@
+import { getIdentifier } from '@tauri-apps/api/app'
+import { audioDir } from '@tauri-apps/api/path'
+
 import type { PreferenceChanges, Settings, SettingsSnapshot, Store } from '~/App'
 import { invoke } from '~/services/native-command'
 
@@ -11,6 +14,15 @@ export const DEFAULT_SETTINGS: Settings = {
   musicFolder: '',
   remoteAccessEnabled: false,
   collapseDuplicateCopies: true,
+}
+
+export async function defaultMusicFolder(): Promise<string> {
+  // Separate builds start empty until a folder is explicitly chosen.
+  try {
+    return (await getIdentifier()) === 'com.jukebox.app' ? await audioDir() : ''
+  } catch {
+    return ''
+  }
 }
 
 export async function loadSettings() {

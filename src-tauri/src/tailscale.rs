@@ -30,6 +30,19 @@ pub struct TailscaleStatus {
     error: Option<String>,
 }
 
+impl TailscaleStatus {
+    pub(crate) fn pairing_origin(&self) -> Option<&str> {
+        if !self.connected || !self.serve_configured || self.error.is_some() {
+            return None;
+        }
+        let address = self.url.as_deref()?;
+        let url = reqwest::Url::parse(address).ok()?;
+        url.host_str()?
+            .eq_ignore_ascii_case(self.dns_name.as_deref()?.trim_end_matches('.'))
+            .then_some(address)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CommandOutput {
     stdout: String,
@@ -602,6 +615,24 @@ mod tests {
         let error = block_on(load_runtime_with(&actionable, candidate_paths()))
             .expect_err("no candidate should be usable");
         assert_eq!(error, "first actionable error");
+    }
+
+    #[test]
+    fn pairing_requires_the_connected_hosts_own_address() {
+        let runner = FakeCommandRunner::new(vec![
+            output(runtime_status()),
+            output(serve_status("http://127.0.0.1:45321", 8443)),
+        ]);
+        let mut status = block_on(inspect_tailscale_with(&runner, candidate_paths()));
+        assert_eq!(
+            status.pairing_origin(),
+            Some("https://mac.tailnet.example.test:8443")
+        );
+        status.connected = false;
+        assert!(status.pairing_origin().is_none());
+        status.connected = true;
+        status.dns_name = Some("different.example.test".to_string());
+        assert!(status.pairing_origin().is_none());
     }
 
     #[test]

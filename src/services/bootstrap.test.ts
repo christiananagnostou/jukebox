@@ -1,9 +1,28 @@
+import { getIdentifier } from '@tauri-apps/api/app'
+import { audioDir } from '@tauri-apps/api/path'
 import { expect, it, vi } from 'vitest'
 
-import { DEFAULT_SETTINGS, loadSettings, SETTINGS_BOOTSTRAP_ERROR_MESSAGE } from './bootstrap'
+import { DEFAULT_SETTINGS, defaultMusicFolder, loadSettings, SETTINGS_BOOTSTRAP_ERROR_MESSAGE } from './bootstrap'
 import { invoke } from './native-command'
 
 vi.mock('./native-command', () => ({ invoke: vi.fn() }))
+vi.mock('@tauri-apps/api/app', () => ({ getIdentifier: vi.fn() }))
+vi.mock('@tauri-apps/api/path', () => ({ audioDir: vi.fn() }))
+
+it('does not discover a personal folder in previews or when the app identity is unknown', async () => {
+  vi.mocked(getIdentifier)
+    .mockResolvedValueOnce('com.jukebox.companion-preview.example')
+    .mockRejectedValueOnce(new Error())
+  expect(await defaultMusicFolder()).toBe('')
+  expect(await defaultMusicFolder()).toBe('')
+  expect(audioDir).not.toHaveBeenCalled()
+})
+
+it('preserves first-run folder discovery for the regular app', async () => {
+  vi.mocked(getIdentifier).mockResolvedValueOnce('com.jukebox.app')
+  vi.mocked(audioDir).mockResolvedValueOnce('/music/fixture')
+  expect(await defaultMusicFolder()).toBe('/music/fixture')
+})
 
 it('loads saved settings independently of library queries', async () => {
   const settings = { ...DEFAULT_SETTINGS, musicFolder: '/Music', closeOnX: true }

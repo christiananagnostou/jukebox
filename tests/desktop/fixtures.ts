@@ -26,6 +26,7 @@ type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
   serveUrl?: string
   failOpenLogs?: boolean
+  failSharingSave?: boolean
   failServe?: boolean
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
@@ -183,6 +184,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     } = options
     let connected =
       !(mixedPlaylists || mixedCollections) || localStorage.getItem('jukebox.fixture-jellyfin-disconnected') !== '1'
+    const jellyfinStatus = () => ({
+      connected,
+      generation: 1,
+      mobileEnabled: localStorage.getItem('fixture-share-web') === 'true',
+      phoneEnabled: localStorage.getItem('fixture-share-phone') === 'true',
+    })
     let catalogRevision = 0
     let holdDiscovery = Boolean(holdFirstSourceQuery)
     let expireJellyfinOnNextRead = false
@@ -365,6 +372,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const groupId = (kind: string, remote: boolean, index: number) =>
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
     let serving = false
+    let pairingId: string | null = null
+    let devices: { id: string; name: string }[] = []
     let fixtureRoot = { id: 1, path: '/music', enabled: true, watchStatus: 'watching' }
     const settingsKey = 'jukebox.fixture-settings'
     let settings = JSON.parse(
@@ -1243,7 +1252,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'jellyfin_connect':
             connected = true
             localStorage.removeItem('jukebox.fixture-jellyfin-disconnected')
-            return { connected, mobileEnabled: false }
+            localStorage.setItem('fixture-share-web', String(args.mobile))
+            localStorage.removeItem('fixture-share-phone')
+            return jellyfinStatus()
+          case 'jellyfin_set_sharing':
+            if (options.failSharingSave) throw new Error('Unlock the credential store and try again.')
+            if (!connected || args.generation !== 1) throw new Error('Account changed.')
+            localStorage.setItem('fixture-share-' + args.target, String(args.enabled))
+            return jellyfinStatus()
           case 'jellyfin_disconnect':
             connected = false
             localStorage.setItem('jukebox.fixture-jellyfin-disconnected', '1')
@@ -1254,7 +1270,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (args.probe && options.offlineJellyfin && !sessionStorage.getItem('fixture-server-online')) {
               throw { code: 'unavailable', message: 'Server unreachable' }
             }
-            return { connected, mobileEnabled: false }
+            return jellyfinStatus()
           case 'jellyfin_catalog_status':
             return {
               refreshing: false,
@@ -1403,6 +1419,26 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               url: 'http://127.0.0.1:45321',
               port: 45321,
             }
+          case 'begin_companion_pairing':
+            pairingId = 'invite'
+            window.addEventListener(
+              'fixture-pair',
+              () => {
+                if (!pairingId) return
+                devices = [{ id: 'phone', name: 'iPhone' }]
+                pairingId = null
+              },
+              { once: true }
+            )
+            return { id: pairingId, uri: 'jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#' + 'a'.repeat(64) }
+          case 'cancel_companion_pairing':
+            if (args.id === pairingId) pairingId = null
+            return
+          case 'companion_status':
+            return { pendingId: pairingId, devices }
+          case 'revoke_companion':
+            devices = devices.filter((device) => device.id !== args.id)
+            return
           case 'get_tailscale_status':
             if (serving || options.serveUrl)
               return {

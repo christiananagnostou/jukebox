@@ -2,6 +2,7 @@ import { $, component$, useContext, useStore, useVisibleTask$ } from '@builder.i
 import type { DocumentHead } from '@builder.io/qwik-city'
 
 import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
+import { CompanionDevices } from '~/components/settings/CompanionDevices'
 import { PairingCode } from '~/components/settings/PairingCode'
 import { SettingsShell } from '~/components/settings/SettingsShell'
 import { Switch } from '~/components/Shared/Switch'
@@ -153,43 +154,45 @@ export default component$(() => {
           </p>
         )}
       </section>
-      {address && (
-        <section class="remote-overview">
-          <div>
-            <h2>
-              <NavigationIcon name="phone" />
-              Connect a device
-            </h2>
-            <p>Keep Jukebox open while listening.</p>
-            <div class="remote-address">
-              <code>{address}</code>
-              <button
-                type="button"
-                class="workspace-secondary-action"
-                aria-label="Copy address"
-                title="Copy address"
-                onClick$={async () => {
-                  try {
-                    await navigator.clipboard.writeText(address)
-                    state.copyMessage = 'Address copied.'
-                  } catch {
-                    state.copyMessage = 'Select the address and copy it manually.'
-                  }
-                }}
-              >
-                <NavigationIcon name="copy" />
-              </button>
+      <CompanionDevices key={address || 'offline'} address={address}>
+        {address && (
+          <section class="remote-overview">
+            <div>
+              <h2>
+                <NavigationIcon name="phone" />
+                Listen in a browser
+              </h2>
+              <p>Keep Jukebox open while listening.</p>
+              <div class="remote-address">
+                <code>{address}</code>
+                <button
+                  type="button"
+                  class="workspace-secondary-action"
+                  aria-label="Copy address"
+                  title="Copy address"
+                  onClick$={async () => {
+                    try {
+                      await navigator.clipboard.writeText(address)
+                      state.copyMessage = 'Address copied.'
+                    } catch {
+                      state.copyMessage = 'Select the address and copy it manually.'
+                    }
+                  }}
+                >
+                  <NavigationIcon name="copy" />
+                </button>
+              </div>
+              <p role="status">
+                {state.copyMessage ||
+                  (showCode
+                    ? 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'
+                    : 'This address is too long for a QR code. Copy it to your phone instead.')}
+              </p>
             </div>
-            <p role="status">
-              {state.copyMessage ||
-                (showCode
-                  ? 'Scan with your phone. On iPhone, use Share → Add to Home Screen in Safari.'
-                  : 'This address is too long for a QR code. Copy it to your phone instead.')}
-            </p>
-          </div>
-          {showCode && <PairingCode address={address} />}
-        </section>
-      )}
+            {showCode && <PairingCode address={address} />}
+          </section>
+        )}
+      </CompanionDevices>
       <details class="settings-disclosure">
         <summary>
           Connection details

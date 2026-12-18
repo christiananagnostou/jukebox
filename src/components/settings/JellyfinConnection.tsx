@@ -1,5 +1,6 @@
 import { $, component$, useComputed$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
 
+import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { RefreshIcon } from '~/components/svg/RefreshIcon'
 import { StoreContext } from '~/routes/layout'
@@ -10,9 +11,11 @@ import {
   jellyfinError,
   jellyfinHealth,
   jellyfinRefreshCatalog,
+  jellyfinSetSharing,
   jellyfinStatus,
   subscribeJellyfinCatalog,
   type JellyfinCatalogStatus,
+  type JellyfinStatus,
 } from '~/services/jellyfin'
 import { connectionWarning } from '~/services/jellyfin-health'
 
@@ -23,8 +26,8 @@ export const JellyfinConnection = component$(() => {
     server: '',
     username: '',
     allowHttp: false,
-    mobile: false,
-    connected: false,
+    webAtSignIn: false,
+    session: undefined as JellyfinStatus | undefined,
     busy: false,
     checking: true,
     error: '',
@@ -34,8 +37,7 @@ export const JellyfinConnection = component$(() => {
   useVisibleTask$(async () => {
     try {
       const status = await jellyfinStatus()
-      state.connected = status.connected
-      state.mobile = status.mobileEnabled
+      state.session = status
       if (status.connected) void jellyfinHealth.check(true)
       state.error = status.warning || ''
     } catch (error) {
@@ -45,7 +47,7 @@ export const JellyfinConnection = component$(() => {
     }
   })
   useVisibleTask$(({ track, cleanup }) => {
-    if (!track(() => state.connected)) return
+    if (!track(() => state.session?.connected)) return
     let disposed = false
     let stop: (() => void) | undefined
     let request = 0
@@ -71,7 +73,21 @@ export const JellyfinConnection = component$(() => {
     })
   })
   const warning = useComputed$(() => connectionWarning(store.jellyfinHealth))
-  const signedIn = useComputed$(() => state.connected && store.jellyfinHealth !== 'expired')
+  const signedIn = useComputed$(() => state.session?.connected && store.jellyfinHealth !== 'expired')
+  const toggleSharing = $(async (target: 'phone' | 'web') => {
+    const session = state.session
+    if (state.busy || !session?.connected) return
+    state.busy = true
+    state.error = ''
+    const enabled = target === 'phone' ? session.phoneEnabled : session.mobileEnabled
+    try {
+      state.session = await jellyfinSetSharing(session.generation, target, !enabled)
+    } catch (error) {
+      state.error = jellyfinError(error)
+    } finally {
+      state.busy = false
+    }
+  })
   const checkConnection = $(async () => {
     if (state.testing) return
     state.testing = true
@@ -107,14 +123,14 @@ export const JellyfinConnection = component$(() => {
         username: state.username,
         password: secret,
         allowHttp: state.allowHttp,
-        mobile: state.mobile,
+        mobile: state.webAtSignIn,
       })
-      state.connected = status.connected
-      state.mobile = status.mobileEnabled
+      state.session = status
+      state.webAtSignIn = false
       if (!status.connected) throw new Error('Sign-in did not complete. Try again.')
       state.error = status.warning || ''
     } catch (error) {
-      state.connected = (await jellyfinStatus().catch(() => ({ connected: false }))).connected
+      state.session = await jellyfinStatus().catch(() => undefined)
       state.error = jellyfinError(error)
     } finally {
       state.busy = false
@@ -132,13 +148,13 @@ export const JellyfinConnection = component$(() => {
             {state.testing || state.checking
               ? 'Checking…'
               : warning.value ||
-                (!state.connected
+                (!state.session?.connected
                   ? 'Sign in to add your server’s music.'
                   : store.jellyfinHealth === 'reachable'
                     ? 'Connected'
                     : 'Checking…')}
           </p>
-          {state.connected && warning.value && (
+          {state.session?.connected && warning.value && (
             <p>
               {store.jellyfinHealth === 'unreachable'
                 ? 'Your sign-in is saved. Check your network and try again.'
@@ -198,17 +214,38 @@ export const JellyfinConnection = component$(() => {
               Refresh
             </button>
           </div>
-          <div class="settings-control-row">
+          <div class="settings-control-row" id="paired-iphones">
             <div>
               <h2>
                 <NavigationIcon name="phone" />
-                Mobile sharing
+                Paired iPhones
+              </h2>
+              <p>Show the current Jellyfin track and up to three upcoming tracks. Read-only.</p>
+            </div>
+            <Switch
+              label="Paired iPhones"
+              checked={!!state.session?.phoneEnabled}
+              disabled={state.busy}
+              onToggle$={() => toggleSharing('phone')}
+            />
+          </div>
+          <div class="settings-control-row">
+            <div>
+              <h2>
+                <NavigationIcon name="window" />
+                Private web player
               </h2>
               <p>
-                {state.mobile ? 'Shared with your private player.' : 'This account is only available on this computer.'}
+                Anyone who can reach your private player can browse and stream this account’s music. No pairing
+                required.
               </p>
             </div>
-            <strong>{state.mobile ? 'On' : 'Off'}</strong>
+            <Switch
+              label="Private web player"
+              checked={!!state.session?.mobileEnabled}
+              disabled={state.busy}
+              onToggle$={() => toggleSharing('web')}
+            />
           </div>
           <div class="settings-control-row">
             <div>
@@ -224,9 +261,9 @@ export const JellyfinConnection = component$(() => {
                 state.error = ''
                 try {
                   await jellyfinDisconnect()
-                  state.connected = false
+                  state.session = undefined
                 } catch (error) {
-                  state.connected = (await jellyfinStatus().catch(() => ({ connected: false }))).connected
+                  state.session = await jellyfinStatus().catch(() => undefined)
                   state.error = jellyfinError(error)
                 } finally {
                   state.busy = false
@@ -284,14 +321,13 @@ export const JellyfinConnection = component$(() => {
               <input
                 class="app-checkbox"
                 type="checkbox"
-                checked={state.mobile}
-                onChange$={(_, input) => (state.mobile = input.checked)}
+                checked={state.webAtSignIn}
+                onChange$={(_, input) => (state.webAtSignIn = input.checked)}
               />
               <span>
-                Listen on mobile
+                Private web player
                 <span>
-                  Share this account’s music with devices that can reach your private Jukebox player. Remote listening
-                  must also be enabled.
+                  Allow browsing and streaming without phone pairing. Manage paired iPhones separately after sign-in.
                 </span>
               </span>
             </label>

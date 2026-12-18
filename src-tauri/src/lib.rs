@@ -41,6 +41,7 @@ use tauri::{Manager, WindowEvent};
 
 mod artwork;
 mod catalog_mutations;
+mod companion;
 mod database;
 mod diagnostics;
 mod import_paths;
@@ -125,13 +126,15 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             ))
             .map_err(std::io::Error::other)?;
             app.manage(playback_server);
+            let playback = PlaybackState::new(library.pool(), Some(app.handle().clone()));
+            app.manage(
+                companion::Companion::new(library.clone(), jellyfin.clone(), playback.reader())
+                    .map_err(std::io::Error::other)?,
+            );
+            app.manage(playback);
             tauri::async_runtime::spawn(async move {
                 jellyfin.start_catalog_worker().await;
             });
-            app.manage(PlaybackState::new(
-                library.pool(),
-                Some(app.handle().clone()),
-            ));
             let watcher_app = app.handle().clone();
             let watcher_diagnostics = diagnostics.clone();
             tauri::async_runtime::spawn(async move {
@@ -215,7 +218,12 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            companion::begin_companion_pairing,
+            companion::cancel_companion_pairing,
+            companion::companion_status,
+            companion::revoke_companion,
             jellyfin::jellyfin_connect,
+            jellyfin::jellyfin_set_sharing,
             jellyfin::jellyfin_disconnect,
             jellyfin::jellyfin_status,
             jellyfin::jellyfin_libraries,
@@ -308,6 +316,10 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 let _ = window.show();
                 let _ = window.set_focus();
             });
+        }
+
+        if matches!(event, RunEvent::Exit) {
+            app_handle.state::<PlaybackState>().finish_reporting();
         }
 
         if matches!(event, RunEvent::Resumed) {

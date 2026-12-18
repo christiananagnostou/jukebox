@@ -1,0 +1,55 @@
+{
+  "invitation": "jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "pairRequest": {
+    "deviceName": "iPhone"
+  },
+  "pairResponse": {
+    "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "deviceName": "Jukebox Desktop"
+  },
+  "playback": {
+    "sessionId": "session-1",
+    "revision": 7,
+    "status": "playing",
+    "positionMs": 102000,
+    "current": {
+      "entryId": "context-7-1",
+      "title": "Night Ferry",
+      "artist": "Mira Sol",
+      "durationMs": 246000,
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      }
+    },
+    "upNext": [
+      {
+        "entryId": "manual-1",
+        "title": "Pale Blue",
+        "artist": "June North",
+        "durationMs": 197000,
+        "source": {
+          "kind": "local"
+        }
+      },
+      {
+        "entryId": "context-7-2",
+        "title": "Night Ferry",
+        "artist": "Mira Sol",
+        "durationMs": 246000,
+        "source": {
+          "kind": "jellyfin",
+          "serverId": "11111111111111111111111111111111",
+          "userId": "22222222222222222222222222222222",
+          "itemId": "33333333333333333333333333333333"
+        }
+      }
+    ],
+    "hasMore": true
+  },
+  "stopped": {
+    "status": "stopped"
+  }
+}

@@ -206,6 +206,8 @@ async function changeSession<Result>(change: () => Promise<Result>): Promise<Res
 }
 
 export const jellyfinDisconnect = () => changeSession(() => invoke<void>('jellyfin_disconnect'))
+export const jellyfinSetSharing = (generation: number, target: 'phone' | 'web', enabled: boolean) =>
+  readSession(() => invoke<JellyfinStatus>('jellyfin_set_sharing', { generation, target, enabled }))
 export const jellyfinConnect = (connection: {
   server: string
   username: string

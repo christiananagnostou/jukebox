@@ -11,7 +11,8 @@ use std::{
 };
 
 #[derive(Clone, Default)]
-struct Fixture {
+pub(crate) struct Fixture {
+    pub(crate) reports: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>,
     expired: Arc<AtomicBool>,
     stall_views: Arc<AtomicBool>,
     forbidden: Arc<AtomicBool>,
@@ -30,6 +31,8 @@ async fn endpoint(
     uri: Uri,
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
+    method: axum::http::Method,
+    body: axum::body::Bytes,
 ) -> Response {
     f.calls.lock().unwrap().push(uri.path().to_owned());
     let scope = f.scope.load(Ordering::SeqCst);
@@ -53,6 +56,14 @@ async fn endpoint(
     }
     if f.forbidden.load(Ordering::SeqCst) {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if uri.path().starts_with("/Sessions/Playing") {
+        assert_eq!(method, axum::http::Method::POST);
+        f.reports.lock().unwrap().push((
+            uri.path().to_owned(),
+            serde_json::from_slice(&body).unwrap(),
+        ));
+        return StatusCode::NO_CONTENT.into_response();
     }
     if uri.path() == "/UserViews" && f.stall_views.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -382,7 +393,7 @@ fn search_fixture_page(kind: &str, query: &HashMap<String, String>) -> Response 
     Json(serde_json::json!({"Items":items,"TotalRecordCount":total})).into_response()
 }
 
-async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::task::JoinHandle<()>) {
+pub(crate) async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::task::JoinHandle<()>) {
     let f = Fixture::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -403,7 +414,7 @@ async fn fixture(mobile: bool) -> (JellyfinState, Fixture, tokio::task::JoinHand
         .unwrap();
     (state, f, task)
 }
-fn tracks(library: &str) -> MusicQuery {
+pub(crate) fn tracks(library: &str) -> MusicQuery {
     MusicQuery {
         library: library.into(),
         kind: "tracks".into(),
@@ -1387,6 +1398,7 @@ fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
             assert_eq!(result.items[0].id == original, same_binding);
             assert_eq!(session.parse_identity(&original).is_ok(), same_binding);
             assert_ne!(session.namespace, original_session.namespace);
+            assert_eq!(session.device_id, original_session.device_id);
             assert_eq!(
                 state
                     .finish(&original_session, Ok(()))
@@ -1401,6 +1413,15 @@ fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
     });
 }
 
+fn legacy_credentials(session: &Session) -> String {
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&session.saved_session().unwrap()).unwrap();
+    let saved = saved.as_object_mut().unwrap();
+    saved.remove("server_id");
+    saved.remove("phone");
+    serde_json::to_string(saved).unwrap()
+}
+
 #[test]
 fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
     tauri::async_runtime::block_on(async {
@@ -1410,7 +1431,7 @@ fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
         let stable = current.identity("a1", "aa");
         state
             .credentials
-            .save(&current.saved_session(None).unwrap())
+            .save(&legacy_credentials(&current))
             .unwrap();
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
@@ -1448,9 +1469,7 @@ fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
         let pool = crate::database::migrated_test_pool().await;
         let aliases = JellyfinAliases::persistent(pool.clone());
         let credentials = Arc::new(MemoryCredentials::default());
-        credentials
-            .save(&old_session.saved_session(None).unwrap())
-            .unwrap();
+        credentials.save(&legacy_credentials(&old_session)).unwrap();
         let upgraded = JellyfinState::with_credentials(credentials.clone(), aliases.clone());
         upgraded.restore().await.unwrap();
         let original_source = upgraded.libraries(false).await.unwrap()[0]
@@ -1551,6 +1570,126 @@ fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() 
         assert_eq!(forbidden.code, "access_denied");
         assert!(state.status().await.connected);
         assert!(state.credentials.load().unwrap().is_some());
+        task.abort();
+    });
+}
+
+#[test]
+fn sharing_changes_survive_restart_without_another_login_or_a_wider_grant() {
+    tauri::async_runtime::block_on(async {
+        let (state, upstream, task) = fixture(false).await;
+        let original = state.session(false).await.unwrap();
+        let initial = state.status().await;
+        assert!(!initial.mobile_enabled && !initial.phone_enabled);
+        upstream.calls.lock().unwrap().clear();
+        let updated = state
+            .set_sharing(initial.generation, SharingTarget::Phone, true)
+            .await
+            .unwrap();
+        assert!(!updated.mobile_enabled && updated.phone_enabled);
+        assert!(state.session(true).await.is_err());
+        let restored =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
+        restored.restore().await.unwrap();
+        let after = restored.status().await;
+        assert!(!after.mobile_enabled && after.phone_enabled);
+        let session = restored.session(false).await.unwrap();
+        assert_eq!(session.namespace, original.namespace);
+        assert_eq!(session.device_id, original.device_id);
+        assert!(restored.libraries(true).await.is_err());
+        assert!(upstream.calls.lock().unwrap().is_empty());
+        let old = session.phone_access.unwrap();
+        restored
+            .set_sharing(after.generation, SharingTarget::Phone, false)
+            .await
+            .unwrap();
+        assert!(old.is_cancelled());
+        assert!(!session.cancel.is_cancelled());
+        restored.disconnect().await.unwrap();
+        restored
+            .connect(
+                session.base.to_string(),
+                "other".into(),
+                "password".into(),
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(restored
+            .set_sharing(after.generation, SharingTarget::Web, true)
+            .await
+            .is_err());
+        assert!(restored.session(true).await.is_err());
+        task.abort();
+    });
+}
+
+#[test]
+fn revoking_web_access_ends_its_stream_and_keeps_desktop_and_phone_active() {
+    tauri::async_runtime::block_on(async {
+        let (state, _, task) = fixture(true).await;
+        let before = state.status().await;
+        assert!(!before.phone_enabled);
+        state
+            .set_sharing(before.generation, SharingTarget::Phone, true)
+            .await
+            .unwrap();
+        let desktop = state.session(false).await.unwrap();
+        let id = desktop.identity("a1", "aa");
+        let web = state.session(true).await.unwrap();
+        let stream = state
+            .media(&id, false, &HeaderMap::new(), true)
+            .await
+            .unwrap();
+        let local = state
+            .media(&id, false, &HeaderMap::new(), false)
+            .await
+            .unwrap();
+        let updated = state
+            .set_sharing(before.generation, SharingTarget::Web, false)
+            .await
+            .unwrap();
+        assert!(updated.phone_enabled && !updated.mobile_enabled);
+        assert!(!desktop.phone_access.unwrap().is_cancelled());
+        assert!(!desktop.cancel.is_cancelled());
+        assert!(web.cancel.is_cancelled());
+        assert!(state.finish(&web, Ok(())).await.is_err());
+        assert!(to_bytes(stream.into_body(), 100).await.unwrap().is_empty());
+        assert_eq!(
+            &to_bytes(local.into_body(), 100).await.unwrap()[..],
+            b"0123456789"
+        );
+        assert!(state.mobile_track(id.clone()).await.is_err());
+        assert!(state
+            .media(&id, false, &HeaderMap::new(), true)
+            .await
+            .is_err());
+        state
+            .set_sharing(before.generation, SharingTarget::Web, true)
+            .await
+            .unwrap();
+        assert!(web.cancel.is_cancelled());
+        assert!(state.mobile_track(id).await.is_ok());
+        task.abort();
+    });
+}
+
+#[test]
+fn storage_failure_never_publishes_or_claims_to_revoke_a_grant() {
+    tauri::async_runtime::block_on(async {
+        let (mut state, _, task) = fixture(true).await;
+        let old = state.session(true).await.unwrap();
+        state.credentials = Arc::new(FailingCredentials);
+        let generation = state.status().await.generation;
+        for (target, enabled) in [(SharingTarget::Phone, true), (SharingTarget::Web, false)] {
+            assert!(
+                matches!(state.set_sharing(generation, target, enabled).await, Err(error) if error.code == "credential_store")
+            );
+            let actual = state.status().await;
+            assert!(actual.connected && actual.mobile_enabled && !actual.phone_enabled);
+            assert!(!old.cancel.is_cancelled());
+        }
         task.abort();
     });
 }
@@ -1701,9 +1840,11 @@ impl CredentialStore for DelayedCredentials {
 fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
     tauri::async_runtime::block_on(async {
         let saved = serde_json::to_string(&SavedSession {
+            device_id: None,
             base: "http://127.0.0.1:8096/".to_owned(),
             allow_http: true,
             mobile: true,
+            phone: false,
             namespace: "aa10aa10aa10aa10".to_owned(),
             server_id: None,
             token: "synthetic-token".to_owned(),
@@ -2461,6 +2602,147 @@ fn saved_playlist_tracks_use_authorized_music_roots_and_keep_the_session_on_deni
 
 #[path = "jellyfin_mixed_performance.rs"]
 mod mixed_performance;
+
+#[test]
+fn legacy_device_binding_survives_upgrade_and_sign_out_without_reusing_track_namespaces() {
+    tauri::async_runtime::block_on(async {
+        let (state, _, task) = fixture(true).await;
+        let first = state.session(false).await.unwrap();
+        let mut old: serde_json::Value =
+            serde_json::from_str(&state.credentials.load().unwrap().unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("device_id");
+        state.credentials.save(&old.to_string()).unwrap();
+        let pool = crate::database::empty_test_pool().await;
+        let reopen = || {
+            let mut reopened = JellyfinState::with_credentials(
+                state.credentials.clone(),
+                JellyfinAliases::persistent(pool.clone()),
+            );
+            reopened.catalog = Some(catalog::Catalog::new(
+                crate::library::LibraryState::from_pool(pool.clone()),
+            ));
+            reopened
+        };
+        let upgraded = reopen();
+        upgraded.restore().await.unwrap();
+        assert_eq!(
+            upgraded.session(false).await.unwrap().device_id,
+            first.namespace
+        );
+        upgraded.disconnect().await.unwrap();
+        let restarted = reopen();
+        restarted
+            .connect(
+                first.base.to_string(),
+                "user".into(),
+                "password".into(),
+                true,
+                true,
+            )
+            .await
+            .unwrap();
+        let next = restarted.session(false).await.unwrap();
+        assert_eq!(next.device_id, first.namespace);
+        assert_ne!(next.namespace, first.namespace);
+        assert_ne!(
+            JellyfinState::default().device_id(None).await.unwrap(),
+            next.device_id
+        );
+        task.abort();
+    });
+}
+
+#[test]
+fn reporting_ignores_mobile_streams_and_never_retargets_old_plays_after_disconnect() {
+    tauri::async_runtime::block_on(async {
+        let (state, fixture, task) = fixture(true).await;
+        let session = state.session(false).await.unwrap();
+        let track = session.identity("a1", "aa");
+        let mut reporter = reporting::Reporter::new(state.clone());
+        state
+            .media(&track, false, &HeaderMap::new(), true)
+            .await
+            .unwrap();
+        reporter.playing(&track, 0);
+        reporter.finish(false);
+        reporter.drain().unwrap().await.unwrap();
+        assert!(fixture.reports.lock().unwrap().is_empty());
+        state
+            .desktop_audio(
+                &track,
+                DesktopAudioRequest {
+                    start_ms: None,
+                    stream_id: Some("run".into()),
+                },
+                &HeaderMap::new(),
+            )
+            .await
+            .unwrap();
+        reporter.playing(&track, 0);
+        reporter.drain().unwrap().await.unwrap();
+        state.disconnect().await.unwrap();
+        state
+            .connect(
+                session.base.to_string(),
+                "user".into(),
+                "password".into(),
+                true,
+                true,
+            )
+            .await
+            .unwrap();
+        reporter.observe(9000, true, true);
+        reporter.finish(false);
+        reporter.playing(&track, 0);
+        reporter.drain().unwrap().await.unwrap();
+        assert_eq!(fixture.reports.lock().unwrap().len(), 1);
+        task.abort();
+    });
+}
+
+pub(crate) async fn companion_track(
+    shared: bool,
+    verified: bool,
+    track: &serde_json::Value,
+) -> (JellyfinState, String) {
+    let state = JellyfinState::default();
+    let source = &track["source"];
+    let base = Url::parse("https://example.test/").unwrap();
+    let user = source["userId"].as_str().unwrap().to_owned();
+    let server = source["serverId"].as_str().filter(|_| verified);
+    let cancel = CancellationToken::new();
+    let session = Session {
+        identity: AccountIdentity::from_server(server, &base, &user),
+        base,
+        user,
+        token: "synthetic".to_owned(),
+        namespace: "a".repeat(16),
+        web_access: None,
+        phone_access: shared.then(|| cancel.child_token()),
+        client: http_client().unwrap(),
+        cancel,
+        device_id: "c".repeat(32),
+        desktop_streams: Default::default(),
+        artwork: Arc::default(),
+        catalog_access: Arc::default(),
+    };
+    let item = Item {
+        id: source["itemId"].as_str().unwrap().to_owned(),
+        kind: "Audio".into(),
+        name: track["title"].as_str().unwrap().to_owned(),
+        artists: Some(vec![track["artist"].as_str().unwrap().to_owned()]),
+        run_time_ticks: Some(track["durationMs"].as_u64().unwrap() * 10_000),
+        ..Default::default()
+    };
+    let id = session.identity("a1", &item.id);
+    session.desktop_streams.remember(reporting::Stream {
+        id: id.clone(),
+        direct: true,
+        metadata: Arc::new(music_item(&session, "a1", "tracks", item)),
+    });
+    state.connection.write().await.session = Some(session);
+    (state, id)
+}
 
 #[test]
 fn listen_uses_selected_sources_exact_copies_and_real_history() {

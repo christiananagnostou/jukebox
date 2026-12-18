@@ -349,6 +349,7 @@ label.settings-control-row {
   box-shadow: 0 0 0 1.3px var(--app-accent);
 }
 
+.remote-overview .settings-action-row,
 .remote-address {
   margin-block: var(--space-7);
 }
@@ -494,4 +495,11 @@ label.settings-control-row {
   .import-drop-zone .settings-action-row {
     display: grid;
   }
+}
+.companion-sharing-link {
+  color: var(--app-accent-strong);
+  font-size: var(--type-label);
+}
+.companion-sharing-link:hover {
+  text-decoration: underline;
 }
