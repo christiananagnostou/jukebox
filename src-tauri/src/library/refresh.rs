@@ -51,6 +51,15 @@ impl LibraryState {
         root_id: i64,
         app: tauri::AppHandle,
     ) -> Result<LibraryRefresh, LibraryError> {
+        self.start_refresh(root_id, app, false).await
+    }
+
+    pub(super) async fn start_refresh(
+        &self,
+        root_id: i64,
+        app: tauri::AppHandle,
+        recover_stall: bool,
+    ) -> Result<LibraryRefresh, LibraryError> {
         self.ensure_initialized().await?;
         if self
             .active_refreshes
@@ -111,12 +120,21 @@ impl LibraryState {
                 }
             }
             let completed = terminal.status == "completed";
-            let _ = app.emit(REFRESH_PROGRESS_EVENT, terminal);
+            let _ = app.emit(REFRESH_PROGRESS_EVENT, &terminal);
             if completed {
                 library.collect_artwork_cache().await;
+            } else if recover_stall && library.scanner.should_retry(&terminal.scan).await {
+                library.retry_stalled_refresh(root_id, app);
             }
         });
         Ok(refresh)
+    }
+
+    fn retry_stalled_refresh(&self, root_id: i64, app: tauri::AppHandle) {
+        let library = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = library.start_library_refresh(root_id, app).await;
+        });
     }
 
     async fn run_refresh(

@@ -191,7 +191,7 @@ impl LibraryState {
                             let _ = self.set_watch_status(root_id, "degraded").await;
                             let _ = self.restart_watcher(root_id).await;
                         }
-                        match self.start_library_refresh(root_id, app.clone()).await {
+                        match self.start_refresh(root_id, app.clone(), true).await {
                             Ok(_) => {}
                             Err(error)
                                 if error.code == "library_scan_in_progress"

@@ -1,0 +1,198 @@
+import { expect, test, type Page } from '@playwright/test'
+import { finishSourceDiscovery, finishSourceQuery, mockDesktop, recordedCalls } from './fixtures'
+
+async function commands(page: Page, type: string) {
+  return (await recordedCalls(page)).flatMap((call) => {
+    if (call.command !== 'dispatch_playback_command') return []
+    const { command } = call.args.request as {
+      command: { type: string; entries?: { trackId: string }[]; trackIds?: string[]; startIndex?: number }
+    }
+    return command.type === type ? [command] : []
+  })
+}
+
+const remote = 'jf_aa10aa10aa10aa10_a1_0'
+const day = (page: Page, key: number) => page.locator(`[data-listen-date="${key}"]`)
+const errors = new WeakMap<Page, string[]>()
+test.afterEach(async ({ page }) => {
+  expect(errors.get(page)).toEqual([])
+})
+test.beforeEach(async ({ page }) => {
+  errors.set(page, [])
+  page.on('pageerror', (error) => errors.get(page)!.push(error.message))
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && msg.text().includes('QWIK ERROR')) errors.get(page)!.push(msg.text().slice(0, 180))
+  })
+  await page.clock.setFixedTime(new Date('2026-12-18T12:00:00'))
+})
+
+async function openHistory(page: Page) {
+  await mockDesktop(page, { exposeSources: true })
+  await page.goto('/')
+  const main = page.getByRole('main')
+  await expect(main.locator('.listening-legend [data-kind=remote]')).toBeVisible()
+  return main
+}
+
+test('calendar groups by day, compares partial periods and drills down without starting playback', async ({ page }) => {
+  const main = await openHistory(page)
+  await expect(main.getByRole('heading', { name: 'December 2026' })).toBeVisible()
+  await expect(main.locator('[data-listen-date]')).toHaveCount(31)
+  await expect(day(page, 20261219)).toBeDisabled()
+  await expect(day(page, 20261207).locator('i')).toHaveCount(2)
+  await expect(main.getByRole('table', { name: /Listening time by weekday/ }).getByRole('cell')).toHaveCount(169)
+  await day(page, 20261207).hover()
+  await expect(main.locator('.listening-caption').first()).toContainText('December 7, 2026')
+  await expect(main.locator('.listening-legend')).toContainText('12 min')
+  await main.getByRole('button', { name: 'Week', exact: true }).click()
+  await expect(main.locator('[data-listen-date]')).toHaveCount(7)
+  await expect(main.getByRole('button', { name: 'Next week' })).toBeDisabled()
+  await main.getByRole('button', { name: 'Year', exact: true }).click()
+  await expect(main.locator('[data-listen-date]')).toHaveCount(12)
+  await page.keyboard.press('ArrowLeft')
+  await expect(day(page, 20261201)).toBeFocused()
+  await expect(main.getByRole('button', { name: 'Replay day' })).toHaveCount(0)
+  await page.keyboard.press('h')
+  await expect(day(page, 20261101)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(main.getByRole('heading', { name: 'November 2026' })).toBeVisible()
+  await expect(main.locator('[data-listen-date]')).toHaveCount(30)
+  await main.getByRole('button', { name: 'Today', exact: true }).click()
+  await expect(day(page, 20261207)).toBeEnabled()
+  await main.getByRole('button', { name: 'Year', exact: true }).click()
+  await main.getByRole('button', { name: 'Previous year' }).click()
+  await expect(main.getByText('No listening history for 2025.')).toBeVisible()
+  await expect(main.locator('[data-listen-date]')).toHaveCount(0)
+  expect(await commands(page, 'replaceContext')).toHaveLength(0)
+})
+
+test('replay and queue a whole day in order with the same repeated Jellyfin track', async ({ page }) => {
+  const main = await openHistory(page)
+  await day(page, 20261207).click()
+  await expect(main.getByText('3 listens · 18 min')).toBeVisible()
+  const rows = main.getByRole('table')
+  await expect(rows.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })).toHaveCount(2)
+  await main.getByRole('button', { name: 'Add all to queue' }).click()
+  await expect
+    .poll(async () => (await commands(page, 'enqueue')).at(-1)?.entries?.map((e) => e.trackId))
+    .toEqual([remote, 'local-0', remote])
+  await main.getByRole('button', { name: 'Replay day' }).click()
+  await expect
+    .poll(async () => (await commands(page, 'replaceContext')).at(-1)?.trackIds)
+    .toEqual([remote, 'local-0', remote])
+  await page.keyboard.press('Escape')
+  await expect(main.getByRole('heading', { name: 'Top songs' })).toBeVisible()
+})
+
+test('browse days, queue and play by keyboard, without stealing column resize or dialog navigation', async ({
+  page,
+}) => {
+  const main = await openHistory(page)
+  await page.keyboard.press('l')
+  await expect(main.getByRole('button', { name: 'Replay day' })).toBeEnabled()
+  await expect(main.getByRole('heading', { name: 'December 1, 2026' })).toBeVisible()
+  // No settling time between moving and queueing, including on a cold load.
+  await page.evaluate(() => {
+    for (const key of ['j', 'q'])
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  })
+  await expect.poll(async () => (await commands(page, 'enqueue')).at(-1)?.entries?.[0].trackId).toBe('local-0')
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await commands(page, 'replaceContext')).at(-1)?.startIndex).toBe(1)
+  await page.keyboard.press('ArrowRight')
+  await expect(main.getByText('1 listen · 2 min')).toBeVisible()
+  const handle = main.getByRole('separator', { name: 'Resize Title column' })
+  await handle.press('ArrowRight')
+  await expect(handle).toHaveAttribute('aria-valuenow', '270')
+  await expect(main.getByText('1 listen · 2 min')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('?')
+  await expect(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toContainText('Browse listening days')
+  await page.keyboard.press('ArrowLeft')
+  await expect(main.getByText('1 listen · 2 min')).toBeVisible()
+})
+
+test('top artists and albums navigate to groups and a top song plays the exact source', async ({ page }) => {
+  const main = await openHistory(page)
+  for (const type of ['artists', 'albums']) {
+    const list = main.getByRole('region', { name: 'Top ' + type })
+    await expect(list.getByRole('link').first()).toHaveAttribute('href', new RegExp('/' + type + '/view/'))
+  }
+  await main
+    .getByRole('region', { name: 'Top songs' })
+    .getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })
+    .click()
+  await expect.poll(async () => (await commands(page, 'replaceContext')).at(-1)?.trackIds?.[1]).toBe(remote)
+  expect((await commands(page, 'replaceContext')).at(-1)?.startIndex).toBe(1)
+})
+
+test('small window fits the overview and keeps the day controls and tracks visible', async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 })
+  const main = await openHistory(page)
+  const body = main.locator('.listening-body')
+  expect(await body.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  await day(page, 20261207).click()
+  await expect(main.getByRole('button', { name: 'Replay day' })).toBeEnabled()
+  await expect(main.getByRole('button', { name: 'Back to overview' })).toBeInViewport({ ratio: 1 })
+  await expect(main.getByRole('table').getByRole('button', { name: /^Play Local Song/ })).toBeInViewport()
+  expect(await body.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0)
+})
+
+test('sidebar actions share interaction tokens and Listen is centered between the rules', async ({ page }) => {
+  const main = await openHistory(page)
+  const primary = page.locator('.nav-index-primary')
+  const gaps = await primary.evaluate((el) => {
+    const a = el.getBoundingClientRect()
+    const b = el.querySelector('a')!.getBoundingClientRect()
+    return [b.top - a.top, a.bottom - b.bottom - parseFloat(getComputedStyle(el).borderBottomWidth)]
+  })
+  expect(gaps[0]).toBe(gaps[1])
+  const styles = []
+  for (const selector of [
+    '.nav-source-picker summary',
+    '.nav-index-primary a',
+    '.nav-index-scroll section a',
+    '.nav-index-footer a',
+    '.nav-index-footer button.nav-index-link',
+  ]) {
+    const button = page.locator(selector).first()
+    await button.hover()
+    await button.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((a) => a.finished))
+    })
+    styles.push(
+      await button.evaluate((el) => {
+        const s = getComputedStyle(el)
+        return [s.height, s.borderRadius, s.backgroundColor, s.color]
+      })
+    )
+  }
+  expect(styles[0][2]).not.toBe('rgba(0, 0, 0, 0)')
+  for (const style of styles) expect(style).toEqual(styles[0])
+  for (const button of await main.getByRole('group', { name: 'Listening period' }).getByRole('button').all()) {
+    await expect(button).toHaveCSS('border-radius', '0px')
+  }
+})
+
+test('a late mixed overview cannot replace a new local-only selection', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, holdFirstSourceQuery: true })
+  await page.goto('/')
+  const main = page.getByRole('main')
+  await expect(day(page, 20261207)).toBeEnabled()
+  await finishSourceDiscovery(page)
+  const mixed = async () =>
+    (await recordedCalls(page)).find(
+      ({ command, args }) =>
+        command === 'query_grouped_catalog' && (args.query as { sourceIds: string[] }).sourceIds.length === 2
+    )
+  await expect.poll(async () => Boolean(await mixed())).toBe(true)
+  await page.getByLabel('Sources, All sources', { exact: true }).press('Enter')
+  await page.getByRole('checkbox', { name: 'On this device' }).press('Space')
+  await page.keyboard.press('Escape')
+  await finishSourceQuery(page)
+  await expect.poll(async () => Boolean((await mixed())?.done)).toBe(true)
+  await expect(day(page, 20261207).locator('i')).toHaveCount(1)
+  await expect(main.locator('.listening-legend [data-kind=remote]')).toHaveCount(0)
+  await day(page, 20261207).click()
+  await expect(main.getByRole('table').getByRole('button', { name: /^Play Local Song 1/ })).toBeVisible()
+})

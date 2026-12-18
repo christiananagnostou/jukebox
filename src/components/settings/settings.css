@@ -7,12 +7,12 @@
   max-width: 44rem;
   margin-inline: auto;
   color: var(--app-text);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   line-height: 1.5;
 }
 
 .settings-section-content :is(h2, strong) {
-  font-size: 0.875rem;
+  font-size: var(--type-control);
   font-weight: 600;
 }
 
@@ -20,7 +20,7 @@
 .settings-workspace :is(button:not(.app-switch), .workspace-link) {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-4);
 }
 
 .settings-section-content h2 :is(svg, img),
@@ -40,7 +40,7 @@
 }
 
 .settings-section-content :is(h2, strong) + :is(span, p) {
-  margin-top: 0.22rem;
+  margin-top: var(--space-2);
 }
 
 .settings-section-content :is(button, a, input, select, summary):focus-visible {
@@ -52,8 +52,8 @@
   display: grid;
   grid-template-columns: 1.25rem minmax(0, 1fr) auto;
   align-items: center;
-  gap: 0.875rem;
-  padding: 0.8125rem 1rem;
+  gap: var(--space-7);
+  padding: var(--space-6) var(--space-8);
   color: var(--app-text);
 }
 
@@ -93,20 +93,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: var(--space-8);
 }
 
 .settings-return {
   min-height: 36px;
-  margin-bottom: 0.625rem;
+  margin-bottom: var(--space-5);
 }
 
 .settings-return > a:first-child {
   min-height: 36px;
-  gap: 0.375rem;
-  padding-right: 0.5rem;
+  gap: var(--space-3);
+  padding-right: var(--space-4);
   color: var(--app-accent-strong);
-  font-size: 0.8125rem;
+  font-size: var(--type-body);
   font-weight: 500;
 }
 
@@ -119,16 +119,16 @@
 }
 
 .settings-control-group {
-  padding-inline: 0.5rem;
+  padding-inline: var(--space-4);
 }
 
 .settings-control-group > :is(.settings-control-row, .settings-group-header),
 .settings-toggle label {
-  padding-block: 1.125rem;
+  padding-block: var(--space-9);
 }
 
 .settings-control-group > :is(.settings-message, .settings-empty, .settings-progress, .settings-root-list) {
-  margin-bottom: 1rem;
+  margin-bottom: var(--space-8);
 }
 
 :is(.settings-root-main, .settings-scan, .settings-control-row, .settings-group-header, .remote-address)
@@ -171,20 +171,20 @@
   cursor: pointer;
   min-height: 36px;
   max-width: 48%;
-  padding-inline: 0.625rem 2rem;
+  padding-inline: var(--space-5) var(--space-16);
   font-weight: 500;
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   background-color: var(--app-control-surface);
   border: 1px solid var(--app-border);
   color: var(--app-text);
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   color-scheme: dark;
 }
 
 .settings-volume {
   display: flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: var(--space-3);
   width: min(50%, 13rem);
 }
 
@@ -216,10 +216,10 @@ label.settings-control-row {
 .settings-danger-action {
   min-height: 36px;
   border: 1px solid color-mix(in srgb, var(--app-error-text) 40%, transparent);
-  border-radius: 4px;
-  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-control);
+  padding: var(--space-4) var(--space-6);
   color: var(--app-error-text);
-  font-size: 0.75rem;
+  font-size: var(--type-label);
   font-weight: 500;
 }
 
@@ -234,16 +234,16 @@ label.settings-control-row {
 .settings-toggle label,
 .settings-disclosure > summary,
 .settings-disclosure-body {
-  padding-inline: 0.5rem;
+  padding-inline: var(--space-4);
 }
 
 .settings-disclosure > summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: var(--space-8);
   min-height: 3.25rem;
-  font-size: 0.8125rem;
+  font-size: var(--type-body);
   font-weight: 500;
   cursor: pointer;
   list-style: none;
@@ -267,8 +267,8 @@ label.settings-control-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1.5rem;
-  padding-block: 0.5rem 1.25rem;
+  gap: var(--space-12);
+  padding-block: var(--space-4) var(--space-10);
 }
 
 .settings-disclosure-body > :last-child {
@@ -284,17 +284,17 @@ label.settings-control-row {
 }
 
 .settings-toggle .settings-message {
-  padding: 0 0.5rem 1rem;
+  padding: 0 var(--space-4) var(--space-8);
 }
 
 .settings-root-list {
   background: var(--app-control-surface);
-  border-radius: 5px;
-  padding-inline: 0.875rem;
+  border-radius: var(--radius-control);
+  padding-inline: var(--space-7);
 }
 
 .settings-root-list li {
-  padding-block: 0.875rem;
+  padding-block: var(--space-7);
 }
 
 .settings-section-content .settings-root-path {
@@ -303,10 +303,10 @@ label.settings-control-row {
 }
 
 .settings-scan {
-  margin-top: 0.5rem;
+  margin-top: var(--space-4);
 }
 .settings-root-list .settings-message {
-  margin-top: 0.5rem;
+  margin-top: var(--space-4);
 }
 .remote-controls .settings-control-row > div {
   min-height: 3.5rem;
@@ -317,8 +317,8 @@ label.settings-control-row {
 .remote-overview {
   display: flex;
   align-items: flex-start;
-  gap: 1.5rem;
-  padding: 1.25rem 0.5rem;
+  gap: var(--space-12);
+  padding: var(--space-10) var(--space-4);
   border-top: 1px solid var(--app-border);
 }
 .remote-overview > div:first-child {
@@ -331,7 +331,7 @@ label.settings-control-row {
   max-width: 100%;
   aspect-ratio: 1;
   flex: none;
-  border-radius: 10px;
+  border-radius: var(--radius-art);
   outline: 0.5rem solid var(--app-content-surface);
   background: var(--app-content-surface);
   color: var(--app-accent-strong);
@@ -345,12 +345,12 @@ label.settings-control-row {
   position: absolute;
   inset: 0;
   margin: auto;
-  border-radius: 24%;
+  border-radius: var(--radius-code);
   box-shadow: 0 0 0 1.3px var(--app-accent);
 }
 
 .remote-address {
-  margin-block: 0.875rem;
+  margin-block: var(--space-7);
 }
 .remote-address code {
   user-select: all;
@@ -362,7 +362,7 @@ label.settings-control-row {
   padding: 0;
 }
 .settings-section-content .import-drop-zone h2 {
-  font-size: 1.125rem;
+  font-size: var(--type-heading);
 }
 
 .import-drop-zone {
@@ -370,9 +370,9 @@ label.settings-control-row {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: clamp(1.5rem, 8cqi, 3.25rem) 1rem;
+  padding: clamp(var(--space-12), 8cqi, var(--space-24)) var(--space-8);
   border: 1px dashed color-mix(in srgb, var(--app-accent) 60%, var(--app-border));
-  border-radius: 8px;
+  border-radius: var(--radius-popover);
   background: var(--app-control-surface);
 }
 
@@ -380,38 +380,38 @@ label.settings-control-row {
   width: 32px;
   height: 32px;
   color: var(--app-accent-strong);
-  margin-bottom: 1rem;
+  margin-bottom: var(--space-8);
 }
 
 .import-drop-zone .settings-action-row {
-  margin-block: 1.25rem 0.875rem;
+  margin-block: var(--space-10) var(--space-7);
   justify-content: center;
 }
 
 .import-formats {
-  font-size: 0.6875rem;
+  font-size: var(--type-caption);
 }
 
 .import-methods {
   display: grid;
-  gap: 1rem;
-  margin: 1.5rem 1rem;
+  gap: var(--space-8);
+  margin: var(--space-12) var(--space-8);
 }
 
 .import-methods > div {
   display: flex;
   align-items: flex-start;
-  gap: 0.875rem;
+  gap: var(--space-7);
 }
 
 .import-methods strong {
   display: block;
-  margin-bottom: 0.125rem;
+  margin-bottom: var(--space-1);
   color: var(--app-text);
 }
 
 .import-methods svg {
-  margin-top: 0.125rem;
+  margin-top: var(--space-1);
 }
 
 @container (width < 32rem) {
@@ -430,7 +430,7 @@ label.settings-control-row {
   .settings-disclosure-body {
     flex-direction: column;
     align-items: stretch;
-    gap: 1rem;
+    gap: var(--space-8);
   }
   .settings-disclosure-body > button {
     align-self: flex-end;
@@ -439,7 +439,7 @@ label.settings-control-row {
   .settings-group-header,
   .settings-scan,
   .settings-return {
-    gap: 0.625rem;
+    gap: var(--space-5);
   }
   .settings-section-content .settings-control-row > .workspace-secondary-action,
   .settings-group-header > button {
@@ -455,7 +455,7 @@ label.settings-control-row {
     display: none;
   }
   .settings-section-content .workspace-secondary-action {
-    padding-inline: 0.5rem;
+    padding-inline: var(--space-4);
   }
   .remote-controls .settings-control-row > div {
     min-height: 4.625rem;
@@ -471,19 +471,19 @@ label.settings-control-row {
     padding: 0;
   }
   .settings-select {
-    padding-inline-start: 0.45rem;
+    padding-inline-start: var(--space-4);
   }
   .remote-address code {
-    font-size: 0.6875rem;
+    font-size: var(--type-caption);
   }
 }
 .settings-control-group:has(h2:target) {
   background: var(--app-row-hover);
-  border-radius: 5px;
+  border-radius: var(--radius-control);
 }
 
 .settings-control-group h2 {
-  scroll-margin-block: 1.5rem;
+  scroll-margin-block: var(--space-12);
 }
 
 .settings-destinations p[data-warning] {

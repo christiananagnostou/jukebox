@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 mod catalog_search;
 
 const INDEX_HTML: &str = include_str!("../../.mobile-dist/index.html");
-const APP_CSS: &str = include_str!("remote_access/app.css");
+const APP_CSS: &str = include_str!("../../.mobile-dist/app.css");
 const DATA_CACHE_JS: &str = include_str!("remote_access/data-cache.js");
 const MANIFEST: &str = include_str!("remote_access/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../../.mobile-dist/sw.js");
@@ -107,7 +107,7 @@ struct RemoteAggregateQuery {
     q: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteTrackSummary {
     id: String,

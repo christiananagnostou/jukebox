@@ -125,14 +125,14 @@ export default component$((props: { kind: BuiltInCollectionKind; search: Signal<
     <section class="flex min-h-0 flex-1 flex-col" aria-label={definition.label}>
       <PageToolbar title={definition.label} secondary>
         <FindLibraryTerm search={search} />
-        <p class="text-xs tabular-nums text-slate-500">
+        <p class="text-xs tabular-nums text-muted">
           {catalog.total} {catalog.total === 1 ? 'track' : 'tracks'}
         </p>
       </PageToolbar>
       <div class="playlist-detail-status">
-        <p class="text-xs text-slate-400">{definition.description}</p>
+        <p class="text-xs text-muted">{definition.description}</p>
         {(catalog.error || state.playbackError) && (
-          <p class="mt-3 text-xs text-red-300" role="alert">
+          <p class="mt-3 text-xs text-error" role="alert">
             {catalog.error || state.playbackError}
           </p>
         )}
@@ -170,7 +170,7 @@ export default component$((props: { kind: BuiltInCollectionKind; search: Signal<
         })}
       >
         {catalog.status === 'loading' && !catalog.total && !query.value && (
-          <p class="m-auto text-sm text-slate-400" role="status">
+          <p class="m-auto text-sm text-muted" role="status">
             Loading collection…
           </p>
         )}

@@ -60,6 +60,8 @@ export const KEYBOARD_COMMAND_GROUPS: readonly KeyboardCommandGroup[] = [
     commands: [
       { key: 'j', command: 'Move selection down' },
       { key: 'k', command: 'Move selection up' },
+      { key: '← → / h l', command: 'Browse listening days or months' },
+      { key: 'Esc', command: 'Return to the Listen overview' },
       { key: 'h', command: 'Collapse a folder' },
       { key: 'l', command: 'Expand a folder' },
       { key: '↑ ↓ ← →', command: 'Navigate the focused folder tree' },

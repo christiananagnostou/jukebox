@@ -12,7 +12,7 @@ import Cover from './cover'
 import PlaybackLink from './playback-link'
 
 const QUEUE_ERROR_MESSAGE = 'Jukebox could not update the queue.'
-const ACTION_CLASS = 'playback-interactive rounded px-2 py-1 text-[11px]'
+const ACTION_CLASS = 'playback-interactive rounded px-2 py-1 text-caption'
 const PLAYBACK_ERROR_MESSAGE = 'Jukebox could not play that track.'
 
 function formatDuration(song: Song): string {

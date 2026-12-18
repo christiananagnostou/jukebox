@@ -52,10 +52,39 @@ export interface GroupHeading {
 
 export type GroupItem = GroupArtist | GroupAlbum | GroupTrack
 
+export type ListenQuery =
+  | { kind: 'overview'; start: number; end: number; previousStart: number; previousEnd: number }
+  | { kind: 'day'; date: number; through: number }
+
+export interface ListeningDay {
+  date: number
+  through: number
+  localMs: number
+  jellyfinMs: number
+  plays: number
+}
+
+export interface ListeningLeader {
+  kind: 'artist' | 'album' | 'track'
+  listenedMs: number
+  previousMs: number
+  plays: number
+}
+
+export interface ListeningOverview {
+  days: ListeningDay[]
+  hours: number[]
+  previousMs: number
+  artists: number
+  tracks: number
+  leaders: ListeningLeader[]
+}
+
 export interface GroupQuery extends Pick<TrackQueryScope, 'sort' | 'direction' | 'q'> {
   sourceIds: string[]
   view: GroupView
   collection?: GroupCollection
+  listen?: ListenQuery
   collapse: boolean
 }
 
@@ -69,6 +98,7 @@ export interface GroupPage {
   sourceUnavailable: boolean
   collapse: boolean
   collection: GroupHeading | null
+  overview?: ListeningOverview
 }
 
 export function groupSong(item: GroupTrack): Song {

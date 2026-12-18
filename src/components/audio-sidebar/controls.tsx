@@ -69,7 +69,7 @@ export const VolumeControls = component$(() => {
       />
       <button
         type="button"
-        class={`${VOLUME_BUTTON_CLASS} font-mono text-[11px] tabular-nums`}
+        class={`${VOLUME_BUTTON_CLASS} font-mono text-caption tabular-nums`}
         aria-label={`Reset volume to ${DEFAULT_VOLUME_PERCENT} percent`}
         title={`Reset volume to ${DEFAULT_VOLUME_PERCENT}%`}
         onClick$={() => storeActions.setVolumePercent(DEFAULT_VOLUME_PERCENT)}
@@ -201,7 +201,7 @@ export default component$(() => {
         >
           <Repeat />
           {store.playback.repeatMode === 'one' && (
-            <span aria-hidden="true" class="absolute bottom-0.5 right-0.5 text-[8px] font-bold">
+            <span aria-hidden="true" class="absolute bottom-0.5 right-0.5 text-micro font-bold">
               1
             </span>
           )}

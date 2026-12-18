@@ -363,7 +363,7 @@ export default component$<{
             preventdefault:submit
             onSubmit$={submitCopy}
           >
-            <p class="text-xs text-slate-400">
+            <p class="text-xs text-muted">
               Create an editable Jukebox playlist. Audio stays on Jellyfin. Copy {playable.value}{' '}
               {playable.value === 1 ? 'track' : 'tracks'} in playlist order
               {skipped.value > 0 ? ` and skip ${skipped.value} unavailable or non-audio items.` : '.'}
@@ -400,7 +400,7 @@ export default component$<{
               </button>
             </div>
             {copy.value.state === 'review' && copy.value.error && (
-              <p class="text-xs text-red-300" role="alert">
+              <p class="text-xs text-error" role="alert">
                 {copy.value.error}
               </p>
             )}
@@ -412,7 +412,7 @@ export default component$<{
           </Link>
         )}
         {view.value.state === 'error' && (
-          <p class="mt-2 text-sm text-red-300" role="alert">
+          <p class="mt-2 text-sm text-error" role="alert">
             {view.value.message}{' '}
             <button
               type="button"
@@ -451,7 +451,7 @@ export default component$<{
           </p>
         )}
         {playbackError.value && (
-          <p class="mt-2 text-sm text-red-300" role="alert">
+          <p class="mt-2 text-sm text-error" role="alert">
             {playbackError.value.message}{' '}
             {playbackError.value.retry && (
               <button

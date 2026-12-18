@@ -21,7 +21,7 @@
     "dev": "vite --mode ssr",
     "fmt": "oxfmt .",
     "fmt.check": "oxfmt --check .",
-    "lint": "oxlint src",
+    "lint": "oxlint src && node scripts/check-ui-tokens.mjs",
     "verify": "node scripts/verify.mjs",
     "pre-push": "npm run verify && npm run check:rust:built",
     "test": "vitest run",

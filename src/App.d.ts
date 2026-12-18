@@ -226,7 +226,7 @@ export interface StoreActions {
   selectMusicScope: QRL<(scope: MusicScope) => void>
   clearUpcoming: QRL<() => Promise<void>>
   clearPlayback: QRL<() => Promise<void>>
-  enqueueSong: QRL<(song: Song) => Promise<void>>
+  enqueueSong: QRL<(song: Song | Song[]) => Promise<void>>
   moveQueuedSong: QRL<(entryId: string, beforeEntryId?: string | null) => Promise<void>>
   playContextTrack: QRL<(index: number) => Promise<void> | undefined>
   loadQueueThrough: QRL<(index: number) => Promise<void> | undefined>

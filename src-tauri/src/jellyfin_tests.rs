@@ -649,22 +649,12 @@ fn cached_grouped_search_requires_current_sources_and_revision() {
     });
 }
 
-#[test]
-fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
-    tauri::async_runtime::block_on(async {
-        use crate::library::LibraryState;
-        use tower::ServiceExt;
-
-        let (mut state, fixture, upstream) = fixture(true).await;
-        fixture.index_fixture.store(5, Ordering::SeqCst);
-        let pool = crate::database::empty_test_pool().await;
-        let library = LibraryState::from_pool(pool.clone());
-        library.ensure_initialized().await.unwrap();
-        for (id, title, artist, track) in [
-            ("local-forest-1", "Glass Lantern", "Mira Bell", 1),
-            ("local-forest-2", "Silver Shore", "Eden Cross", 2),
-        ] {
-            sqlx::query(
+async fn seed_forest_album(pool: &sqlx::SqlitePool) {
+    for (id, title, artist, track) in [
+        ("local-forest-1", "Glass Lantern", "Mira Bell", 1),
+        ("local-forest-2", "Silver Shore", "Eden Cross", 2),
+    ] {
+        sqlx::query(
                 "INSERT INTO songs
                  (id, path, file, title, album, artist, genre, bpm, compilation, date, encoder,
                   trackTotal, trackNumber, codec, duration, sampleRate, side, startTime, favorRating,
@@ -678,10 +668,24 @@ fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
             .bind(artist)
             .bind(track)
             .bind(serde_json::json!({"releaseId": CO_CREDIT_RELEASE_ID, "albumArtist": "Mira Bell"}).to_string())
-            .execute(&pool)
+            .execute(pool)
             .await
             .unwrap();
-        }
+    }
+}
+
+#[test]
+fn grouped_artist_tracks_include_album_credits_and_only_their_guest_tracks() {
+    tauri::async_runtime::block_on(async {
+        use crate::library::LibraryState;
+        use tower::ServiceExt;
+
+        let (mut state, fixture, upstream) = fixture(true).await;
+        fixture.index_fixture.store(5, Ordering::SeqCst);
+        let pool = crate::database::empty_test_pool().await;
+        let library = LibraryState::from_pool(pool.clone());
+        library.ensure_initialized().await.unwrap();
+        seed_forest_album(&pool).await;
         state.catalog = Some(catalog::Catalog::new(library.clone()));
         let session = state.session(true).await.unwrap();
         let source = session.source_id("a1");
@@ -2457,3 +2461,144 @@ fn saved_playlist_tracks_use_authorized_music_roots_and_keep_the_session_on_deni
 
 #[path = "jellyfin_mixed_performance.rs"]
 mod mixed_performance;
+
+#[test]
+fn listen_uses_selected_sources_exact_copies_and_real_history() {
+    use crate::library::{catalog_groups::GroupedQuery, LibraryState};
+    use serde_json::json;
+
+    tauri::async_runtime::block_on(async {
+        let (mut state, fixture, upstream) = fixture(true).await;
+        fixture.index_fixture.store(5, Ordering::SeqCst);
+        let pool = crate::database::empty_test_pool().await;
+        let library = LibraryState::from_pool(pool.clone());
+        library.ensure_initialized().await.unwrap();
+        seed_forest_album(&pool).await;
+        state.catalog = Some(catalog::Catalog::new(library.clone()));
+        let session = state.session(true).await.unwrap();
+        let remote = session.source_id("a1");
+        state.refresh_catalog().await.unwrap();
+        let query = |sources: serde_json::Value,
+                     listen: serde_json::Value,
+                     collapse: bool|
+         -> GroupedQuery {
+            serde_json::from_value(json!({
+                "sourceIds":sources, "limit":100, "collapse":collapse,
+                "view":"tracks", "listen":listen
+            }))
+            .unwrap()
+        };
+        let read = |q: GroupedQuery| async {
+            serde_json::to_value(library.grouped_catalog(&state, q, false).await.unwrap()).unwrap()
+        };
+        let both = json!(["local", remote]);
+        let overview = json!({"kind":"overview","start":20260101,"end":20260131,"previousStart":20251201,"previousEnd":20251231});
+        assert!(library
+            .grouped_catalog(&state, query(both.clone(), overview.clone(), true), true)
+            .await
+            .is_err());
+        assert_eq!(
+            read(query(both.clone(), overview.clone(), true)).await["overview"]["days"],
+            json!([])
+        );
+        let album_query: GroupedQuery =
+            serde_json::from_value(json!({"view":"tracks","sourceIds":both,"collapse":true}))
+                .unwrap();
+        let page = read(album_query).await;
+        let song = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["track"]["title"] == "Glass Lantern")
+            .unwrap();
+        let jellyfin = song["copies"][1]["id"].as_str().unwrap();
+        for (at, source, id, ms) in [
+            ("2025-12-31 23:59", "local", "local-forest-1", 62000),
+            ("2026-01-01 00:01", "local", "local-forest-1", 120000),
+            ("2026-01-01 12:00", remote.as_str(), jellyfin, 110000),
+            ("2026-01-01 23:59", remote.as_str(), jellyfin, 60000),
+            ("2026-01-02 00:00", "local", "local-forest-1", 0),
+        ] {
+            sqlx::query(
+                "INSERT INTO play_history(track_id,catalog_source_id,title_snapshot,artist_snapshot,album_snapshot,
+                source_kind,started_at,ended_at,completed,listened_ms,open_slot)
+                VALUES (?1,?2,'Glass Lantern','','','context',datetime(?3,'utc'),datetime(?3,'utc'),0,?4,NULL)"
+            ).bind(id).bind(source).bind(at).bind(ms).execute(&pool).await.unwrap();
+        }
+        let summary = read(query(both.clone(), overview.clone(), true)).await;
+        let stats = &summary["overview"];
+        assert_eq!(stats["previousMs"], 62000);
+        let hours = stats["hours"].as_array().unwrap();
+        assert_eq!(hours.len(), 7 * 24);
+        // Thursday, from local midnight to just before Friday.
+        assert_eq!(hours[3 * 24], 120000);
+        assert_eq!(hours[3 * 24 + 12], 110000);
+        assert_eq!(hours[3 * 24 + 23], 60000);
+        assert_eq!(
+            hours
+                .iter()
+                .map(|value| value.as_i64().unwrap())
+                .sum::<i64>(),
+            290000
+        );
+        assert_eq!(stats["days"].as_array().unwrap().len(), 1);
+        let day = &stats["days"][0];
+        assert_eq!(day["date"], 20260101);
+        assert_eq!(day["localMs"], 120000);
+        assert_eq!(day["jellyfinMs"], 170000);
+        assert_eq!(day["plays"], 3);
+        assert_eq!(stats["tracks"], 1);
+        assert_eq!(
+            stats["leaders"].as_array().unwrap().len(),
+            summary["items"].as_array().unwrap().len()
+        );
+        let top = stats["leaders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "track")
+            .unwrap();
+        assert_eq!(top["listenedMs"], 290000);
+        assert_eq!(top["previousMs"], 62000);
+        assert_eq!(
+            read(query(both.clone(), overview.clone(), false)).await["overview"]["tracks"],
+            2
+        );
+        let replay = json!({"kind":"day","date":20260101,"through":day["through"]});
+        let history = read(query(both.clone(), replay.clone(), true)).await;
+        assert_eq!(history["total"], 3);
+        for (i, id) in ["local-forest-1", jellyfin, jellyfin]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(history["items"][i]["track"]["id"], id);
+        }
+        assert_eq!(
+            read(query(json!([remote]), replay.clone(), true)).await["total"],
+            2
+        );
+        assert_eq!(
+            read(query(json!(["local"]), replay.clone(), true)).await["total"],
+            1
+        );
+        sqlx::query("WITH RECURSIVE repeats(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM repeats WHERE n<103)
+            INSERT INTO play_history(track_id,catalog_source_id,title_snapshot,artist_snapshot,album_snapshot,
+                source_kind,started_at,ended_at,completed,listened_ms,open_slot)
+                SELECT 'local-forest-1','local','','','','context',datetime('2026-01-01 16:00','utc'),datetime('2026-01-01 16:00','utc'),1,60000,NULL FROM repeats"
+        ).execute(&pool).await.unwrap();
+        assert_eq!(read(query(both.clone(), replay, true)).await["total"], 3);
+        let all = read(query(both.clone(), overview, true)).await;
+        assert_eq!(all["overview"]["days"][0]["plays"], 106);
+        let mut last = query(
+            both,
+            json!({"kind":"day","date":20260101,"through":all["overview"]["days"][0]["through"]}),
+            true,
+        );
+        last.offset = 100;
+        last.limit = 6;
+        let page = read(last).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 6);
+        assert_eq!(page["items"][5]["track"]["id"], jellyfin);
+        upstream.abort();
+    });
+}

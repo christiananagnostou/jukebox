@@ -1,10 +1,10 @@
 import { $, component$, useContext, useSignal, type QRL } from '@builder.io/qwik'
-import { convertFileSrc } from '@tauri-apps/api/core'
 
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useGroupedCatalog } from '~/hooks/useGroupedCatalog'
 import { StoreActionsContext } from '~/routes/layout'
 import type { GroupAlbum, GroupCollection } from '~/services/catalog-groups'
+import { albumCover } from '~/services/desktop-catalog-groups'
 import { prepareGroupedPlayback } from '~/services/grouped-playback'
 import { aggregateItemAt } from '~/services/library-client'
 import type { GroupDestination } from '~/services/library-destination'
@@ -84,13 +84,7 @@ export const GroupedAlbums = component$<{ collection?: GroupCollection; onView$?
                 title={album.name}
                 artist={album.artist}
                 artistDestination={artist}
-                artwork={
-                  album.cover
-                    ? local && !album.cover.startsWith('http')
-                      ? convertFileSrc(album.cover)
-                      : album.cover
-                    : undefined
-                }
+                artwork={albumCover(album)}
                 year={album.year ? String(album.year) : undefined}
                 albumDestination={destination}
                 sourceKind={sourceKind}

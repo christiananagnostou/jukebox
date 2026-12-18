@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use super::super::music_identity::{name_key, same_credit, EditionEvidence, TrackEvidence};
 use super::BrowseKind;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Origin {
     pub source_id: String,
@@ -114,6 +114,7 @@ pub(super) struct Index {
     pub artists: Vec<Group>,
     pub albums: Vec<Group>,
     pub tracks: Vec<Group>,
+    track_order: OnceLock<Vec<usize>>,
     pub track_groups: Vec<usize>,
     pub album_groups: Vec<usize>,
     pub artist_groups: Vec<usize>,
@@ -299,6 +300,20 @@ fn related_artists(
 }
 
 impl Index {
+    // One compact lookup per cached source selection, shared across period changes.
+    pub(super) fn track_position(&self, origin: &Origin) -> Option<usize> {
+        let tracks = &self.copies.tracks;
+        let order = self.track_order.get_or_init(|| {
+            let mut order: Vec<_> = (0..tracks.len()).collect();
+            order.sort_unstable_by(|&a, &b| tracks[a].origin.cmp(&tracks[b].origin));
+            order
+        });
+        let pos = order
+            .binary_search_by(|&i| tracks[i].origin.cmp(origin))
+            .ok()?;
+        Some(order[pos])
+    }
+
     pub fn new(copies: Copies) -> Self {
         let mut album_map = CandidateGroups::new();
         let mut album_groups = vec![0; copies.albums.len()];
@@ -433,6 +448,7 @@ impl Index {
             artists: artist_map.groups,
             albums: album_map.groups,
             tracks: track_map.groups,
+            track_order: OnceLock::new(),
             track_groups,
             album_groups,
             artist_groups,

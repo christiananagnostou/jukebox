@@ -38,8 +38,9 @@ const html = document.replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/g, (origina
 await Promise.all(scripts)
 await writeFile(join(output, 'index.html'), html)
 const source = 'src-tauri/src/remote_access'
-for (const file of ['app.css', 'data-cache.js', 'manifest.webmanifest'])
-  await copyFile(join(source, file), join(output, file))
+const css = await Promise.all(['src/tokens.css', join(source, 'app.css')].map((file) => readFile(file, 'utf8')))
+await writeFile(join(output, 'app.css'), css.join('\n'))
+for (const file of ['data-cache.js', 'manifest.webmanifest']) await copyFile(join(source, file), join(output, file))
 await mkdir(join(output, 'icons'), { recursive: true })
 await copyFile(join(source, 'icon-192.png'), join(output, 'icons/icon-192.png'))
 await copyFile('src-tauri/icons/icon.png', join(output, 'icons/icon-512.png'))
