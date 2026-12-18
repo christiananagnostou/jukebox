@@ -18,10 +18,11 @@ import {
 } from '~/services/remote-status'
 import { getErrorMessage } from '~/utils/Errors'
 
-import { StoreContext } from '../layout'
+import { StoreActionsContext, StoreContext } from '../layout'
 
 export default component$(() => {
   const store = useContext(StoreContext)
+  const actions = useContext(StoreActionsContext)
   const state = useStore({
     busy: '' as '' | 'refresh' | ListeningAction,
     actionError: '',
@@ -45,6 +46,7 @@ export default component$(() => {
       }
     }
     await Promise.all([
+      force && actions.refreshPlaybackDevices(),
       remotePlayerStatus.read(force).then(
         (player) => {
           state.remoteAccess = player

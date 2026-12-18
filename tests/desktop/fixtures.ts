@@ -27,6 +27,7 @@ type DesktopFixtureOptions = {
   serveUrl?: string
   failOpenLogs?: boolean
   playbackPhone?: boolean
+  firstDeviceStatus?: 'pending' | 'failed'
   failServe?: boolean
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
@@ -1459,6 +1460,14 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (args.id === pairingId) pairingId = null
             return
           case 'companion_status':
+            if (options.firstDeviceStatus) {
+              const first = options.firstDeviceStatus
+              delete options.firstDeviceStatus
+              if (first === 'failed') throw new Error('Device status unavailable')
+              await new Promise<void>((resolve) =>
+                window.addEventListener('fixture-devices-ready', () => resolve(), { once: true })
+              )
+            }
             return {
               pendingId: pairingId,
               devices,

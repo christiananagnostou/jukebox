@@ -133,12 +133,15 @@ export function bindPlaybackDevices(store: Store, local: PlaybackViewState) {
       return
     }
     refreshing = true
+    if (store.devices === null) store.devices = undefined
     const epoch = revision
     try {
       const status = await deviceStatus()
       if (!disposed && epoch === revision) project(status)
     } catch {
-      if (!disposed && epoch === revision && store.devices?.output.selected) {
+      if (disposed || epoch !== revision) return
+      if (!store.devices) store.devices = null
+      else if (store.devices.output.selected) {
         clearInterval(tick)
         tick = undefined
         store.playback.isPaused = true
@@ -153,8 +156,9 @@ export function bindPlaybackDevices(store: Store, local: PlaybackViewState) {
     }
   }
   const subscription = listen('companion://devices', refresh)
-  void subscription.then(refresh).catch(() => undefined)
+  void subscription.then(refresh, refresh)
   return {
+    refresh,
     sessionChanged(event: 'changing' | 'settled' | 'expired') {
       revision++
       changingSession = event === 'changing'

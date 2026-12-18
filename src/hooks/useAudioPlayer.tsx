@@ -1497,6 +1497,10 @@ function waitForRestore(slot: { value: NoSerialize<PendingStart> | null | undefi
 
 export function useAudioPlayer(store: Store) {
   const controller = useSignal<NoSerialize<PlaybackController>>()
+  const devices = useSignal<NoSerialize<ReturnType<typeof bindPlaybackDevices>>>()
+  const refreshPlaybackDevices = $(async () => {
+    await devices.value?.refresh()
+  })
   const pendingStart = useSignal<NoSerialize<PendingStart> | null>()
   const equalizer = useSignal<NoSerialize<DesktopEqualizer>>()
   const setEqualizerPreset = $((preset: EqualizerPreset) => {
@@ -1583,10 +1587,10 @@ export function useAudioPlayer(store: Store) {
     let disposed = false
     let unbindEvents = () => {}
     let unbindCompanion = () => {}
-    let devices: ReturnType<typeof bindPlaybackDevices> | undefined
+    devices.value = noSerialize(bindPlaybackDevices(store, local.playback))
     let unbindMediaActions = () => {}
     const unbindJellyfin = subscribeJellyfinSession((event) => {
-      devices?.sessionChanged(event)
+      devices.value?.sessionChanged(event)
       if (event === 'settled') playbackController.refreshVisibleMetadata()
       else playbackController.invalidateRemoteMetadata(event === 'expired')
     })
@@ -1600,7 +1604,6 @@ export function useAudioPlayer(store: Store) {
       .then(() => {
         if (disposed) return
         unbindEvents = bindPlaybackEvents(local, transport, playbackController)
-        devices = bindPlaybackDevices(store, local.playback)
         unbindCompanion = bindCompanionAudio(playbackController.transfer)
         if ('mediaSession' in navigator) {
           unbindMediaActions = bindPlaybackMediaActions(navigator.mediaSession, {
@@ -1628,7 +1631,8 @@ export function useAudioPlayer(store: Store) {
       playbackController.dispose()
       controller.value = undefined
       unbindEvents()
-      devices?.dispose()
+      devices.value?.dispose()
+      devices.value = undefined
       unbindCompanion()
       unbindMediaActions()
       unbindJellyfin()
@@ -1665,6 +1669,7 @@ export function useAudioPlayer(store: Store) {
     prevSong,
     resumeSong,
     retryPlayback,
+    refreshPlaybackDevices,
     removeQueuedSong,
     loadQueueThrough,
     retryTrackMetadata,

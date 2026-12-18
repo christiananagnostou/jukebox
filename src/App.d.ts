@@ -14,7 +14,8 @@ export interface Store {
   musicSources: MusicSourcesState
   jellyfinCatalogRefreshKey: number
   libraryCatalog: { refreshKey: number; folderErrors: Record<string, string> }
-  devices?: DeviceStatus
+  // Undefined during sign-in restoration, null after an unsuccessful initial read.
+  devices?: DeviceStatus | null
   playback: PlaybackViewState
   equalizer: { preset: EqualizerPreset; message: string }
   pendingRatings: Record<string, Song['favorRating']>
@@ -224,6 +225,7 @@ export type ListItemStyle = {
 
 export interface StoreActions {
   refreshLibraryFolder: QRL<(rootId: number) => Promise<LibraryRefresh>>
+  refreshPlaybackDevices: QRL<() => Promise<void>>
   refreshMusicSources: QRL<() => Promise<void>>
   selectMusicScope: QRL<(scope: MusicScope) => void>
   clearUpcoming: QRL<() => Promise<void>>

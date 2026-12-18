@@ -182,19 +182,27 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
             </button>
           </div>
         ))}
-        {available && signedIn && !invitation && (
+        {available && signedIn !== false && !invitation && (
           <div class="settings-control-row">
             <div>
               <h2>
                 <NavigationIcon name="phone" />
                 {devices.length ? 'Another iPhone' : 'Jukebox for iPhone'}
               </h2>
-              <p>Use the same Jellyfin account to see and control playback on both devices.</p>
+              {store.devices === null ? (
+                <p role="alert">Couldn’t check paired devices. Choose Check status to try again.</p>
+              ) : store.devices === undefined ? (
+                <p role="status">Checking your Jellyfin sign-in…</p>
+              ) : (
+                <p>Use the same Jellyfin account to see and control playback on both devices.</p>
+              )}
               <p>Local files stay on this computer.</p>
             </div>
-            <button class="workspace-secondary-action" type="button" onClick$={pair} disabled={state.busy}>
-              Pair iPhone
-            </button>
+            {signedIn && (
+              <button class="workspace-secondary-action" type="button" onClick$={pair} disabled={state.busy}>
+                Pair iPhone
+              </button>
+            )}
           </div>
         )}
         {state.message && (
