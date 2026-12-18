@@ -1619,6 +1619,11 @@ export async function companionAudio(
   page: Page,
   ticket: 'preflight' | 'receive' | 'release' | 'receive-paused' | 'remote-play' | 'remote-next' | 'remote-seek'
 ) {
+  await page.waitForFunction(() =>
+    (window as FixtureWindow).jukeboxCalls.some(
+      (call) => call.command === 'plugin:event|listen' && call.args.event === 'companion://audio' && call.done != null
+    )
+  )
   await page.evaluate((ticket) => (window as FixtureWindow).emitFixtureEvent('companion://audio', ticket), ticket)
   await page.waitForFunction(
     (ticket) =>

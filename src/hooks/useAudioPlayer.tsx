@@ -904,15 +904,17 @@ export function createPlaybackController(
     }
   }
 
+  const selectedOutput = () => store.output?.selected ?? null
+
   const startSelection = (
     prepare: (signal: AbortSignal) => PlaybackInput | undefined | Promise<PlaybackInput | undefined>
   ) =>
     withIntent(async (signal) => {
       clearIssue()
       const generation = remoteGeneration
-      const output = store.output?.selected
+      const output = selectedOutput()
       const selection = await prepare(signal)
-      if (!selection || signal.aborted || output !== store.output?.selected) return
+      if (!selection || signal.aborted || output !== selectedOutput()) return
       if (output) {
         const trackIds = selection.trackIds.slice(selection.index)
         const boundary = trackIds.findIndex((id) => !parseJellyfinId(id))
@@ -933,7 +935,7 @@ export function createPlaybackController(
         url = loadedMedia?.id === song.id ? loadedMedia.url : await waitForIntent(resolveSource(song), signal)
         if (!url && !signal.aborted) throw new PlaybackFailure('playback')
       } catch (error) {
-        if (signal.aborted) return
+        if (signal.aborted || output !== selectedOutput()) return
         recordPlaybackClientEvent('source_authorization_failed')
         failTrack(
           song.id,
@@ -943,7 +945,7 @@ export function createPlaybackController(
         )
         throw new ReportedPlaybackFailure(error)
       }
-      if (signal.aborted || !url || lostAuthorization()) return
+      if (signal.aborted || !url || lostAuthorization() || output !== selectedOutput()) return
       await runTransition(
         {
           type: 'replaceContext',
