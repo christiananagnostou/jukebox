@@ -72,9 +72,12 @@ test('a late Jellyfin rating cannot overwrite the new track and remote scopes ne
 
 test('Listen uses the same exact destinations and source selection as built-in playlists', async ({ page }) => {
   await mockDesktop(page, { mixedCollections: true, exposeSources: true })
-  await page.goto('/#radio')
+  await page.goto('/')
+  const day = page.getByRole('group', { name: 'Listening by day' }).locator('button:enabled').first()
+  await expect(page.getByRole('main').locator('.listening-legend [data-kind=remote]')).toBeVisible()
+  await day.click()
   const recent = page.getByRole('main').getByRole('table')
-  const remote = recent.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true })
+  const remote = recent.getByRole('button', { name: 'Play Track 1 by Fixture artist', exact: true }).first()
   const local = recent.getByRole('button', { name: 'Play Local Song 1 by Local Artist 1', exact: true })
   await expect(remote).toBeEnabled()
   await expect(local).toBeEnabled()
@@ -83,6 +86,8 @@ test('Listen uses the same exact destinations and source selection as built-in p
   const sourceTrigger = page.getByLabel('Sources, All sources', { exact: true })
   await sourceTrigger.press('Enter')
   await page.getByRole('checkbox', { name: 'On this device', exact: true }).press('Space')
+  await expect(page.getByRole('main').locator('.listening-legend [data-kind=remote]')).toHaveCount(0)
+  await day.click()
   await expect(local).toBeEnabled()
   await expect(remote).toHaveCount(0)
 })

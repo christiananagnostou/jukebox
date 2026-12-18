@@ -2484,7 +2484,7 @@ fn listen_uses_selected_sources_exact_copies_and_real_history() {
          -> GroupedQuery {
             serde_json::from_value(json!({
                 "sourceIds":sources, "limit":100, "collapse":collapse,
-                "view":if listen["kind"]=="crate" {"albums"}else{"tracks"}, "listen":listen
+                "view":"tracks", "listen":listen
             }))
             .unwrap()
         };
@@ -2492,112 +2492,113 @@ fn listen_uses_selected_sources_exact_copies_and_real_history() {
             serde_json::to_value(library.grouped_catalog(&state, q, false).await.unwrap()).unwrap()
         };
         let both = json!(["local", remote]);
-        let shelf = |name: &str| json!({"kind":"crate","shelf":name,"seed":100});
-        let radio = |name: &str| json!({"kind":"radio","station":name,"seed":42});
-        let all = read(query(both.clone(), shelf("shuffle"), true)).await;
-        let forest = |v: &serde_json::Value| {
-            v["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|item| item["name"] == "Forest Sessions")
-                .count()
-        };
-        assert_eq!(forest(&all), 1);
+        let overview = json!({"kind":"overview","start":20260101,"end":20260131,"previousStart":20251201,"previousEnd":20251231});
+        assert!(library
+            .grouped_catalog(&state, query(both.clone(), overview.clone(), true), true)
+            .await
+            .is_err());
         assert_eq!(
-            forest(&read(query(both.clone(), shelf("shuffle"), false)).await),
-            2
+            read(query(both.clone(), overview.clone(), true)).await["overview"]["days"],
+            json!([])
         );
-        let mix = query(both.clone(), radio("blend"), true);
-        let page = read(mix.clone()).await;
-        assert_eq!(page, read(mix).await);
+        let album_query: GroupedQuery =
+            serde_json::from_value(json!({"view":"tracks","sourceIds":both,"collapse":true}))
+                .unwrap();
+        let page = read(album_query).await;
         let song = page["items"]
             .as_array()
             .unwrap()
             .iter()
             .find(|row| row["track"]["title"] == "Glass Lantern")
             .unwrap();
-        assert_eq!(song["copies"][1]["sourceId"], remote);
         let jellyfin = song["copies"][1]["id"].as_str().unwrap();
-        let rewind = json!({"kind":"rewind"});
-        assert!(library
-            .grouped_catalog(&state, query(both.clone(), rewind.clone(), true), true)
-            .await
-            .is_err());
-        assert_eq!(
-            read(query(both.clone(), rewind.clone(), true)).await["total"],
-            0
-        );
-        for (at, source, id) in [
-            ("08:00", "local", "local-forest-1"),
-            ("17:00", remote.as_str(), jellyfin),
-            ("17:03", "local", "local-forest-1"),
-            ("17:06", remote.as_str(), jellyfin),
+        for (at, source, id, ms) in [
+            ("2025-12-31 23:59", "local", "local-forest-1", 62000),
+            ("2026-01-01 00:01", "local", "local-forest-1", 120000),
+            ("2026-01-01 12:00", remote.as_str(), jellyfin, 110000),
+            ("2026-01-01 23:59", remote.as_str(), jellyfin, 60000),
+            ("2026-01-02 00:00", "local", "local-forest-1", 0),
         ] {
             sqlx::query(
                 "INSERT INTO play_history(track_id,catalog_source_id,title_snapshot,artist_snapshot,album_snapshot,
                 source_kind,started_at,ended_at,completed,listened_ms,open_slot)
-                VALUES (?1,?2,'Glass Lantern','','','context',?3,?3,1,120000,NULL)"
-            ).bind(id).bind(source).bind(format!("2026-01-01T{at}:00Z")).execute(&pool).await.unwrap();
+                VALUES (?1,?2,'Glass Lantern','','','context',datetime(?3,'utc'),datetime(?3,'utc'),0,?4,NULL)"
+            ).bind(id).bind(source).bind(at).bind(ms).execute(&pool).await.unwrap();
         }
-        let history = read(query(both.clone(), rewind.clone(), true)).await;
-        assert_eq!(history["sessions"].as_array().unwrap().len(), 2);
-        assert_eq!(history["sessions"][0]["listenedMs"], 360000);
+        let summary = read(query(both.clone(), overview.clone(), true)).await;
+        let stats = &summary["overview"];
+        assert_eq!(stats["previousMs"], 62000);
+        let hours = stats["hours"].as_array().unwrap();
+        assert_eq!(hours.len(), 7 * 24);
+        // Thursday, from local midnight to just before Friday.
+        assert_eq!(hours[3 * 24], 120000);
+        assert_eq!(hours[3 * 24 + 12], 110000);
+        assert_eq!(hours[3 * 24 + 23], 60000);
+        assert_eq!(
+            hours
+                .iter()
+                .map(|value| value.as_i64().unwrap())
+                .sum::<i64>(),
+            290000
+        );
+        assert_eq!(stats["days"].as_array().unwrap().len(), 1);
+        let day = &stats["days"][0];
+        assert_eq!(day["date"], 20260101);
+        assert_eq!(day["localMs"], 120000);
+        assert_eq!(day["jellyfinMs"], 170000);
+        assert_eq!(day["plays"], 3);
+        assert_eq!(stats["tracks"], 1);
+        assert_eq!(
+            stats["leaders"].as_array().unwrap().len(),
+            summary["items"].as_array().unwrap().len()
+        );
+        let top = stats["leaders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "track")
+            .unwrap();
+        assert_eq!(top["listenedMs"], 290000);
+        assert_eq!(top["previousMs"], 62000);
+        assert_eq!(
+            read(query(both.clone(), overview.clone(), false)).await["overview"]["tracks"],
+            2
+        );
+        let replay = json!({"kind":"day","date":20260101,"through":day["through"]});
+        let history = read(query(both.clone(), replay.clone(), true)).await;
         assert_eq!(history["total"], 3);
-        for (i, id) in [jellyfin, "local-forest-1", jellyfin]
+        for (i, id) in ["local-forest-1", jellyfin, jellyfin]
             .into_iter()
             .enumerate()
         {
             assert_eq!(history["items"][i]["track"]["id"], id);
         }
-        let earlier = json!({"kind":"rewind","session":history["sessions"][1]["id"]});
-        assert_eq!(read(query(both.clone(), earlier, true)).await["total"], 1);
         assert_eq!(
-            read(query(json!([remote]), rewind.clone(), true)).await["total"],
+            read(query(json!([remote]), replay.clone(), true)).await["total"],
             2
         );
         assert_eq!(
-            read(query(json!(["local"]), rewind, true)).await["total"],
+            read(query(json!(["local"]), replay.clone(), true)).await["total"],
             1
         );
-        assert_eq!(
-            forest(&read(query(both.clone(), shelf("barelyPlayed"), true)).await),
-            1
+        sqlx::query("WITH RECURSIVE repeats(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM repeats WHERE n<103)
+            INSERT INTO play_history(track_id,catalog_source_id,title_snapshot,artist_snapshot,album_snapshot,
+                source_kind,started_at,ended_at,completed,listened_ms,open_slot)
+                SELECT 'local-forest-1','local','','','','context',datetime('2026-01-01 16:00','utc'),datetime('2026-01-01 16:00','utc'),1,60000,NULL FROM repeats"
+        ).execute(&pool).await.unwrap();
+        assert_eq!(read(query(both.clone(), replay, true)).await["total"], 3);
+        let all = read(query(both.clone(), overview, true)).await;
+        assert_eq!(all["overview"]["days"][0]["plays"], 106);
+        let mut last = query(
+            both,
+            json!({"kind":"day","date":20260101,"through":all["overview"]["days"][0]["through"]}),
+            true,
         );
-        assert_eq!(
-            forest(&read(query(both.clone(), shelf("unplayed"), true)).await),
-            0
-        );
-        assert_eq!(
-            forest(&read(query(both.clone(), shelf("rediscover"), true)).await),
-            1
-        );
-        assert_eq!(
-            read(query(both.clone(), radio("familiar"), true)).await["total"],
-            1
-        );
-        assert_eq!(
-            read(query(both.clone(), radio("familiar"), false)).await["total"],
-            2
-        );
-        assert_eq!(
-            read(query(json!(["local"]), radio("unplayed"), true)).await["total"],
-            1
-        );
-        sqlx::query("INSERT INTO jellyfin_track_ratings(track_id,source_id,rating) VALUES(?,?,1)")
-            .bind(jellyfin)
-            .bind(&remote)
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            read(query(both, radio("favorites"), true)).await["total"],
-            1
-        );
-        assert_eq!(
-            read(query(json!(["local"]), radio("favorites"), true)).await["total"],
-            0
-        );
+        last.offset = 100;
+        last.limit = 6;
+        let page = read(last).await;
+        assert_eq!(page["items"].as_array().unwrap().len(), 6);
+        assert_eq!(page["items"][5]["track"]["id"], jellyfin);
         upstream.abort();
     });
 }

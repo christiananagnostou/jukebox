@@ -1,25 +1,8 @@
 import type { NavigationIconName } from '~/services/app-commands'
 
-type IconName =
-  | 'crates'
-  | 'radio'
-  | 'rewind'
-  | NavigationIconName
-  | 'chevron'
-  | 'privacy'
-  | 'window'
-  | 'copy'
-  | 'clock'
-  | 'check'
-  | 'phone'
-  | 'plus'
+type IconName = NavigationIconName | 'chevron' | 'privacy' | 'window' | 'copy' | 'clock' | 'check' | 'phone' | 'plus'
 
 const paths: Record<Exclude<IconName, 'jellyfin'>, string[]> = {
-  crates: ['M2 3h3v10H2zM7.5 3v10M10 3l2.5-.5 2 10-2.5.5z'],
-  radio: [
-    'M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0M5 5a4.25 4.25 0 0 0 0 6M11 5a4.25 4.25 0 0 1 0 6M3 3a7 7 0 0 0 0 10M13 3a7 7 0 0 1 0 10',
-  ],
-  rewind: ['M2 7a6 6 0 1 1 1.5 5M2 3v4h4M8 5v3l2 1'],
   chevron: ['m6 3.5 4.5 4.5L6 12.5'],
   privacy: ['M8 1.5 14 4v3c0 3.6-2.8 6.2-6 7.5C4.8 13.2 2 10.6 2 7V4Z', 'm5.4 7.8 1.8 1.9 3.5-3.6'],
   window: ['M2 2.5h12v11H2Z', 'M2 6h12M4 4.25h.1m1.8 0H6'],

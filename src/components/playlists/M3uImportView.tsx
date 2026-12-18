@@ -134,15 +134,15 @@ export default component$((props: M3uImportViewProps) => {
         </div>
       </PageToolbar>
       <div class="playlist-detail-status">
-        <p class="text-xs text-slate-400">Nothing is created until you apply this reviewed import.</p>
+        <p class="text-xs text-muted">Nothing is created until you apply this reviewed import.</p>
 
         <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
           {m3uPreviewStats(preview).map((stat) => (
-            <div key={stat.label} class="border border-gray-700 bg-gray-900 px-3 py-2">
-              <div class={`text-lg tabular-nums ${stat.tone === 'warning' ? 'text-amber-300' : 'text-slate-200'}`}>
+            <div key={stat.label} class="border border-line bg-canvas px-3 py-2">
+              <div class={`text-lg tabular-nums ${stat.tone === 'warning' ? 'text-warning' : 'text-ink'}`}>
                 {stat.value}
               </div>
-              <div class="text-xs text-slate-500">{stat.label}</div>
+              <div class="text-xs text-muted">{stat.label}</div>
             </div>
           ))}
         </div>
@@ -153,7 +153,7 @@ export default component$((props: M3uImportViewProps) => {
           onSubmit$={applyImport}
           class="mt-4 flex max-w-2xl flex-wrap items-end gap-2"
         >
-          <label class="grid min-w-[240px] flex-1 gap-1 text-xs text-slate-400">
+          <label class="grid min-w-[240px] flex-1 gap-1 text-xs text-muted">
             New playlist name
             <input
               class={INPUT_CLASS}
@@ -167,15 +167,15 @@ export default component$((props: M3uImportViewProps) => {
 
         <div class="mt-3 min-h-4 text-xs" aria-live="polite">
           {error.value ? (
-            <span role="alert" class="text-red-300">
+            <span role="alert" class="text-error">
               {error.value}
             </span>
           ) : skipped ? (
-            <span class="text-amber-300">
+            <span class="text-warning">
               {skipped} {skipped === 1 ? 'entry will' : 'entries will'} be skipped. Review the redacted issues below.
             </span>
           ) : (
-            <span class="text-slate-400">Every entry is ready to import.</span>
+            <span class="text-muted">Every entry is ready to import.</span>
           )}
         </div>
       </div>
@@ -183,16 +183,16 @@ export default component$((props: M3uImportViewProps) => {
       {issueCount ? (
         <>
           <div
-            class="grid min-h-[30px] grid-cols-[80px_140px_minmax(0,1fr)] border-b border-gray-700 text-xs text-slate-400"
+            class="grid min-h-[30px] grid-cols-[80px_140px_minmax(0,1fr)] border-b border-line text-xs text-muted"
             style={{ paddingRight: 'var(--scrollbar-width)' }}
           >
             <span class="flex items-center px-3">Line</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Issue</span>
-            <span class="flex items-center border-l border-gray-700 px-3">Track</span>
+            <span class="flex items-center border-l border-line px-3">Issue</span>
+            <span class="flex items-center border-l border-line px-3">Track</span>
           </div>
           <div class="relative min-h-0 flex-1">
             {catalog.status === 'loading' && catalog.total === 0 && (
-              <div class="grid h-full place-items-center p-8 text-sm text-slate-400">Loading import review…</div>
+              <div class="grid h-full place-items-center p-8 text-sm text-muted">Loading import review…</div>
             )}
             <VirtualList
               numItems={catalog.total || issueCount}
@@ -200,18 +200,18 @@ export default component$((props: M3uImportViewProps) => {
               onRangeChange={$((startIndex, endIndex) => pager.value?.ensureRange(startIndex, endIndex))}
               renderItem={component$(({ index, style }: { index: number; style: ListItemStyle }) => {
                 const issue = m3uIssueAt(catalog, index)
-                if (!issue) return <div class="bg-gray-900" style={{ ...style, height: `${ISSUE_ROW_HEIGHT}px` }} />
+                if (!issue) return <div class="bg-canvas" style={{ ...style, height: `${ISSUE_ROW_HEIGHT}px` }} />
                 return (
                   <div
                     key={`${issue.line}:${issue.kind}:${issue.name}`}
-                    class="grid grid-cols-[80px_140px_minmax(0,1fr)] border-b border-gray-800 text-sm"
+                    class="grid grid-cols-[80px_140px_minmax(0,1fr)] border-b border-line text-sm"
                     style={{ ...style, height: `${ISSUE_ROW_HEIGHT}px` }}
                   >
-                    <span class="flex items-center px-3 tabular-nums text-slate-500">{issue.line}</span>
-                    <span class="flex items-center border-l border-gray-800 px-3 text-amber-300">
+                    <span class="flex items-center px-3 tabular-nums text-muted">{issue.line}</span>
+                    <span class="flex items-center border-l border-line px-3 text-warning">
                       {m3uIssueLabel(issue.kind)}
                     </span>
-                    <span class="flex min-w-0 items-center border-l border-gray-800 px-3">
+                    <span class="flex min-w-0 items-center border-l border-line px-3">
                       <span class="truncate" title={issue.name}>
                         {issue.name}
                       </span>
@@ -226,9 +226,9 @@ export default component$((props: M3uImportViewProps) => {
           </p>
         </>
       ) : (
-        <div class="grid flex-1 place-items-center p-8 text-center text-sm text-slate-400">
+        <div class="grid flex-1 place-items-center p-8 text-center text-sm text-muted">
           <div>
-            <p class="text-slate-300">All entries matched your library.</p>
+            <p class="text-ink">All entries matched your library.</p>
             <p class="mt-2">Apply the import to create a new manual playlist.</p>
           </div>
         </div>

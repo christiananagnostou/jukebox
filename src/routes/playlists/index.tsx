@@ -835,7 +835,7 @@ export default component$(() => {
                     Duplicate
                   </button>
                   <button
-                    class={`${BUTTON_CLASS} border-red-900 text-red-300`}
+                    class={`${BUTTON_CLASS} border-danger-line text-error`}
                     onClick$={() => {
                       state.editor = state.editor === 'delete' ? '' : 'delete'
                     }}
@@ -931,10 +931,10 @@ export default component$(() => {
                   )}
 
                   {state.editor === 'delete' && (
-                    <div class="mt-3 flex flex-wrap items-center gap-3 border border-red-900 bg-red-950 px-3 py-2 text-sm">
+                    <div class="mt-3 flex flex-wrap items-center gap-3 border border-danger-line bg-danger px-3 py-2 text-sm">
                       <span>Delete this playlist and its entries?</span>
                       <button
-                        class={`${BUTTON_CLASS} border-red-600 text-red-200`}
+                        class={`${BUTTON_CLASS} border-error text-error`}
                         onClick$={deletePlaylistRecord}
                         disabled={busy.value}
                       >
@@ -949,11 +949,11 @@ export default component$(() => {
                   {(selectedStatus.value || state.notice) && (
                     <div class="py-1 text-xs" aria-live="polite">
                       {selectedStatus.value ? (
-                        <span role="alert" class="text-red-300">
+                        <span role="alert" class="text-error">
                           {selectedStatus.value}
                         </span>
                       ) : (
-                        <span class="text-slate-400">{state.notice}</span>
+                        <span class="text-muted">{state.notice}</span>
                       )}
                     </div>
                   )}

@@ -3,7 +3,6 @@ import { $, component$, useContext, useSignal, useVisibleTask$, type QRL } from 
 import type { useCatalogTracks } from '~/components/library'
 import { CollectionPlay } from '~/components/library/CollectionControls'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
-import { Shuffle } from '~/components/svg/PlaybackModeIcons'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
 import { captureCatalogContinuation, readCatalogContinuation } from '~/services/catalog-continuation'
 import { groupSong } from '~/services/catalog-groups'
@@ -13,10 +12,6 @@ export function useListenKeys(move: QRL<(step: number) => void>) {
   const store = useContext(StoreContext)
   useVisibleTask$(
     ({ cleanup }) => {
-      // The toolbar owns its keys. Move focus into the chosen view after tab activation.
-      if (document.activeElement?.matches('.listen-modes a')) {
-        document.activeElement.closest<HTMLElement>('.listen')?.focus({ preventScroll: true })
-      }
       const browse = (event: KeyboardEvent) => {
         if (
           store.showKeyShortcuts ||
@@ -43,7 +38,7 @@ export function useListenKeys(move: QRL<(step: number) => void>) {
         ) {
           event.target.closest<HTMLElement>('.listen')?.focus({ preventScroll: true })
         }
-        if (!step) return
+        if (!step && event.key !== 'Escape') return
         event.preventDefault()
         void move(step)
       }
@@ -54,15 +49,9 @@ export function useListenKeys(move: QRL<(step: number) => void>) {
   )
 }
 
-export const ShuffleButton = component$<{ label: string; onPick$: QRL<() => void> }>(({ label, onPick$ }) => (
-  <button class="listen-icon" type="button" aria-label={label} title={label} onClick$={onPick$}>
-    <Shuffle />
-  </button>
-))
-
 type Tracks = ReturnType<typeof useCatalogTracks>
 
-// A long box set can scroll its first page out of the virtual table's cache.
+// A long day can scroll its first page out of the virtual table's cache.
 async function startAvailable(tracks: Tracks) {
   const scope = tracks.scope.value
   if (!tracks.state.pages['0']) await tracks.loadRange(0, 0)

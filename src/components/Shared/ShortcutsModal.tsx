@@ -41,9 +41,7 @@ export const ShortcutsModal = component$(() => {
         </header>
         {KEYBOARD_COMMAND_GROUPS.map((shortcutGroup, i) => (
           <div key={i}>
-            <span class="pb-2 -mb-1 border-b border-slate-700 w-full text-gray-200 text-center block">
-              {shortcutGroup.title}
-            </span>
+            <span class="pb-2 -mb-1 border-b border-line w-full text-ink text-center block">{shortcutGroup.title}</span>
 
             {shortcutGroup.commands.map((shortcut) => (
               <span key={shortcut.command} class="flex justify-between mt-4 w-64 text-sm">
@@ -53,7 +51,7 @@ export const ShortcutsModal = component$(() => {
                   {shortcut.key?.split(' ').map((key) => (
                     <kbd
                       key={key}
-                      class="ml-1 text-[10px] leading-[110%] py-[4px] px-[3px] min-w-[20px] inline-grid place-items-center text-center rounded bg-gray-700"
+                      class="ml-1 text-marker leading-[110%] py-1 px-1 min-w-[20px] inline-grid place-items-center text-center rounded bg-raised"
                     >
                       {(() => {
                         if (key === '⇧') return <Shift />

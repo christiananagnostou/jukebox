@@ -2,378 +2,263 @@ use super::{BrowseKind, GroupedQuery, Index, LibraryError, Origin, Selection, MA
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::SqliteConnection;
-use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
 
-const CRATE_SIZE: usize = 15;
-const MIX_SIZE: usize = 20;
-const SESSION_COUNT: usize = 14;
-const SESSION_GAP: i64 = 30 * 60;
+const LEADERS: usize = 5;
 
+// Dates are local calendar keys (YYYYMMDD), never a count of 24-hour periods.
 #[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub(crate) enum Listen {
-    Crate { shelf: Shelf, seed: u32 },
-    Radio { station: Station, seed: u32 },
-    Rewind { session: Option<i64> },
+    Overview {
+        start: i32,
+        end: i32,
+        previous_start: i32,
+        previous_end: i32,
+    },
+    Day {
+        date: i32,
+        through: i64,
+    },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Shelf {
-    Shuffle,
-    Rediscover,
-    BarelyPlayed,
-    Unplayed,
+struct Day {
+    date: i32,
+    through: i64,
+    local_ms: i64,
+    jellyfin_ms: i64,
+    plays: usize,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Station {
-    Favorites,
-    Familiar,
-    Blend,
-    DeepCuts,
-    Unplayed,
+enum Chart {
+    Artist,
+    Album,
+    Track,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Session {
-    id: i64,
-    started_at: String,
+struct Leader {
+    kind: Chart,
     listened_ms: i64,
-    count: usize,
+    plays: usize,
+    previous_ms: i64,
 }
 
-type History = HashMap<Origin, (i64, i64)>;
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Overview {
+    days: Vec<Day>,
+    hours: Vec<i64>,
+    previous_ms: i64,
+    artists: usize,
+    tracks: usize,
+    // Parallel to the returned track rows. Each row supplies authorized artwork and links.
+    leaders: Vec<Leader>,
+}
+
+#[derive(Default)]
+struct Total {
+    copy: usize,
+    ms: i64,
+    previous_ms: i64,
+    plays: usize,
+}
+
+impl Total {
+    fn add(&mut self, copy: usize, ms: i64, current: bool) {
+        if current {
+            self.ms += ms;
+            self.plays += 1;
+            self.copy = copy;
+        } else {
+            self.previous_ms += ms;
+        }
+    }
+}
+
+fn selection(index: &Index, copy: usize, collapse: bool) -> Selection {
+    let group = index.track_groups[copy];
+    let members = &index.tracks[group].members;
+    Selection {
+        primary: copy,
+        group,
+        copies: (collapse && members.len() > 1).then(|| members.clone()),
+    }
+}
+
+impl Overview {
+    fn rank(
+        &mut self,
+        kind: Chart,
+        totals: impl Iterator<Item = Total>,
+        copies: &mut Vec<usize>,
+    ) -> usize {
+        let mut ranked: Vec<_> = totals.filter(|t| t.plays > 0).collect();
+        let key = |t: &Total| (-t.ms, std::cmp::Reverse(t.plays), t.copy);
+        let count = ranked.len();
+        if count > LEADERS {
+            ranked.select_nth_unstable_by_key(LEADERS, key);
+            ranked.truncate(LEADERS);
+        }
+        ranked.sort_unstable_by_key(key);
+        for t in ranked {
+            self.leaders.push(Leader {
+                kind,
+                listened_ms: t.ms,
+                previous_ms: t.previous_ms,
+                plays: t.plays,
+            });
+            copies.push(t.copy);
+        }
+        count
+    }
+}
 
 impl Listen {
     pub(super) fn valid(self, query: &GroupedQuery) -> bool {
         query.q.is_empty()
             && query.collection.is_none()
-            && query.offset == 0
-            && query.limit == MAX_PAGE_SIZE
+            && query.view == BrowseKind::Tracks
             && match self {
-                Self::Crate { .. } => query.view == BrowseKind::Albums,
-                Self::Radio { .. } | Self::Rewind { .. } => query.view == BrowseKind::Tracks,
+                Self::Overview {
+                    start,
+                    end,
+                    previous_start,
+                    previous_end,
+                } => {
+                    query.offset == 0
+                        && query.limit == MAX_PAGE_SIZE
+                        && previous_start <= previous_end
+                        && previous_end < start
+                        && start <= end
+                        && previous_start > 0
+                        && end / 10000 - start / 10000 <= 1
+                }
+                Self::Day { date, through } => date > 0 && through > 0,
             }
     }
 
     pub(super) async fn read(
         self,
         connection: &mut SqliteConnection,
-        index: &Arc<Index>,
+        index: &Index,
         query: &GroupedQuery,
-    ) -> Result<(Vec<Selection>, Vec<Session>), LibraryError> {
+    ) -> Result<(Vec<Selection>, Option<Overview>), LibraryError> {
         let sources =
             serde_json::to_string(&query.source_ids).map_err(|_| LibraryError::database())?;
-        if let Self::Rewind { session } = self {
-            return rewind(connection, index, query, &sources, session).await;
-        }
-        let mut history = History::new();
-        let mut stars = HashSet::new();
-        match self {
-            Self::Crate {
-                shelf: Shelf::Shuffle,
-                ..
-            } => {}
-            Self::Radio {
-                station: Station::Favorites,
-                ..
-            } => {
-                let ratings = sqlx::query_as::<_, (String, String)>(
-                    "SELECT source_id, track_id FROM jellyfin_track_ratings
-                     WHERE rating > 0 AND source_id IN (SELECT value FROM json_each(?))",
-                )
-                .bind(&sources)
-                .fetch_all(&mut *connection)
-                .await
-                .map_err(|_| LibraryError::database())?;
-                stars.extend(
-                    ratings
-                        .into_iter()
-                        .map(|(source_id, id)| Origin { source_id, id }),
-                );
+        let (start, end, previous_start, previous_end, through) = match self {
+            Self::Overview {
+                start,
+                end,
+                previous_start,
+                previous_end,
+            } => (start, end, previous_start, previous_end, i64::MAX),
+            Self::Day { date, through } => (date, date, date, 0, through),
+        };
+        let mut rows = sqlx::query_as::<_, (i64, String, String, i32, i64, i32)>(
+            "SELECT id,collection_source_id,collection_track_id,
+                    CAST(strftime('%Y%m%d',started_at,'localtime') AS INTEGER) AS local_day,listened_ms,
+                    ((CAST(strftime('%w',started_at,'localtime') AS INTEGER)+6)%7)*24
+                      + CAST(strftime('%H',started_at,'localtime') AS INTEGER)
+             FROM source_play_history
+             WHERE collection_source_id IN (SELECT value FROM json_each(?))
+               AND id <= ? AND listened_ms > 0 AND local_day BETWEEN ? AND ?
+             ORDER BY started_at,id"
+        )
+        .bind(sources)
+        .bind(through)
+        .bind(previous_start)
+        .bind(end)
+        .fetch(&mut *connection);
+        let mut days = BTreeMap::<i32, Day>::new();
+        let mut artists = HashMap::<String, Total>::new();
+        let mut albums = HashMap::<usize, Total>::new();
+        let mut tracks = HashMap::<usize, Total>::new();
+        let mut overview = Overview {
+            hours: vec![0; 7 * 24],
+            ..Overview::default()
+        };
+        let mut copies = Vec::new();
+        while let Some((id, source_id, track_id, date, ms, hour)) = rows
+            .try_next()
+            .await
+            .map_err(|_| LibraryError::database())?
+        {
+            if date < start && date > previous_end {
+                continue;
             }
-            _ => {
-                let mut rows = sqlx::query_as::<_, (String, String, i64, i64)>(
-                    "SELECT collection_source_id, collection_track_id, SUM(completed), MAX(id)
-                     FROM source_play_history
-                     WHERE collection_source_id IN (SELECT value FROM json_each(?))
-                       AND (completed = 1 OR listened_ms > 0)
-                     GROUP BY collection_source_id, collection_track_id",
-                )
-                .bind(&sources)
-                .fetch(&mut *connection);
-                while let Some((source_id, id, plays, last)) = rows
-                    .try_next()
-                    .await
-                    .map_err(|_| LibraryError::database())?
-                {
-                    history.insert(Origin { source_id, id }, (plays, last));
-                }
-            }
-        }
-        let index = index.clone();
-        let query = query.clone();
-        let rows = tauri::async_runtime::spawn_blocking(move || {
-            let choices = index.select(&query, &index.collection_scope(&query), None);
-            match self {
-                Self::Crate { shelf, seed } => shelf.pick(&index, choices, &history, seed),
-                Self::Radio { station, seed } => {
-                    station.mix(&index, choices, &history, &stars, seed)
-                }
-                Self::Rewind { .. } => unreachable!(),
-            }
-        })
-        .await
-        .map_err(|_| LibraryError::database())?;
-        Ok((rows, Vec::new()))
-    }
-}
-
-fn shuffle_key(seed: u32, origin: &Origin) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (seed, origin).hash(&mut hasher);
-    hasher.finish()
-}
-
-// Only the visible shelf or mix crosses the desktop bridge.
-fn first(mut ranked: Vec<((i64, u64), Selection)>, limit: usize) -> Vec<Selection> {
-    if ranked.len() > limit {
-        ranked.select_nth_unstable_by_key(limit, |r| r.0);
-        ranked.truncate(limit);
-    }
-    ranked.sort_unstable_by_key(|r| r.0);
-    ranked.into_iter().map(|r| r.1).collect()
-}
-
-impl Shelf {
-    fn pick(
-        self,
-        index: &Index,
-        rows: Vec<Selection>,
-        history: &History,
-        seed: u32,
-    ) -> Vec<Selection> {
-        let albums = &index.copies.albums;
-        let mut ranked = Vec::new();
-        for row in rows {
-            let mut tracks = row
-                .members()
-                .iter()
-                .flat_map(|&a| albums[a].tracks.iter().copied())
-                .peekable();
-            let Some(&first_track) = tracks.peek() else {
+            let Some(copy) = index.track_position(&Origin {
+                source_id,
+                id: track_id,
+            }) else {
                 continue;
             };
-            let mut last = 0;
-            if self != Self::Shuffle {
-                let mut played = None;
-                let mut played_multiple = false;
-                let mut completed = 0;
-                let mut distinct = false;
-                let first_track = index.track_groups[first_track];
-                for track in tracks {
-                    let group = index.track_groups[track];
-                    distinct |= group != first_track;
-                    if let Some(&(plays, id)) = history.get(&index.copies.tracks[track].origin) {
-                        played_multiple |= *played.get_or_insert(group) != group;
-                        last = last.max(id);
-                        completed += plays;
-                    }
-                }
-                let keep = match self {
-                    Self::Rediscover => completed > 0,
-                    Self::BarelyPlayed => distinct && played.is_some() && !played_multiple,
-                    Self::Unplayed => played.is_none(),
-                    Self::Shuffle => true,
-                };
-                if !keep {
-                    continue;
-                }
+            if matches!(self, Self::Day { .. }) {
+                copies.push(copy);
+                continue;
             }
-            let rank = if self == Self::Rediscover { last } else { 0 };
-            let key = shuffle_key(seed, &albums[row.primary].origin);
-            ranked.push(((rank, key), row));
-        }
-        first(ranked, CRATE_SIZE)
-    }
-}
-
-impl Station {
-    fn mix(
-        self,
-        index: &Index,
-        rows: Vec<Selection>,
-        history: &History,
-        stars: &HashSet<Origin>,
-        seed: u32,
-    ) -> Vec<Selection> {
-        let tracks = &index.copies.tracks;
-        let mut picks = Vec::new();
-        let mut discoveries = Vec::new();
-        for row in rows {
-            let mut plays = 0;
-            let mut heard = false;
-            let mut favorite = false;
-            for &copy in row.members() {
-                let track = &tracks[copy];
-                favorite |= track.favorite > 0 || stars.contains(&track.origin);
-                if let Some(&(count, _)) = history.get(&track.origin) {
-                    plays += count;
-                    heard = true;
-                }
-            }
-            let rank = match self {
-                Self::Favorites if favorite => 0,
-                Self::Familiar if plays > 0 => -plays,
-                Self::Blend => 0,
-                Self::DeepCuts if heard => plays,
-                Self::Unplayed if !heard => 0,
-                _ => continue,
-            };
-            let key = shuffle_key(seed, &tracks[row.primary].origin);
-            let bucket = if self == Self::Blend && !heard {
-                &mut discoveries
-            } else {
-                &mut picks
-            };
-            bucket.push(((rank, key), row));
-        }
-        let songs = first(picks, MIX_SIZE);
-        if self != Self::Blend {
-            return songs;
-        }
-        let mut familiar = songs.into_iter();
-        let mut fresh = first(discoveries, MIX_SIZE).into_iter();
-        (0..MIX_SIZE)
-            .map_while(|i| {
-                if i % 2 == 0 {
-                    familiar.next().or_else(|| fresh.next())
+            let current = date >= start;
+            let track = &index.copies.tracks[copy];
+            if current {
+                let day = days.entry(date).or_insert_with(|| Day {
+                    date,
+                    ..Day::default()
+                });
+                day.through = day.through.max(id);
+                if track.origin.source_id == "local" {
+                    day.local_ms += ms
                 } else {
-                    fresh.next().or_else(|| familiar.next())
+                    day.jellyfin_ms += ms
                 }
-            })
-            .collect()
-    }
-}
-
-async fn rewind(
-    connection: &mut SqliteConnection,
-    index: &Index,
-    query: &GroupedQuery,
-    sources: &str,
-    selected: Option<i64>,
-) -> Result<(Vec<Selection>, Vec<Session>), LibraryError> {
-    // Match the exact historical source before applying the user's copy preference.
-    let mut rows = sqlx::query_as::<_, (i64, String, String, String, i64, i64, i64)>(
-        "SELECT id, collection_source_id, collection_track_id, started_at, listened_ms,
-            unixepoch(started_at), unixepoch(COALESCE(ended_at, updated_at))
-         FROM source_play_history
-         WHERE collection_source_id IN (SELECT value FROM json_each(?))
-           AND (completed = 1 OR listened_ms > 0)
-         ORDER BY started_at DESC, id DESC",
-    )
-    .bind(sources)
-    .fetch(&mut *connection);
-    let mut sessions: Vec<Session> = Vec::new();
-    let mut chosen = Vec::new();
-    let mut newer = None;
-    let mut lookup = HashMap::new();
-    while let Some((id, source_id, track_id, started_at, listened_ms, start, end)) = rows
-        .try_next()
-        .await
-        .map_err(|_| LibraryError::database())?
-    {
-        if lookup.is_empty() {
-            if index.copies.tracks.is_empty() {
-                break;
+                day.plays += 1;
+                overview.hours[hour as usize] += ms;
+            } else {
+                overview.previous_ms += ms;
             }
-            lookup.extend(
-                index
-                    .copies
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| (&t.origin, i)),
-            );
-        }
-        let Some(&copy) = lookup.get(&Origin {
-            source_id,
-            id: track_id,
-        }) else {
-            continue;
-        };
-        if newer.is_none_or(|next| next - end > SESSION_GAP)
-            || sessions
-                .last()
-                .is_some_and(|s| s.count == MAX_PAGE_SIZE as usize)
-        {
-            if sessions.len() == SESSION_COUNT {
-                break;
+            let track_key = if query.collapse {
+                index.track_groups[copy]
+            } else {
+                copy
+            };
+            tracks.entry(track_key).or_default().add(copy, ms, current);
+            if let Some(album) = track.album {
+                let key = if query.collapse {
+                    index.album_groups[album]
+                } else {
+                    album
+                };
+                albums.entry(key).or_default().add(copy, ms, current);
             }
-            sessions.push(Session {
-                id,
-                started_at: String::new(),
-                listened_ms: 0,
-                count: 0,
-            });
-        }
-        newer = Some(start);
-        let current = sessions
-            .last_mut()
-            .expect("session begins with its first track");
-        current.started_at = started_at;
-        current.listened_ms += listened_ms;
-        current.count += 1;
-        if selected.is_none_or(|want| want == current.id)
-            && (selected.is_some() || sessions.len() == 1)
-        {
-            let group = index.track_groups[copy];
-            let members = &index.tracks[group].members;
-            chosen.push(Selection {
-                primary: copy,
-                group,
-                copies: (query.collapse && members.len() > 1).then(|| members.clone()),
-            });
-        }
-    }
-    chosen.reverse();
-    Ok((chosen, sessions))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bounded_listen_ranking_matches_full_sort() {
-        for size in [0, 1, CRATE_SIZE, MIX_SIZE, MIX_SIZE + 1, 100_000] {
-            let mut rows: Vec<_> = (0..size)
-                .map(|i| {
-                    let rank = (-(i as i64 % 7), (i as u64).wrapping_mul(0x9e3779b97f4a7c15));
-                    (
-                        rank,
-                        Selection {
-                            group: i,
-                            primary: i,
-                            copies: None,
-                        },
-                    )
-                })
-                .collect();
-            for limit in [CRATE_SIZE, MIX_SIZE] {
-                let selected = first(rows.clone(), limit);
-                rows.sort_unstable_by_key(|row| row.0);
-                assert!(selected
-                    .iter()
-                    .map(|s| s.primary)
-                    .eq(rows.iter().take(limit).map(|row| row.1.primary)));
-                rows.reverse();
+            let credit = &track.evidence.credit;
+            if !credit.is_empty() {
+                let artist = index
+                    .artist_id(&track.artists, credit)
+                    .unwrap_or_else(|| credit.clone());
+                artists.entry(artist).or_default().add(copy, ms, current);
             }
         }
+        let summary = matches!(self, Self::Overview { .. }).then(|| {
+            overview.days = days.into_values().collect();
+            overview.artists = overview.rank(Chart::Artist, artists.into_values(), &mut copies);
+            overview.rank(Chart::Album, albums.into_values(), &mut copies);
+            overview.tracks = overview.rank(Chart::Track, tracks.into_values(), &mut copies);
+            overview
+        });
+        Ok((
+            copies
+                .into_iter()
+                .map(|copy| selection(index, copy, query.collapse))
+                .collect(),
+            summary,
+        ))
     }
 }

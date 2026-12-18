@@ -131,8 +131,8 @@ pub(crate) struct GroupedPage {
     source_unavailable: bool,
     collapse: bool,
     collection: Option<CollectionHeading>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    sessions: Vec<listen::Session>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overview: Option<listen::Overview>,
 }
 
 #[derive(Clone, Serialize)]
@@ -541,9 +541,6 @@ impl Index {
                 );
             }
         }
-        if query.listen.is_some() {
-            return choices;
-        }
         if query.view == BrowseKind::Tracks {
             choices.sort_unstable_by(|left, right| {
                 let left = &self.copies.tracks[left.primary];
@@ -820,19 +817,19 @@ impl LibraryState {
                 }
             }
         };
-        let (ordered, sessions) = if let Some(request) = &query.listen {
-            let (rows, sessions) = request.read(&mut connection, &index.index, &query).await?;
+        let (ordered, overview) = if let Some(request) = &query.listen {
+            let (rows, overview) = request.read(&mut connection, &index.index, &query).await?;
             (
                 Arc::new(OrderedCatalog {
                     rows,
                     heading: None,
                 }),
-                sessions,
+                overview,
             )
         } else {
             (
                 index.ordered(&mut connection, &revision, &query).await?,
-                Vec::new(),
+                None,
             )
         };
         let index = &index.index;
@@ -908,10 +905,10 @@ impl LibraryState {
                     let track = &index.copies.tracks[copy];
                     GroupedItem::Tracks {
                         id,
-                        track: if sessions.is_empty() {
+                        track: if query.listen.is_none() {
                             tracks.remove(&track.row)
                         } else {
-                            // Replaying a session preserves repeated tracks.
+                            // Groups and repeated plays can share a single track.
                             tracks.get(&track.row).cloned()
                         }
                         .ok_or_else(LibraryError::database)?,
@@ -939,7 +936,7 @@ impl LibraryState {
             source_unavailable,
             collapse: query.collapse,
             collection: ordered.heading.clone(),
-            sessions,
+            overview,
         }))
     }
 }

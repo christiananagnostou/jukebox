@@ -649,7 +649,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           }
           case 'query_grouped_catalog': {
             const { sourceIds, view, collection, collapse, q, offset, limit, listen } = args.query as {
-              listen?: { kind: 'crate' | 'radio' | 'rewind'; session?: number; station?: string; shelf?: string }
+              listen?: { kind: 'overview'; start: number; end: number } | { kind: 'day'; date: number; through: number }
               sourceIds: string[]
               view: 'albums' | 'artists' | 'tracks'
               collection?: { kind: 'album' | 'artist'; id: string; copyId?: string }
@@ -680,7 +680,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               })
             }
             const revision = catalogRevision * 8 + sourceIds.length * 2 + Number(collapse)
-            if (args.knownRevision === revision && (includesRemote || !sourceIds.includes(fixtureSourceId))) return null
+            if (!listen && args.knownRevision === revision && (includesRemote || !sourceIds.includes(fixtureSourceId)))
+              return null
             const localPage = localEnabled
               ? ((await reply(`query_${view}`, {
                   query: {
@@ -768,17 +769,53 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             )
             if (listen) {
               const page = { revision, indexing: false, collection: null, collapse, sourceUnavailable: false }
-              if (listen.kind === 'rewind') {
-                const sessions = [
-                  { id: 22, startedAt: '2026-10-02T18:15:00Z', listenedMs: 480000, count: 3 },
-                  { id: 11, startedAt: '2026-10-01T18:15:00Z', listenedMs: 120000, count: 1 },
-                ]
-                const history =
-                  listen.session === 11 ? items.slice(0, 1) : items.length > 1 ? [items[1], items[0], items[1]] : []
-                return { ...page, sessions, items: history, total: history.length }
+              if (listen.kind === 'day') {
+                const history = !items.length
+                  ? []
+                  : listen.through === 11
+                    ? [items[0]]
+                    : includesRemote && localEnabled
+                      ? [items[1], items[0], items[1]]
+                      : includesRemote
+                        ? [items[0], items[0]]
+                        : [items[0]]
+                return { ...page, items: history.slice(offset, offset + limit), total: history.length }
               }
-              const picked = items.slice(0, listen.kind === 'crate' ? 15 : listen.station === 'favorites' ? 0 : 20)
-              return { ...page, items: picked, total: picked.length }
+              const from = new Date(
+                Math.floor(listen.start / 10000),
+                (Math.floor(listen.start / 100) % 100) - 1,
+                listen.start % 100,
+                12
+              )
+              const days = Array.from({ length: 366 }, (_, i) => {
+                const day = new Date(from)
+                day.setDate(day.getDate() + i)
+                const date = day.getFullYear() * 10000 + (day.getMonth() + 1) * 100 + day.getDate()
+                const first = i === 1
+                const localMs = localEnabled ? (first ? 2 : 3 + ((i * 7) % 13)) * 60000 : 0
+                const jellyfinMs = includesRemote && !first ? (4 + ((i * 5) % 11)) * 60000 : 0
+                return {
+                  date,
+                  localMs,
+                  jellyfinMs,
+                  plays: Number(localMs > 0) + 2 * Number(jellyfinMs > 0),
+                  through: first ? 11 : 22 + i,
+                }
+              }).filter((day) => day.date <= listen.end && day.plays && Math.floor(day.date / 10000) !== 2025)
+              const top = days.length ? items.slice(0, 5) : []
+              const leaders = ['artist', 'album', 'track'].flatMap((kind) =>
+                top.map((_, i) => ({ kind, listenedMs: (5 - i) * 60000, previousMs: 120000, plays: 5 - i }))
+              )
+              const hours = Array.from({ length: 168 }, (_, i) => (i % 24 < 7 ? 0 : ((i * 3) % 13) * 60000))
+              const overview = {
+                days,
+                hours,
+                previousMs: 160 * 60000,
+                artists: top.length,
+                tracks: top.length,
+                leaders,
+              }
+              return { ...page, overview, items: [...top, ...top, ...top], total: leaders.length }
             }
             return {
               items: items.slice(offset, offset + limit),

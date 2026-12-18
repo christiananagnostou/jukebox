@@ -49,9 +49,7 @@ export function useCatalogTracks(props: { collection?: GroupCollection; listen?:
       (row): row is GroupTrack => row.kind === 'tracks'
     )
     const window = { items, revision: state.revision, total: state.total, start, index: index - start, copy }
-    const label =
-      state.metadata?.collection?.name ||
-      (request.listen?.kind === 'radio' ? 'Library radio' : request.listen ? 'Rewind' : 'Library')
+    const label = state.metadata?.collection?.name || (request.listen ? 'Listen' : 'Library')
     const kind = request.collection?.kind ?? (request.listen ? 'collection' : 'library')
     actionError.value = ''
     try {
@@ -133,10 +131,10 @@ export const CatalogTrackTable = component$<{ tracks: ReturnType<typeof useCatal
             const playback = store.playback
             const playing =
               row.copies.some((copy) => copy.id === playback.current?.id) &&
-              (query.value.listen?.kind !== 'rewind' ||
+              (query.value.listen?.kind !== 'day' ||
                 playback.currentContextIndex === null ||
                 playback.context.length !== count.value ||
-                playback.source?.label !== 'Rewind' ||
+                playback.source?.label !== 'Listen' ||
                 playback.currentContextIndex === index)
             return (
               <SongRow

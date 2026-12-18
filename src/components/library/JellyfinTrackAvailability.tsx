@@ -11,7 +11,7 @@ export const JellyfinTrackAvailability = component$(
     const reason = track?.state === 'unavailable' ? track.reason : undefined
     return (
       <span class="flex min-w-0 flex-col text-xs" title={track ? playbackTrackStatus(track) : undefined}>
-        <span class="truncate text-slate-400">Jellyfin</span>
+        <span class="truncate text-muted">Jellyfin</span>
         {reason === 'signIn' ? (
           <Link class="playback-accent-text" href="/settings/jellyfin/">
             Reconnect
@@ -21,7 +21,7 @@ export const JellyfinTrackAvailability = component$(
             Retry
           </button>
         ) : reason ? (
-          <span class="truncate text-slate-500">{reason === 'missing' ? 'Missing' : 'Unavailable'}</span>
+          <span class="truncate text-muted">{reason === 'missing' ? 'Missing' : 'Unavailable'}</span>
         ) : null}
       </span>
     )

@@ -62,7 +62,7 @@ export default component$(() => {
               <NavigationIcon name="clock" />
               Listening history
             </h2>
-            <p>Keeps up to 10,000 plays for Recently Played and Most Played. No file paths are saved.</p>
+            <p>Keeps up to 10,000 plays for Listen and built-in playlists. No file paths are saved.</p>
           </header>
 
           <div class="settings-action-row">

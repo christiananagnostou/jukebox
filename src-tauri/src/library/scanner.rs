@@ -8,13 +8,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use tauri::Emitter;
 use tokio::sync::mpsc;
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
 use tokio::time::Instant as TokioInstant;
 
 const DISCOVERY_BUFFER: usize = 256;
 const WRITE_BATCH_SIZE: usize = 100;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 const DISCOVERY_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const FOLDER_STALLED: &str =
+    "The music folder didn't respond. Your saved library is still available.";
+const WORKER_BUSY: &str = "The previous scan is still waiting for a music folder to respond.";
 const PROGRESS_EVENT: &str = "library-scan-progress";
 
 #[derive(sqlx::FromRow, Clone, Debug, PartialEq, Serialize)]
@@ -85,7 +88,7 @@ pub struct ScannerService {
     active: Arc<Mutex<HashMap<i64, ScanCancellation>>>,
     discovery: Arc<dyn DiscoverySource>,
     discovery_queue: Arc<AsyncMutex<()>>,
-    discovery_worker_available: Arc<AtomicBool>,
+    discovery_worker: Arc<Semaphore>,
     stall_timeout: Duration,
     pool: SqlitePool,
 }
@@ -103,7 +106,7 @@ impl ScannerService {
             active: Arc::new(Mutex::new(HashMap::new())),
             discovery: Arc::new(FilesystemDiscovery),
             discovery_queue: Arc::default(),
-            discovery_worker_available: Arc::new(AtomicBool::new(true)),
+            discovery_worker: Arc::new(Semaphore::new(1)),
             stall_timeout: DISCOVERY_STALL_TIMEOUT,
             pool,
         }
@@ -119,10 +122,36 @@ impl ScannerService {
             active: Arc::new(Mutex::new(HashMap::new())),
             discovery,
             discovery_queue: Arc::default(),
-            discovery_worker_available: Arc::new(AtomicBool::new(true)),
+            discovery_worker: Arc::new(Semaphore::new(1)),
             stall_timeout,
             pool,
         }
+    }
+
+    // Wait for the original OS call to return before allowing a single recovery scan.
+    // An explicit retry, disabled folder or newer scan supersedes this one.
+    pub(super) async fn should_retry(&self, scan: &LibraryScan) -> bool {
+        if scan.status != "failed"
+            || !matches!(
+                scan.error_summary.as_deref(),
+                Some(FOLDER_STALLED | WORKER_BUSY)
+            )
+        {
+            return false;
+        }
+        let Ok(Ok(_worker)) =
+            tokio::time::timeout(Duration::from_secs(900), self.discovery_worker.acquire()).await
+        else {
+            return false;
+        };
+        let latest = sqlx::query_scalar::<_, i64>(
+            "SELECT s.id FROM library_scans s JOIN library_roots r ON r.id = s.root_id
+             WHERE s.root_id = ? AND r.enabled = 1 ORDER BY s.id DESC LIMIT 1",
+        )
+        .bind(scan.root_id)
+        .fetch_optional(&self.pool)
+        .await;
+        matches!(latest, Ok(Some(id)) if id == scan.id)
     }
 
     pub async fn recover_interrupted(&self) -> Result<(), LibraryError> {
@@ -295,37 +324,23 @@ impl ScannerService {
         if !matches!(self.mark_running(scan_id).await, Ok(true)) {
             return;
         }
-        if self
-            .discovery_worker_available
-            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            let _ = self
-                .finish(
-                    scan_id,
-                    "failed",
-                    1,
-                    Some("The previous scan is still waiting for a music folder to respond."),
-                )
-                .await;
+        let Ok(worker) = self.discovery_worker.clone().try_acquire_owned() else {
+            let _ = self.finish(scan_id, "failed", 1, Some(WORKER_BUSY)).await;
             return;
-        }
+        };
 
         let (sender, mut receiver) = mpsc::channel(DISCOVERY_BUFFER);
         let producer_cancelled = cancelled.clone();
         let producer_root = root;
         let discovery = self.discovery.clone();
-        let worker_available = self.discovery_worker_available.clone();
         let spawn_result = std::thread::Builder::new()
             .name("jukebox-library-discovery".to_owned())
             .spawn(move || {
                 let outcome = discovery.discover(&producer_root, &sender, &producer_cancelled);
-                worker_available.store(true, Ordering::Release);
+                drop(worker);
                 let _ = sender.blocking_send(DiscoveryMessage::Complete(outcome));
             });
         if spawn_result.is_err() {
-            self.discovery_worker_available
-                .store(true, Ordering::Release);
             let _ = self.finish(scan_id, "failed", 1, None).await;
             return;
         }
@@ -343,16 +358,7 @@ impl ScannerService {
                         break DiscoveryOutcome { cancelled: true, ..DiscoveryOutcome::default() };
                     }
                 }
-                _ = &mut stall => {
-                    cancelled.store(true, Ordering::Release);
-                    break DiscoveryOutcome {
-                        failed: 1,
-                        error_summary: Some("Jukebox timed out waiting for the music folder. Your existing library was kept."),
-                        ..DiscoveryOutcome::default()
-                    };
-                }
                 message = receiver.recv() => {
-                    stall.as_mut().reset(TokioInstant::now() + self.stall_timeout);
                     match message {
                         Some(DiscoveryMessage::Activity) => {}
                         Some(DiscoveryMessage::Observation(observation)) => {
@@ -377,6 +383,16 @@ impl ScannerService {
                         Some(DiscoveryMessage::Complete(outcome)) => break outcome,
                         None => break DiscoveryOutcome { failed: 1, ..DiscoveryOutcome::default() },
                     }
+                    // Waiting for SQLite or the UI is not a filesystem stall.
+                    stall.as_mut().reset(TokioInstant::now() + self.stall_timeout);
+                }
+                _ = &mut stall => {
+                    cancelled.store(true, Ordering::Release);
+                    break DiscoveryOutcome {
+                        failed: 1,
+                        error_summary: Some(FOLDER_STALLED),
+                        ..DiscoveryOutcome::default()
+                    };
                 }
             }
         };
@@ -1159,8 +1175,19 @@ mod tests {
                 .expect("discovery deadline stayed bounded")
                 .expect("join timed discovery");
             assert_eq!(failed.status, "failed");
-            assert!(failed.error_summary.unwrap().contains("timed out"));
+            assert_eq!(failed.error_summary.as_deref(), Some(FOLDER_STALLED));
 
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), service.should_retry(&failed))
+                    .await
+                    .is_err()
+            );
+            release_discovery(&release);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), service.should_retry(&failed))
+                    .await
+                    .unwrap()
+            );
             let restarted = ScannerService::new(pool.clone());
             restarted
                 .recover_interrupted()
@@ -1178,8 +1205,8 @@ mod tests {
             .expect("restart recovery stayed responsive")
             .expect("complete discovery after restart");
             assert_eq!(restarted_scan.status, "completed");
-
-            release_discovery(&release);
+            assert!(!service.should_retry(&failed).await);
+            assert!(!service.should_retry(&restarted_scan).await);
             tokio::time::sleep(Duration::from_millis(25)).await;
             assert_eq!(
                 service

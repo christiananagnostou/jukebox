@@ -21,7 +21,7 @@ import type {
   GroupView,
   GroupWindow,
   ListenQuery,
-  ListenSession,
+  ListeningOverview,
 } from '~/services/catalog-groups'
 import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 import { catalogQuery, OffsetPager } from '~/services/library-client'
@@ -34,7 +34,7 @@ interface PageMetadata {
   collection: GroupHeading | null
   sourceUnavailable: boolean
   query: GroupQuery
-  sessions?: ListenSession[]
+  overview?: ListeningOverview
 }
 
 export type GroupedCatalogState = AggregateCatalogState<GroupItem, PageMetadata>
@@ -98,13 +98,13 @@ export function useGroupedCatalog(options: {
   const scope = useComputed$(() => JSON.stringify(query.value))
   const total = useComputed$(() => state.total)
   const reportedCount = useComputed$(() => {
-    if (!state.total && state.metadata?.query.q !== normalizeCatalogSearch(term.value)) return
+    if (!options.listen && !state.total && state.metadata?.query.q !== normalizeCatalogSearch(term.value)) return
     return reportedCatalogCount(state, store.musicSources)
   })
   useSearchActivity(
     useComputed$(
       () =>
-        normalizeCatalogSearch(term.value) !== query.value.q ||
+        (!options.listen && normalizeCatalogSearch(term.value) !== query.value.q) ||
         state.status === 'loading' ||
         state.status === 'refreshing' ||
         Boolean(state.indexing) ||
@@ -125,11 +125,11 @@ export function useGroupedCatalog(options: {
       const reader = new OffsetPager<GroupItem, GroupWindow, PageMetadata>(state, async (request) => {
         const { offset, limit, ...query } = request
         const version = `${generation}:${store.libraryCatalog.refreshKey}:${store.jellyfinCatalogRefreshKey}`
-        const { collection, sourceUnavailable, sessions, ...page } = await queryGroupedCatalog(
+        const { collection, sourceUnavailable, overview, ...page } = await queryGroupedCatalog(
           { ...query, offset, limit },
           version
         )
-        return { ...page, metadata: { collection, sourceUnavailable, sessions, query } }
+        return { ...page, metadata: { collection, sourceUnavailable, overview, query } }
       })
       pager.value = noSerialize(reader)
       cleanup(() => reader.dispose())
@@ -146,7 +146,8 @@ export function useGroupedCatalog(options: {
       const remoteRevision = track(() => store.jellyfinCatalogRefreshKey)
       if (!ready || !reader) return
       const request = JSON.stringify(params)
-      const revision = `${localRevision}:${remoteRevision}`
+      const history = params.listen?.kind === 'overview' ? track(() => store.listeningHistoryRevision) : 0
+      const revision = [localRevision, remoteRevision, history].join('/')
       const previous = observed.value
       observed.value = { request, revision }
       const shown = state.metadata?.query
@@ -154,7 +155,7 @@ export function useGroupedCatalog(options: {
         shown &&
         shown.view === params.view &&
         shown.q === params.q &&
-        (params.listen?.kind === 'rewind' || JSON.stringify(shown.listen) === JSON.stringify(params.listen)) &&
+        JSON.stringify(shown.listen) === JSON.stringify(params.listen) &&
         shown.collapse === params.collapse &&
         JSON.stringify(shown.collection) === JSON.stringify(params.collection) &&
         shown.sourceIds.every((id) => params.sourceIds.includes(id))
