@@ -4,9 +4,16 @@ import { invoke } from './native-command'
 import type { PlaybackCommand } from './playback-client'
 
 export type CompanionAudio =
+  | {
+      type: 'control'
+      generation: number
+      action: 'next' | 'previous' | 'seek' | 'play' | 'playEntry'
+      positionMs: number | null
+      steps: number | null
+    }
   | { type: 'preload'; trackId: string; positionMs: number }
   | { type: 'releaseTransfer'; trackId: string; generation: number }
-  | Extract<PlaybackCommand, { type: 'receiveTransfer' }>
+  | Extract<PlaybackCommand, { type: 'receiveTransfer' | 'deviceQueue' }>
 
 export function bindCompanionAudio(run: (action: CompanionAudio, signal: AbortSignal) => Promise<number>) {
   const active = new Map<string, AbortController>()

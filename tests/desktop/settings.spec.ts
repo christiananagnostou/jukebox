@@ -301,6 +301,7 @@ test('shared Tailscale routes survive stopping and restarting private listening'
   const serveUrl = 'https://music.example.test:9443/listen/'
   await mockDesktop(page, { serveUrl })
   await page.goto('/remote/')
+  await page.getByText('Connection details').click()
   await page.getByRole('button', { name: 'Stop private listening' }).click()
   await expect(page.getByText(serveUrl)).toHaveCount(0)
   await page.getByRole('button', { name: 'Start private listening' }).click()
@@ -312,31 +313,13 @@ test('Jellyfin links to the one place to share and manage paired phones', async 
   await mockDesktop(page, { serveUrl: 'https://music.example.test:8443' })
   await page.goto('/settings/jellyfin/')
   await expect(page.getByText('Private web player')).toHaveCount(0)
-  await page.locator('#paired-iphones').getByRole('link', {name:'Remote listening'}).click()
-  const phone=page.getByRole('switch',{name:'Share Jellyfin playback'})
-  await expect(phone).not.toBeChecked()
-  await phone.press('Space')
-  await expect(phone).toBeChecked()
-  expect((await recordedCalls(page)).filter(c => /^jellyfin_(connect|disconnect|set_sharing)$/.test(c.command)).map(c=>c.args))
-    .toEqual([{ enabled: true, generation: 1 }])
-  await page.reload()
-  await expect(phone).toBeChecked()
-  await phone.click()
-  await expect(phone).not.toBeChecked()
+  await page.locator('#paired-iphones').getByRole('link', { name: 'Playback devices' }).click()
+  await expect(page.getByRole('button', { name: 'Pair iPhone' })).toBeVisible()
   await expect(page.getByText(/Local files stay/)).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Share Jellyfin playback' })).toHaveCount(0)
 })
 
-test('a failed credential write leaves sharing off and retryable', async ({ page }) => {
-  await mockDesktop(page, { failSharingSave: true })
-  await page.goto('/remote/')
-  const phone = page.getByRole('switch', { name: 'Share Jellyfin playback' })
-  await phone.click()
-  await expect(page.getByRole('alert')).toContainText('Unlock the credential store')
-  await expect(phone).toBeEnabled()
-  await expect(phone).not.toBeChecked()
-})
-
-test('pairing starts read-only, requires explicit per-device Play Here and revokes access', async ({ page }) => {
+test('pairing grants the same account playback control and unpair revokes it', async ({ page }) => {
   await mockDesktop(page, { serveUrl: 'https://music.example.test:8443' })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', {
@@ -364,31 +347,26 @@ test('pairing starts read-only, requires explicit per-device Play Here and revok
   await pair.click()
   await expect(code).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-pair')))
-  const revoke = page.getByRole('button', { name: 'Remove iPhone' })
+  const revoke = page.getByRole('button', { name: 'Unpair iPhone' })
   await expect(revoke).toBeVisible()
   await expect(browser).toHaveCount(0)
   await expect(code).toHaveCount(0)
-  const access = page.getByRole('switch', {name:'Play Here for iPhone'})
-  const phone = page.getByRole('switch', { name: 'Share Jellyfin playback' })
-  await expect(access).toHaveCount(0)
-  await phone.click()
-  await expect(access).not.toBeChecked()
-  await access.press('Space')
-  await expect(access).toBeChecked()
-  await expect(page.getByText(/Play Here enabled/)).toBeVisible()
-  for (const width of [800,1000,1440]) {
-    await page.setViewportSize({width,height:850})
-    await expect.poll(() => page.locator('.settings-workspace').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  await expect(page.getByText(/Can control Jellyfin playback/)).toBeVisible()
+  await expect(page.getByRole('switch', { name: /Play Here/ })).toHaveCount(0)
+  for (const width of [800, 1000, 1440]) {
+    await page.setViewportSize({ width, height: 850 })
+    await expect
+      .poll(() => page.locator('.settings-workspace').evaluate((el) => el.scrollWidth - el.clientWidth))
+      .toBe(0)
   }
-  await phone.click()
-  await expect(access).toHaveCount(0)
-  await phone.click()
-  await expect(access).not.toBeChecked()
   await revoke.click()
   await expect(revoke).toHaveCount(0)
-  await expect(page.getByText('Device removed.')).toBeVisible()
-  expect((await recordedCalls(page)).filter((c) => ['revoke_companion', 'cancel_companion_pairing'].includes(c.command))
-    .map((c) => c.command)).toEqual(['cancel_companion_pairing', 'revoke_companion'])
+  await expect(page.getByText('iPhone unpaired.')).toBeVisible()
+  expect(
+    (await recordedCalls(page))
+      .filter((c) => ['revoke_companion', 'cancel_companion_pairing'].includes(c.command))
+      .map((c) => c.command)
+  ).toEqual(['cancel_companion_pairing', 'revoke_companion'])
 })
 
 test('leaving an active pairing screen invalidates its invitation', async ({ page }) => {
@@ -397,7 +375,11 @@ test('leaving an active pairing screen invalidates its invitation', async ({ pag
   await page.getByRole('button', { name: 'Pair iPhone' }).click()
   await expect(page.getByRole('img', { name: 'Scan to pair Jukebox for iPhone' })).toBeVisible()
   await page.getByRole('link', { name: 'All settings' }).click()
-  await expect.poll(async () => (await recordedCalls(page)).filter((c) =>
-    c.command === 'cancel_companion_pairing' && c.args.id === 'invite'
-  ).length).toBe(1)
+  await expect
+    .poll(
+      async () =>
+        (await recordedCalls(page)).filter((c) => c.command === 'cancel_companion_pairing' && c.args.id === 'invite')
+          .length
+    )
+    .toBe(1)
 })

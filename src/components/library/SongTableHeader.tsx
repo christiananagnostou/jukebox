@@ -1,7 +1,8 @@
-import { component$, useContext, useId, useSignal, useVisibleTask$ } from '@builder.io/qwik'
+import { component$, useContext } from '@builder.io/qwik'
 
 import { ArrowDown } from '~/components/svg/ArrowDown'
 import { ArrowUp } from '~/components/svg/ArrowUp'
+import { useControlPopover } from '~/hooks/useControlPopover'
 import { StoreContext } from '~/routes/layout'
 
 import { changeColumns, ColumnSettingsContext, VisibleSongColumns } from './column-settings'
@@ -11,55 +12,7 @@ export const SongTableHeader = component$<{ available: readonly SongColumn[]; so
   const store = useContext(StoreContext)
   const settings = useContext(ColumnSettingsContext)
   const visible = useContext(VisibleSongColumns)
-  const editorId = useId()
-  const trigger = useSignal<HTMLButtonElement>()
-  const editor = useSignal<HTMLDivElement>()
-
-  useVisibleTask$(
-    ({ cleanup }) => {
-      const control = trigger.value
-      const panel = editor.value
-      const view = panel?.ownerDocument.defaultView
-      if (!control || !panel || !view) return
-      const position = (event?: Event) => {
-        if (event?.type === 'scroll' && event.target instanceof Element && !event.target.contains(control)) return
-        const bounds = control.getBoundingClientRect()
-        const gap = 4
-        const below = view.innerHeight - bounds.bottom - gap
-        const above = bounds.top - gap
-        const openAbove = below < Math.min(400, above)
-        panel.style.right = Math.max(gap, view.innerWidth - bounds.right) + 'px'
-        panel.style.top = openAbove ? 'auto' : bounds.bottom + gap + 'px'
-        panel.style.bottom = openAbove ? view.innerHeight - bounds.top + gap + 'px' : 'auto'
-        panel.style.maxHeight = Math.max(0, (openAbove ? above : below) - gap) + 'px'
-      }
-      const escape = (event: KeyboardEvent) => {
-        if (event.key !== 'Escape') return
-        event.preventDefault()
-        event.stopPropagation()
-        panel.hidePopover()
-        control.focus({ preventScroll: true })
-      }
-      const detach = () => {
-        view.removeEventListener('resize', position)
-        view.removeEventListener('keydown', escape, true)
-        panel.ownerDocument.removeEventListener('scroll', position, true)
-      }
-      const toggle = (event: ToggleEvent) => {
-        if (event.newState !== 'open') return detach()
-        position()
-        view.addEventListener('resize', position)
-        view.addEventListener('keydown', escape, true)
-        panel.ownerDocument.addEventListener('scroll', position, true)
-      }
-      panel.addEventListener('beforetoggle', toggle)
-      cleanup(() => {
-        panel.removeEventListener('beforetoggle', toggle)
-        detach()
-      })
-    },
-    { strategy: 'document-ready' }
-  )
+  const { id: editorId, trigger, panel: editor } = useControlPopover('right')
 
   return (
     <div class="songs-grid songs-header" role="row" aria-rowindex={1}>

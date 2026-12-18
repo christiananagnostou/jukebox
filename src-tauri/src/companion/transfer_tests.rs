@@ -20,7 +20,7 @@ async fn fixture() -> (Companion, Arc<PlaybackState>) {
     let data = contract();
     let mut track = data["playback"]["current"].clone();
     track["upNext"] = data["playback"]["upNext"].clone();
-    let (jellyfin, first) = companion_track(true, true, &track).await;
+    let (jellyfin, first) = companion_track(true, &track).await;
     let second = first.replace(&"3".repeat(32), &"4".repeat(32));
     let player = Arc::new(PlaybackState::default());
     player.test_command(json!({"type":"replaceContext","trackIds":[first,second,first],"autoplay":true,"startIndex":0}));
@@ -44,6 +44,37 @@ async fn fixture() -> (Companion, Arc<PlaybackState>) {
                 return;
             };
             let position = match action {
+                AudioAction::Control {
+                    generation,
+                    action,
+                    position_ms,
+                    steps,
+                } => {
+                    use devices::Action;
+                    let command = match action {
+                        Action::PlayEntry => {
+                            json!({"type":"skipTo","steps":steps,"generation":generation})
+                        }
+                        Action::Seek => json!({"type":"seek","positionMs":position_ms}),
+                        _ => json!({"type":action}),
+                    };
+                    audio.test_command(command);
+                    if audio.reader().transfer_stamp().is_none() {
+                        audio.test_command(json!({"type":"commitTransition"}));
+                        let id = audio.reader().transfer_stamp().unwrap().2.unwrap();
+                        let duration = if id.ends_with(&"4".repeat(32)) {
+                            197000
+                        } else {
+                            246000
+                        };
+                        audio.test_command(json!({"type":"updateDuration","durationMs":duration}));
+                    }
+                    position_ms.unwrap_or(0)
+                }
+                AudioAction::DeviceQueue { .. } => {
+                    audio.test_command(serde_json::to_value(action).unwrap());
+                    0
+                }
                 AudioAction::Preload { position_ms, .. } => position_ms,
                 AudioAction::ReleaseTransfer { generation, .. } => {
                     audio.test_command(json!({"type":"releaseTransfer","generation":generation,"positionMs":103271}));
@@ -82,14 +113,17 @@ async fn call(
     let body = to_bytes(response.into_body(), 16384).await.unwrap();
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
-async fn pair(state: &Companion, enabled: bool) -> (String, String) {
+fn devices_contract() -> Value {
+    serde_json::from_str(include_str!("devices-v1.json")).unwrap()
+}
+async fn pair(state: &Companion) -> (String, String) {
     let invitation = state.invite("https://example.test").await.unwrap();
     let token = call(
         state,
         invitation.uri.split_once('#').unwrap().1,
         "POST",
         "pair",
-        json!({"deviceName":"iPhone"}),
+        crate::companion::tests::challenge(state, invitation.uri.split_once('#').unwrap().1).await,
     )
     .await
     .1["token"]
@@ -97,9 +131,6 @@ async fn pair(state: &Companion, enabled: bool) -> (String, String) {
         .unwrap()
         .to_owned();
     let id = state.status().await.unwrap().devices.pop().unwrap().id;
-    if enabled {
-        state.set_control(&id, true).await.unwrap();
-    }
     (token, id)
 }
 async fn request(s: &Companion, token: &str, direction: &str) -> Value {
@@ -118,20 +149,8 @@ async fn request(s: &Companion, token: &str, direction: &str) -> Value {
 fn transfer_contract_is_device_bound_exactly_once_and_preserves_repeats() {
     block_on(async {
         let (state, player) = fixture().await;
-        let (token, id) = pair(&state, false).await;
-        let (other, _) = pair(&state, true).await;
-        assert!(call(&state, &token, "GET", "playback", Value::Null)
-            .await
-            .1
-            .get("transfer")
-            .is_none());
-        assert_eq!(
-            call(&state, &token, "POST", "transfer/prepare", json!({}))
-                .await
-                .0,
-            DENIED
-        );
-        state.set_control(&id, true).await.unwrap();
+        let (token, _) = pair(&state).await;
+        let (other, _) = pair(&state).await;
         for direction in ["toPhone", "toDesktop"] {
             let req = request(&state, &token, direction).await;
             let path = format!("transfer/{}", req["requestId"].as_str().unwrap());
@@ -218,7 +237,7 @@ fn outgoing_queue_stops_at_the_first_private_item_or_the_limit() {
     block_on(async {
         for count in [1, MAX_NEXT, MAX_NEXT + 1] {
             let (state, player) = fixture().await;
-            let (token, _) = pair(&state, true).await;
+            let (token, _) = pair(&state).await;
             let (_, _, track) = state.playback.transfer_stamp().unwrap();
             let mut entries: Vec<_> = (0..count)
                 .map(|i| json!({"entryId":format!("item{i}"),"trackId":track}))
@@ -246,7 +265,7 @@ fn stale_forged_expired_cancelled_or_revoked_transfers_cannot_pause() {
             "seek", "pause", "queue", "account", "device", "revoke", "expired", "cancel", "hidden",
         ] {
             let (state, player) = fixture().await;
-            let (token, id) = pair(&state, true).await;
+            let (token, id) = pair(&state).await;
             let req = request(&state, &token, "toPhone").await;
             let path = format!("transfer/{}", req["requestId"].as_str().unwrap());
             let mut wrong = req.clone();
@@ -279,11 +298,21 @@ fn stale_forged_expired_cancelled_or_revoked_transfers_cannot_pause() {
                     STALE
                 }
                 "account" => {
-                    state.jellyfin.set_sharing(0, false).await.unwrap();
+                    state
+                        .jellyfin
+                        .transfer_account()
+                        .await
+                        .unwrap()
+                        .grant
+                        .cancel();
                     DENIED
                 }
                 "device" => {
-                    state.set_control(&id, false).await.unwrap();
+                    sqlx::query("UPDATE companion_devices SET transfer_account=NULL WHERE id=?")
+                        .bind(&id)
+                        .execute(&state.library.pool())
+                        .await
+                        .unwrap();
                     DENIED
                 }
                 "revoke" => {
@@ -335,7 +364,7 @@ fn stale_forged_expired_cancelled_or_revoked_transfers_cannot_pause() {
 fn incoming_transfer_requires_exact_bounded_identifiers_and_a_working_renderer() {
     block_on(async {
         let (mut state, player) = fixture().await;
-        let (token, _) = pair(&state, true).await;
+        let (token, _) = pair(&state).await;
         player.test_command(
             json!({"type":"replaceContext","trackIds":[],"startIndex":0,"autoplay":false}),
         );
@@ -383,7 +412,15 @@ fn serve_synthetic_transfers() {
     use std::io::Write;
     let path = std::path::PathBuf::from(std::env::var_os("JUKEBOX_COMPANION_HANDSHAKE").unwrap());
     block_on(async {
-        let (state, _) = fixture().await;
+        let (mut state, player) = fixture().await;
+        if let Some(path) = std::env::var_os("JUKEBOX_STOCK_TEST") {
+            state.jellyfin =
+                crate::jellyfin::integration_tests::stock_pair_test(std::path::Path::new(&path))
+                    .await;
+            player.test_command(
+                json!({"type":"replaceContext","trackIds":[],"autoplay":false,"startIndex":0}),
+            );
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let invitation = state.invite("https://example.test").await.unwrap();
         let mut handshake = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
@@ -394,28 +431,381 @@ fn serve_synthetic_transfers() {
         )
         .unwrap();
         let _file = handshake.persist_noclobber(&path).unwrap();
-        let service = state.router().layer(axum::middleware::map_response(
-            move |response: axum::response::Response| {
-                let state = state.clone();
-                async move {
-                    if let Some(device) = state
-                        .status()
-                        .await
-                        .unwrap()
-                        .devices
-                        .first()
-                        .filter(|d| !d.play_here)
-                    {
-                        state.set_control(&device.id, true).await.unwrap();
-                    }
-                    response
-                }
-            },
-        ));
+        let service = state.router();
         let _ = tokio::time::timeout(Duration::from_secs(180), async {
             axum::serve(listener, service).await.unwrap();
         })
         .await;
+        let _ = std::fs::remove_file(path.with_file_name("nonce"));
         std::fs::remove_file(path).unwrap();
+    });
+}
+
+#[test]
+fn controls_require_same_account_and_an_explicit_pairing() {
+    block_on(async {
+        let (state, _) = fixture().await;
+        let invitation = state.invite("https://example.test").await.unwrap();
+        let code = invitation.uri.split_once('#').unwrap().1;
+        for field in ["controls", "serverId", "userId"] {
+            let mut body = devices_contract()["pair"].clone();
+            body.as_object_mut().unwrap().remove(field);
+            assert_eq!(call(&state, code, "POST", "pair", body).await.0, DENIED);
+        }
+        assert!(state.status().await.unwrap().devices.is_empty());
+    });
+}
+
+#[test]
+fn phone_commands_use_committed_occurrences_and_retries_cannot_advance_twice() {
+    block_on(async {
+        for action in ["playEntry", "next", "seek", "playItems", "pause"] {
+            let (state, _) = fixture().await;
+            let (token, _) = pair(&state).await;
+            let before = call(&state, &token, "GET", "playback", Value::Null).await.1;
+            assert_eq!(before["controls"], true);
+            assert_eq!(before["output"], "desktop");
+            let page = format!(
+                "playback/queue?offset=1&limit=1&revision={}",
+                before["revision"]
+            );
+            let upcoming = call(&state, &token, "GET", &page, Value::Null).await.1;
+            assert_eq!(upcoming["upNext"][0], before["upNext"][1]);
+            assert_eq!(upcoming["hasMore"], false);
+            let mut req = devices_contract()[action].clone();
+            if req.is_null() {
+                req = json!({"action":action,"requestId":devices_contract()["next"]["requestId"]});
+            }
+            for field in ["revision", "generation", "sessionId"] {
+                req[field] = before["transfer"][field].clone();
+            }
+            if action == "playEntry" {
+                req["entryId"] = before["upNext"][1]["entryId"].clone();
+            }
+            if action == "next" {
+                req["entryId"] = before["current"]["entryId"].clone();
+            }
+            let run = || call(&state, &token, "POST", "playback/command", req.clone());
+            let (first, second) = tokio::join!(run(), run());
+            assert_eq!(first, second);
+            assert_eq!(first.0, StatusCode::OK, "{action}");
+            let after = first.1;
+            match action {
+                "playEntry" => {
+                    assert_eq!(after["current"]["source"], before["current"]["source"]);
+                    assert_ne!(after["current"]["entryId"], before["current"]["entryId"]);
+                    assert_eq!(after["upNext"], json!([]));
+                }
+                "next" => {
+                    assert_eq!(after["current"], before["upNext"][0]);
+                    assert_eq!(
+                        call(&state, &token, "GET", &page, Value::Null).await.0,
+                        STALE
+                    );
+                }
+                "seek" => assert_eq!(after["positionMs"], 74000),
+                "pause" => assert_eq!(after["status"], "paused"),
+                "playItems" => {
+                    assert_eq!(after["upNext"][1]["source"], after["current"]["source"]);
+                    assert_eq!(after["positionMs"], 0);
+                }
+                _ => unreachable!(),
+            }
+            req["action"] = "previous".into();
+            assert_eq!(
+                call(&state, &token, "POST", "playback/command", req.clone())
+                    .await
+                    .0,
+                STALE
+            );
+            req["requestId"] = contract()["toPhone"]["prepare"]["requestId"].clone();
+            assert_eq!(
+                call(&state, &token, "POST", "playback/command", req)
+                    .await
+                    .0,
+                STALE
+            );
+        }
+    })
+}
+
+#[test]
+fn receiving_a_paused_song_never_starts_playback() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        let (token, _) = pair(&state).await;
+        player.test_command(json!({"type":"pause"}));
+        let mut req = request(&state, &token, "toDesktop").await;
+        req["paused"] = true.into();
+        assert_eq!(
+            call(&state, &token, "POST", "transfer/prepare", req)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(
+                &state,
+                &token,
+                "POST",
+                "transfer/commit",
+                contract()["toDesktop"]["commit"].clone()
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let after = call(&state, &token, "GET", "playback", Value::Null).await.1;
+        assert_eq!(after["status"], "paused");
+        assert_eq!(after["positionMs"], 103271);
+        assert_eq!(after["output"], "desktop");
+    });
+}
+
+#[test]
+fn the_qr_and_public_ids_are_insufficient_even_when_an_admin_can_list_every_session() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        let before = player.reader().transfer_stamp();
+        let invitation = state.invite("https://example.test").await.unwrap();
+        let code = invitation.uri.split_once('#').unwrap().1;
+        let mut req = devices_contract()["pair"].clone();
+        req["sessionId"] = "6".repeat(32).into();
+        req["proof"] = "0".repeat(64).into();
+        assert_eq!(
+            call(&state, code, "POST", "pair", req.clone()).await.0,
+            DENIED
+        );
+        let challenge =
+            json!({"userId":req["userId"],"serverId":req["serverId"],"sessionId":req["sessionId"]});
+        for user in [req["userId"].clone(), "9".repeat(32).into()] {
+            let mut unsigned = challenge.clone();
+            unsigned["userId"] = user;
+            assert_eq!(
+                call(&state, &"0".repeat(64), "POST", "pair/challenge", unsigned)
+                    .await
+                    .0,
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        for (field, digit) in [
+            ("sessionId", "7"),
+            ("sessionId", "9"),
+            ("userId", "8"),
+            ("serverId", "3"),
+        ] {
+            let mut bad = challenge.clone();
+            bad[field] = digit.repeat(32).into();
+            assert_eq!(
+                call(&state, code, "POST", "pair/challenge", bad).await.0,
+                DENIED
+            );
+        }
+        for field in [
+            "sessionId",
+            "userId",
+            "serverId",
+            "proof",
+            "controls",
+            "expiry",
+        ] {
+            let mut signed = crate::companion::tests::challenge(&state, code).await;
+            let correct = signed.clone();
+            match field {
+                "expiry" => {
+                    state
+                        .pending
+                        .lock()
+                        .await
+                        .as_mut()
+                        .unwrap()
+                        .challenge
+                        .as_mut()
+                        .unwrap()
+                        .expires = Instant::now()
+                }
+                "proof" => signed[field] = "0".repeat(64).into(),
+                "controls" => signed[field] = false.into(),
+                _ => signed[field] = "7".repeat(32).into(),
+            }
+            assert_eq!(call(&state, code, "POST", "pair", signed).await.0, DENIED);
+            assert_eq!(call(&state, code, "POST", "pair", correct).await.0, DENIED);
+        }
+        assert!(state.status().await.unwrap().devices.is_empty());
+        assert_eq!(player.reader().transfer_stamp(), before);
+    })
+}
+
+#[test]
+fn changing_account_closes_the_player_queue_commands_and_both_transfer_directions() {
+    block_on(async {
+        let (mut state, player) = fixture().await;
+        let (token, _) = pair(&state).await;
+        let before = player.reader().transfer_stamp();
+        let incoming = request(&state, &token, "toDesktop").await;
+        let outgoing = request(&state, &token, "toPhone").await;
+        assert_eq!(
+            call(&state, &token, "POST", "transfer/prepare", outgoing.clone())
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(
+                &state,
+                &token,
+                "POST",
+                "playback/presence",
+                devices_contract()["presence"].clone()
+            )
+            .await
+            .0,
+            StatusCode::OK
+        );
+        let mut other = contract()["playback"]["current"].clone();
+        other["source"]["userId"] = "8".repeat(32).into();
+        state.jellyfin = companion_track(true, &other).await.0;
+        let status = state.status().await.unwrap();
+        assert!(status.devices.is_empty());
+        let output = serde_json::to_value(status.output).unwrap();
+        assert_eq!(output["online"], json!([]));
+        assert!(output["current"].is_null());
+        for (method, path, body) in [
+            ("GET", "playback", Value::Null),
+            ("GET", "playback/queue", Value::Null),
+            (
+                "POST",
+                "playback/command",
+                devices_contract()["next"].clone(),
+            ),
+            (
+                "POST",
+                "playback/presence",
+                devices_contract()["presence"].clone(),
+            ),
+            ("POST", "transfer/prepare", incoming),
+            ("POST", "transfer/prepare", outgoing),
+            (
+                "POST",
+                "transfer/commit",
+                contract()["toPhone"]["commit"].clone(),
+            ),
+        ] {
+            let (status, response) = call(&state, &token, method, path, body).await;
+            assert_eq!(status, DENIED, "{path}");
+            assert_eq!(response, Value::Null);
+        }
+        assert_eq!(player.reader().transfer_stamp(), before);
+    });
+}
+
+#[test]
+fn a_remote_queue_edit_preserves_playback_and_order_and_is_idempotent() {
+    block_on(async {
+        let (state, _) = fixture().await;
+        let (token, _) = pair(&state).await;
+        for (index, action) in ["append", "playNext"].iter().enumerate() {
+            let before = call(&state, &token, "GET", "playback", Value::Null).await.1;
+            let mut req = devices_contract()["playItems"].clone();
+            req["requestId"] = format!("d88927be-6788-4f05-93a6-bad1f8bc1cf{index}").into();
+            req["action"] = json!(action);
+            req["itemIds"] = json!([if index == 0 {
+                "4".repeat(32)
+            } else {
+                "3".repeat(32)
+            }]);
+            for key in ["sessionId", "revision", "generation"] {
+                req[key] = before["transfer"][key].clone();
+            }
+            let submit = || call(&state, &token, "POST", "playback/command", req.clone());
+            let (a, b) = tokio::join!(submit(), submit());
+            assert_eq!(a, b);
+            assert_eq!(a.0, StatusCode::OK);
+            assert_eq!(a.1["current"], before["current"]);
+            assert_eq!(a.1["positionMs"], before["positionMs"]);
+            assert_eq!(a.1["upNext"][0]["source"]["itemId"], req["itemIds"][0]);
+            assert_ne!(a.1["upNext"][0]["entryId"], a.1["upNext"][1]["entryId"]);
+        }
+    })
+}
+
+#[test]
+fn an_output_request_is_bound_to_both_devices_and_cannot_survive_unpairing() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        let (token, id) = pair(&state).await;
+        let report = devices_contract()["presence"].clone();
+        let send = |body| call(&state, &token, "POST", "playback/presence", body);
+        assert_eq!(send(report.clone()).await.1, json!({"output":"desktop"}));
+        let choose = || {
+            state.request_phone(serde_json::from_value(json!({"id":id,"output":"phone"})).unwrap())
+        };
+        choose().await.unwrap();
+        let reply = send(report.clone()).await.1;
+        let playback = call(&state, &token, "GET", "playback", Value::Null).await.1;
+        for key in ["sessionId", "revision", "generation"] {
+            assert_eq!(reply["request"][key], playback["transfer"][key]);
+        }
+        assert_eq!(reply["request"]["direction"], "toPhone");
+        assert_eq!(reply["request"]["phoneState"], report["phoneState"]);
+        assert_eq!(send(report.clone()).await.1, reply);
+        player.test_command(json!({"type":"pause"}));
+        assert!(send(report.clone()).await.1.get("request").is_none());
+        choose().await.unwrap();
+        let mut playing = report;
+        playing["phoneState"] = "phone-3".into();
+        playing["status"] = "playing".into();
+        assert_eq!(send(playing.clone()).await.1, json!({"output":"phone"}));
+        let view = serde_json::to_value(state.status().await.unwrap().output).unwrap();
+        assert_eq!(view["selected"], id);
+        assert!(view["pending"].is_null());
+        state
+            .request_phone(serde_json::from_value(json!({"id":id,"action":"pause"})).unwrap())
+            .await
+            .unwrap();
+        let pause = send(playing.clone()).await.1;
+        assert_eq!(pause["request"]["direction"], "pausePhone");
+        let mut paused = playing.clone();
+        paused["ackRequestId"] = pause["request"]["requestId"].clone();
+        paused["ackSucceeded"] = true.into();
+        paused["status"] = "paused".into();
+        assert_eq!(send(paused).await.1, json!({"output":"phone"}));
+        state.revoke(&id).await.unwrap();
+        assert_eq!(send(playing).await.0, StatusCode::UNAUTHORIZED);
+        let view = serde_json::to_value(state.status().await.unwrap().output).unwrap();
+        assert!(view["selected"].is_null());
+        assert!(view["current"].is_null());
+        assert!(choose().await.is_err());
+    });
+}
+
+#[test]
+fn phone_output_cannot_be_taken_by_a_different_paired_phone() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        player.test_command(json!({"type":"pause"}));
+        let (first, _) = pair(&state).await;
+        let (second, _) = pair(&state).await;
+        let mut report = devices_contract()["presence"].clone();
+        report["status"] = "playing".into();
+        assert_eq!(
+            call(&state, &first, "POST", "playback/presence", report)
+                .await
+                .1["output"],
+            "phone"
+        );
+        for direction in ["toPhone", "toDesktop"] {
+            let req = request(&state, &second, direction).await;
+            assert_eq!(
+                call(&state, &second, "POST", "transfer/prepare", req)
+                    .await
+                    .0,
+                STALE
+            );
+        }
+        assert_eq!(
+            call(&state, &first, "GET", "playback", Value::Null).await.1["output"],
+            "phone"
+        );
     });
 }

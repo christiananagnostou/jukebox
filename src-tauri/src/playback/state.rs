@@ -187,7 +187,19 @@ pub struct PlaybackPositionState {
     rename_all_fields = "camelCase"
 )]
 pub enum PlaybackCommand {
+    DeviceQueue {
+        generation: u64,
+        track_ids: Vec<String>,
+        batch: String,
+        play_next: bool,
+    },
+    SkipTo {
+        generation: u64,
+        steps: usize,
+    },
     ReceiveTransfer {
+        #[serde(default)]
+        paused: bool,
         generation: u64,
         track_ids: Vec<String>,
         position_ms: u64,
@@ -660,7 +672,9 @@ impl PlaybackMachine {
         let previous = machine.snapshot.clone();
         let previous_queue_undo = machine.queue_undo.clone();
         let requires_confirmation = request.command.requires_transition_confirmation();
-        if let PlaybackCommand::ReceiveTransfer { generation, .. }
+        if let PlaybackCommand::DeviceQueue { generation, .. }
+        | PlaybackCommand::SkipTo { generation, .. }
+        | PlaybackCommand::ReceiveTransfer { generation, .. }
         | PlaybackCommand::ReleaseTransfer { generation, .. } = &request.command
         {
             if *generation != machine.generation {
@@ -671,7 +685,9 @@ impl PlaybackMachine {
         }
         let replaces_context = matches!(
             request.command,
-            PlaybackCommand::ReplaceContext { .. } | PlaybackCommand::ReceiveTransfer { .. }
+            PlaybackCommand::SkipTo { .. }
+                | PlaybackCommand::ReplaceContext { .. }
+                | PlaybackCommand::ReceiveTransfer { .. }
         );
         let is_queue_edit = request.command.is_queue_edit();
         let can_invalidate_queue_undo = request.command.can_invalidate_queue_undo();
@@ -1145,13 +1161,14 @@ impl PlaybackSnapshot {
     fn apply(&mut self, command: PlaybackCommand) -> Result<bool, PlaybackCommandError> {
         match command {
             PlaybackCommand::ReceiveTransfer {
+                paused,
                 track_ids,
                 position_ms,
                 duration_ms,
                 ..
             } => {
                 if track_ids.is_empty()
-                    || track_ids.len() > 100
+                    || track_ids.len() > MAX_CONTEXT_TRACKS
                     || position_ms >= duration_ms
                     || track_ids
                         .iter()
@@ -1166,7 +1183,7 @@ impl PlaybackSnapshot {
                 self.shuffle.enabled = false;
                 self.repeat_mode = RepeatMode::Off;
                 self.queue.clear();
-                self.replace_context(track_ids, 0, true)?;
+                self.replace_context(track_ids, 0, !paused)?;
                 self.duration_ms = duration_ms;
                 self.position_ms = position_ms;
                 Ok(true)
@@ -1192,6 +1209,27 @@ impl PlaybackSnapshot {
                 expected_length,
                 track_ids,
             } => self.extend_context(context_epoch, expected_length, track_ids),
+            PlaybackCommand::DeviceQueue {
+                track_ids,
+                batch,
+                play_next,
+                ..
+            } => {
+                let count = track_ids.len();
+                let entries = track_ids
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, track_id)| QueueEntry {
+                        entry_id: format!("{batch}-{index}"),
+                        track_id,
+                    })
+                    .collect();
+                let changed = self.enqueue(entries)?;
+                if play_next {
+                    self.queue.rotate_right(count);
+                }
+                Ok(changed)
+            }
             PlaybackCommand::Enqueue { entries } => self.enqueue(entries),
             PlaybackCommand::RemoveQueueEntry { entry_id } => self.remove_queue_entry(&entry_id),
             PlaybackCommand::MoveQueueEntry {
@@ -1239,6 +1277,24 @@ impl PlaybackSnapshot {
                     self.position_ms = self.position_ms.min(duration_ms);
                     true
                 })
+            }
+            PlaybackCommand::SkipTo { steps, .. } => {
+                if steps == 0 || steps > MAX_CONTEXT_TRACKS {
+                    return Err(PlaybackCommandError::invalid(
+                        self.revision,
+                        "Invalid queue selection.",
+                    ));
+                }
+                for _ in 0..steps {
+                    self.advance(true);
+                    if self.current.is_none() {
+                        return Err(PlaybackCommandError::invalid(
+                            self.revision,
+                            "Queue changed.",
+                        ));
+                    }
+                }
+                Ok(true)
             }
             PlaybackCommand::Next => Ok(self.advance(true)),
             PlaybackCommand::Previous => Ok(self.previous()),
@@ -1649,6 +1705,7 @@ impl PlaybackCommand {
             Self::ReleaseTransfer { .. }
                 | Self::ReplaceContext { .. }
                 | Self::ExtendContext { .. }
+                | Self::DeviceQueue { .. }
                 | Self::Enqueue { .. }
                 | Self::RemoveQueueEntry { .. }
                 | Self::MoveQueueEntry { .. }
@@ -1656,6 +1713,7 @@ impl PlaybackCommand {
                 | Self::UndoQueueEdit
                 | Self::Play
                 | Self::Pause
+                | Self::SkipTo { .. }
                 | Self::Next
                 | Self::Previous
                 | Self::Ended
@@ -1670,7 +1728,8 @@ impl PlaybackCommand {
     fn requires_transition_confirmation(&self) -> bool {
         match self {
             Self::ReplaceContext { autoplay, .. } => *autoplay,
-            Self::ReceiveTransfer { .. }
+            Self::SkipTo { .. }
+            | Self::ReceiveTransfer { .. }
             | Self::Next
             | Self::Previous
             | Self::Ended
@@ -1694,7 +1753,8 @@ impl PlaybackCommand {
     fn is_queue_edit(&self) -> bool {
         matches!(
             self,
-            Self::Enqueue { .. }
+            Self::DeviceQueue { .. }
+                | Self::Enqueue { .. }
                 | Self::RemoveQueueEntry { .. }
                 | Self::MoveQueueEntry { .. }
                 | Self::ClearUpcoming
@@ -1704,7 +1764,8 @@ impl PlaybackCommand {
     fn can_invalidate_queue_undo(&self) -> bool {
         matches!(
             self,
-            Self::ReceiveTransfer { .. }
+            Self::SkipTo { .. }
+                | Self::ReceiveTransfer { .. }
                 | Self::ReplaceContext { .. }
                 | Self::Next
                 | Self::Previous

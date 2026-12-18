@@ -16,6 +16,7 @@ use std::{
 use tokio::sync::Mutex;
 
 mod now_playing;
+mod pairing;
 pub(crate) mod transfer;
 
 const PAIRING_TIME: Duration = Duration::from_secs(120);
@@ -30,9 +31,12 @@ pub(crate) struct Companion {
     session_id: String,
     pending: Arc<Mutex<Option<Pending>>>,
     transfers: transfer::Transfers,
+    devices: transfer::devices::Devices,
 }
 
 struct Pending {
+    binding: String,
+    challenge: Option<pairing::Challenge>,
     id: String,
     digest: [u8; 32],
     expires: Instant,
@@ -48,6 +52,12 @@ pub(crate) struct Invitation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PairRequest {
     device_name: String,
+    #[serde(default)]
+    controls: bool,
+    session_id: Option<String>,
+    proof: Option<String>,
+    server_id: Option<String>,
+    user_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -62,14 +72,14 @@ struct PairResponse {
 struct Device {
     id: String,
     name: String,
-    play_here: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeviceStatus {
     devices: Vec<Device>,
-    can_transfer: bool,
+    signed_in: bool,
+    output: transfer::devices::OutputView,
     pending_id: Option<String>,
 }
 
@@ -83,7 +93,7 @@ fn digest(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
 
-fn bearer(headers: &HeaderMap) -> Result<[u8; 32], StatusCode> {
+fn bearer(headers: &HeaderMap) -> Result<&str, StatusCode> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let secret = values
         .next()
@@ -97,7 +107,7 @@ fn bearer(headers: &HeaderMap) -> Result<[u8; 32], StatusCode> {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(digest(secret))
+    Ok(secret)
 }
 
 fn invitation_uri(origin: &str, code: &str) -> Result<String, &'static str> {
@@ -134,6 +144,7 @@ impl Companion {
             session_id: random_hex::<16>()?,
             pending: Arc::default(),
             transfers: Default::default(),
+            devices: Default::default(),
         })
     }
 
@@ -145,7 +156,15 @@ impl Companion {
         let code = random_hex::<32>()?;
         let id = random_hex::<16>()?;
         let uri = invitation_uri(origin, &code)?;
+        let binding = self
+            .jellyfin
+            .transfer_account()
+            .await
+            .ok_or("Sign in to Jellyfin first.")?
+            .key;
         *self.pending.lock().await = Some(Pending {
+            binding,
+            challenge: None,
             id: id.clone(),
             digest: digest(&code),
             expires: Instant::now() + PAIRING_TIME,
@@ -158,26 +177,36 @@ impl Companion {
             .ensure_initialized()
             .await
             .map_err(|_| UNAVAILABLE)?;
-        let pending = self.pending.lock().await;
-        let pending_id = pending
-            .as_ref()
-            .filter(|invite| invite.expires > Instant::now())
-            .map(|invite| invite.id.clone());
         let account = self.jellyfin.transfer_account().await;
-        let devices = sqlx::query_as("SELECT id,name,COALESCE(transfer_account=?,0) AS play_here FROM companion_devices ORDER BY rowid")
-            .bind(account.as_ref().map(|a| &a.key))
-            .fetch_all(&self.library.pool())
+        let binding = account.as_ref().map(|account| account.key.as_str());
+        let pending_id = self
+            .pending
+            .lock()
             .await
-            .map_err(|_| UNAVAILABLE)?;
+            .as_ref()
+            .filter(|invite| {
+                invite.expires > Instant::now() && Some(invite.binding.as_str()) == binding
+            })
+            .map(|invite| invite.id.clone());
+        let devices = sqlx::query_as(
+            "SELECT id,name FROM companion_devices WHERE transfer_account=? ORDER BY rowid",
+        )
+        .bind(binding)
+        .fetch_all(&self.library.pool())
+        .await
+        .map_err(|_| UNAVAILABLE)?;
         Ok(DeviceStatus {
             devices,
-            can_transfer: account.is_some(),
+            signed_in: account.is_some(),
+            output: self.output_view(binding).await,
             pending_id,
         })
     }
 
     pub async fn cancel(&self, id: Option<&str>) {
         if id.is_none() {
+            self.devices.clear(None).await;
+            self.changed();
             self.transfers.invalidate(None).await;
         }
         let mut pending = self.pending.lock().await;
@@ -191,17 +220,26 @@ impl Companion {
             .ensure_initialized()
             .await
             .map_err(|_| UNAVAILABLE)?;
-        sqlx::query("DELETE FROM companion_devices WHERE id=?")
+        let Some(account) = self.jellyfin.transfer_account().await else {
+            return Err(UNAVAILABLE);
+        };
+        let result = sqlx::query("DELETE FROM companion_devices WHERE id=? AND transfer_account=?")
             .bind(id)
+            .bind(account.key)
             .execute(&self.library.pool())
             .await
             .map_err(|_| UNAVAILABLE)?;
+        if result.rows_affected() == 0 {
+            return Err(UNAVAILABLE);
+        }
+        self.devices.clear(Some(id)).await;
+        self.changed();
         self.transfers.invalidate(Some(id)).await;
         Ok(())
     }
 
     async fn authorize(&self, headers: &HeaderMap) -> Result<transfer::DeviceGrant, StatusCode> {
-        let hash = bearer(headers)?;
+        let hash = digest(bearer(headers)?);
         self.library
             .ensure_initialized()
             .await
@@ -227,10 +265,12 @@ impl Companion {
                     )
                 }),
             )
+            .route("/api/v1/pair/challenge", post(pairing::challenge))
             .route("/api/v1/pair", post(pair).delete(unpair))
             .route("/api/v1/playback", get(playback))
             .layer(DefaultBodyLimit::max(1024))
             .merge(transfer::routes())
+            .merge(transfer::devices::routes())
             .layer(axum::middleware::map_response(
                 |mut response: Response| async move {
                     response.headers_mut().insert(
@@ -251,10 +291,7 @@ async fn pair(
 ) -> Result<Json<PairResponse>, StatusCode> {
     let code = bearer(&headers)?;
     let mut pending = state.pending.lock().await;
-    if !pending
-        .as_ref()
-        .is_some_and(|invite| invite.expires > Instant::now() && invite.digest == code)
-    {
+    if !pending.as_ref().is_some_and(|invite| invite.active(code)) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let request: PairRequest =
@@ -263,15 +300,36 @@ async fn pair(
     if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
         return Err(StatusCode::BAD_REQUEST);
     }
+    let account = state
+        .jellyfin
+        .transfer_account()
+        .await
+        .ok_or(StatusCode::FORBIDDEN)?;
+    if !pending
+        .as_mut()
+        .is_some_and(|invite| invite.verify(&request, &account))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let key = account.key;
     let token = random_hex::<32>().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let id = random_hex::<16>().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     *pending = None;
-    let result = sqlx::query("INSERT INTO companion_devices(id,name,token_digest) SELECT ?,?,? WHERE (SELECT COUNT(*) FROM companion_devices)<16")
-        .bind(id).bind(name).bind(digest(&token).as_slice()).execute(&state.library.pool()).await
-        .map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
+    let result = sqlx::query(
+        "INSERT INTO companion_devices(id,name,token_digest,transfer_account)
+         SELECT ?1,?2,?3,?4 WHERE (SELECT COUNT(*) FROM companion_devices WHERE transfer_account=?4)<16",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(digest(&token).as_slice())
+    .bind(key)
+    .execute(&state.library.pool())
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if result.rows_affected() == 0 {
         return Err(StatusCode::CONFLICT);
     }
+    state.changed();
     Ok(Json(PairResponse {
         token,
         device_name: "Jukebox Desktop",
@@ -283,6 +341,7 @@ async fn unpair(
     headers: HeaderMap,
 ) -> Result<StatusCode, StatusCode> {
     let device = state.authorize(&headers).await?;
+    state.account(&device).await?;
     state
         .revoke(&device.id)
         .await
@@ -307,6 +366,9 @@ pub(crate) async fn begin_companion_pairing(
     let origin = status.pairing_origin().ok_or(NO_ROUTE)?;
     if !remote.running().await {
         return Err(NO_ROUTE);
+    }
+    if state.jellyfin.transfer_account().await.is_none() {
+        return Err("Sign in to Jellyfin before pairing.");
     }
     state.invite(origin).await
 }

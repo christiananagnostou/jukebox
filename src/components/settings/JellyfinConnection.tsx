@@ -202,10 +202,10 @@ export const JellyfinConnection = component$(() => {
                 <NavigationIcon name="phone" />
                 Jukebox for iPhone
               </h2>
-              <p>Manage pairing and Play Here in Remote listening.</p>
+              <p>Choose where Jellyfin plays and control it from either device.</p>
             </div>
             <Link class="workspace-secondary-action" href="/remote/">
-              Remote listening
+              Playback devices
             </Link>
           </div>
           <div class="settings-control-row">

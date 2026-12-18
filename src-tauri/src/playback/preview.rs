@@ -54,6 +54,12 @@ impl PlaybackReader {
         Some((machine.structural_revision, machine.generation, track))
     }
 
+    pub fn previous_track(&self) -> Option<String> {
+        let mut snapshot = self.0.lock().ok()?.snapshot.clone();
+        snapshot.previous();
+        snapshot.current.map(|entry| entry.track_id)
+    }
+
     pub fn preview_limit(&self, session_id: &str, limit: usize) -> Option<Preview> {
         let machine = self.0.lock().ok()?;
         let snapshot = machine

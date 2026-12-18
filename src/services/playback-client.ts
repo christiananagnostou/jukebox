@@ -43,7 +43,16 @@ export interface PlaybackSnapshot {
 }
 
 export type PlaybackCommand =
-  | { type: 'receiveTransfer'; generation: number; trackIds: string[]; positionMs: number; durationMs: number }
+  | { type: 'deviceQueue'; generation: number; trackIds: string[]; batch: string; playNext: boolean }
+  | { type: 'skipTo'; generation: number; steps: number }
+  | {
+      type: 'receiveTransfer'
+      paused?: boolean
+      generation: number
+      trackIds: string[]
+      positionMs: number
+      durationMs: number
+    }
   | { type: 'releaseTransfer'; generation: number; positionMs: number }
   | { type: 'replaceContext'; autoplay: boolean; startIndex: number; trackIds: string[] }
   | { type: 'extendContext'; contextEpoch: number; expectedLength: number; trackIds: string[] }

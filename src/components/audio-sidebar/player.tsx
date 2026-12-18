@@ -58,6 +58,8 @@ export default component$(() => {
     cleanup(() => clearTimeout(timer))
   })
   const rating = favorite.value.state === 'ready' ? favorite.value.rating : undefined
+  const phone = store.devices?.output.current
+  const pendingSong = phone?.itemId && phone.status !== 'stopped' && !selection.value ? phone : undefined
   const sizeLabel = store.compactPlayer ? 'Expand artwork' : 'Use compact player'
   return (
     <section aria-label="Now playing" class="playback-player" data-compact={store.compactPlayer ? 'true' : 'false'}>
@@ -114,7 +116,7 @@ export default component$(() => {
             ) : selection.value ? (
               (issue.value?.trackId === selection.value.id && issue.value.title) || playbackTrackTitle(selection.value)
             ) : (
-              issue.value?.title || 'Nothing playing'
+              pendingSong?.title || issue.value?.title || 'Nothing playing'
             )}
           </h2>
           {current.value?.artist ? (
@@ -131,7 +133,7 @@ export default component$(() => {
                 ? ''
                 : selection.value
                   ? playbackTrackStatus(selection.value)
-                  : 'Choose a track from your library'}
+                  : pendingSong?.artist || 'Choose a track from your library'}
             </p>
           )}
           {current.value?.album && (

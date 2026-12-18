@@ -5,6 +5,7 @@ import type { JellyfinHealth } from '~/services/jellyfin-health'
 import type { TrackQueryScope } from '~/services/library-client'
 import type { LibraryRefresh } from '~/services/library-refresh'
 import type { MusicScope, MusicSourcesState } from '~/services/music-sources'
+import type { DeviceStatus } from '~/services/playback-devices'
 import type { PlaybackIssue } from '~/services/playback-issue'
 
 export interface Store {
@@ -13,6 +14,7 @@ export interface Store {
   musicSources: MusicSourcesState
   jellyfinCatalogRefreshKey: number
   libraryCatalog: { refreshKey: number; folderErrors: Record<string, string> }
+  devices?: DeviceStatus
   playback: PlaybackViewState
   equalizer: { preset: EqualizerPreset; message: string }
   pendingRatings: Record<string, Song['favorRating']>
