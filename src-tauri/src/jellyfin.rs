@@ -92,7 +92,8 @@ struct Session {
     user: String,
     namespace: String,
     identity: AccountIdentity,
-    mobile: bool,
+    web_access: Option<CancellationToken>,
+    phone_access: Option<CancellationToken>,
     client: Client,
     cancel: CancellationToken,
     device_id: String,
@@ -226,7 +227,29 @@ impl IntoResponse for JellyfinError {
 pub struct ConnectionStatus {
     pub connected: bool,
     pub mobile_enabled: bool,
+    pub phone_enabled: bool,
+    pub generation: u64,
     pub warning: Option<&'static str>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub enum SharingTarget {
+    Phone,
+    Web,
+}
+
+impl Connection {
+    fn status(&self) -> ConnectionStatus {
+        let session = self.session.as_ref();
+        ConnectionStatus {
+            connected: session.is_some(),
+            mobile_enabled: session.is_some_and(|s| s.web_access.is_some()),
+            phone_enabled: session.is_some_and(|s| s.phone_access.is_some()),
+            generation: self.generation,
+            warning: self.warning,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -241,6 +264,8 @@ struct SavedSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     server_id: Option<String>,
     mobile: bool,
+    #[serde(default)]
+    phone: bool,
     allow_http: bool,
 }
 fn http_client() -> Result<Client, JellyfinError> {
@@ -634,15 +659,19 @@ impl Session {
         }
     }
 
-    fn saved_session(&self, server_id: Option<&str>) -> Result<String, JellyfinError> {
+    fn saved_session(&self) -> Result<String, JellyfinError> {
         serde_json::to_string(&SavedSession {
             device_id: Some(self.device_id.clone()),
             base: self.base.to_string(),
             token: self.token.clone(),
             user: self.user.clone(),
             namespace: self.namespace.clone(),
-            server_id: server_id.map(str::to_owned),
-            mobile: self.mobile,
+            server_id: match &self.identity {
+                AccountIdentity::Verified(account) => Some(account.server_id.clone()),
+                AccountIdentity::Legacy(_) => None,
+            },
+            mobile: self.web_access.is_some(),
+            phone: self.phone_access.is_some(),
             allow_http: self.base.scheme() == "http",
         })
         .map_err(|_| JellyfinError::invalid())
@@ -809,15 +838,17 @@ impl JellyfinState {
                 identity
                     .load_aliases(&aliases, Some(&saved.namespace))
                     .await?;
+                let cancel = CancellationToken::new();
                 Ok(Some(Session {
                     identity,
                     base,
                     token: saved.token,
                     user: saved.user,
                     namespace: saved.namespace,
-                    mobile: saved.mobile,
+                    web_access: saved.mobile.then(|| cancel.child_token()),
+                    phone_access: saved.phone.then(|| cancel.child_token()),
                     client: http_client()?,
-                    cancel: CancellationToken::new(),
+                    cancel,
                     device_id,
                     desktop_streams: Default::default(),
                     artwork: Arc::default(),
@@ -853,8 +884,9 @@ impl JellyfinState {
             return Err(JellyfinError::disconnected());
         }
         if result.as_ref().is_err_and(|error| error.code == "expired") {
-            session.cancel.cancel();
-            inner.session = None;
+            if let Some(expired) = inner.session.take() {
+                expired.cancel.cancel();
+            }
             inner.warning = access(self.credentials.clone(), |store| store.clear())
                 .await
                 .err()
@@ -863,12 +895,41 @@ impl JellyfinState {
         result
     }
     pub async fn status(&self) -> ConnectionStatus {
-        let inner = self.connection.read().await;
-        ConnectionStatus {
-            connected: inner.session.is_some(),
-            mobile_enabled: inner.session.as_ref().is_some_and(|s| s.mobile),
-            warning: inner.warning,
+        self.connection.read().await.status()
+    }
+
+    pub(crate) async fn set_sharing(
+        &self,
+        generation: u64,
+        target: SharingTarget,
+        enabled: bool,
+    ) -> Result<ConnectionStatus, JellyfinError> {
+        let mut inner = self.connection.write().await;
+        if inner.generation != generation {
+            return Err(JellyfinError::disconnected());
         }
+        let mut next = inner
+            .session
+            .clone()
+            .ok_or_else(JellyfinError::disconnected)?;
+        let grant = match target {
+            SharingTarget::Web => &mut next.web_access,
+            SharingTarget::Phone => &mut next.phone_access,
+        };
+        if grant.is_some() == enabled {
+            return Ok(inner.status());
+        }
+        let previous = grant.take();
+        *grant = enabled.then(|| next.cancel.child_token());
+        let saved = next.saved_session()?;
+        // Publish a grant, or terminate its in-flight reads, only after the secure write succeeds.
+        access(self.credentials.clone(), move |store| store.save(&saved)).await?;
+        if let Some(previous) = previous {
+            previous.cancel();
+        }
+        inner.session = Some(next);
+        inner.warning = None;
+        Ok(inner.status())
     }
     async fn check_connection(&self) -> Result<(), JellyfinError> {
         let session = self
@@ -890,9 +951,14 @@ impl JellyfinState {
             .await
             .session
             .as_ref()
-            .filter(|s| !mobile || s.mobile)
             .cloned()
             .ok_or_else(JellyfinError::disconnected)?;
+        if mobile {
+            session.cancel = session
+                .web_access
+                .clone()
+                .ok_or_else(JellyfinError::disconnected)?;
+        }
         if let AccountIdentity::Legacy(verification) = &session.identity {
             let verified = verification
                 .get_or_try_init(|| self.upgrade_legacy_identity(&session))
@@ -914,7 +980,6 @@ impl JellyfinState {
             .finish(session, session.verify_legacy_account().await)
             .await?;
         if let LegacyVerification::Verified(account) = &mut result {
-            let saved = session.saved_session(Some(&account.server_id))?;
             let mut inner = self.connection.write().await;
             let Some(current) = inner
                 .session
@@ -927,6 +992,7 @@ impl JellyfinState {
                 .load_aliases(&self.aliases, Some(&session.namespace))
                 .await?;
             current.identity = AccountIdentity::Verified(account.clone());
+            let saved = current.saved_session()?;
             if let Err(error) =
                 access(self.credentials.clone(), move |store| store.save(&saved)).await
             {
@@ -999,6 +1065,7 @@ impl JellyfinState {
             catalog.ensure_initialized().await?;
         }
         identity.load_aliases(&self.aliases, None).await?;
+        let cancel = CancellationToken::new();
         let session = Session {
             identity,
             base,
@@ -1006,8 +1073,9 @@ impl JellyfinState {
             token: auth.access_token,
             namespace,
             client,
-            mobile,
-            cancel: CancellationToken::new(),
+            web_access: mobile.then(|| cancel.child_token()),
+            phone_access: None,
+            cancel,
             device_id,
             desktop_streams: Default::default(),
             artwork: Arc::default(),
@@ -1017,19 +1085,13 @@ impl JellyfinState {
         if inner.generation != generation {
             return Err(JellyfinError::disconnected());
         }
-        let saved = session.saved_session(match &session.identity {
-            AccountIdentity::Legacy(_) => None,
-            AccountIdentity::Verified(account) => Some(&account.server_id),
-        })?;
+        let saved = session.saved_session()?;
         access(self.credentials.clone(), move |store| store.save(&saved)).await?;
         inner.session = Some(session);
+        let status = inner.status();
         drop(inner);
         self.start_catalog_worker().await;
-        Ok(ConnectionStatus {
-            connected: true,
-            mobile_enabled: mobile,
-            warning: None,
-        })
+        Ok(status)
     }
     pub async fn disconnect(&self) -> Result<(), JellyfinError> {
         let session = {
@@ -2133,6 +2195,16 @@ pub async fn jellyfin_connect(
         .connect(server, username, password, allow_http, mobile)
         .await
 }
+#[tauri::command]
+pub async fn jellyfin_set_sharing(
+    state: tauri::State<'_, JellyfinState>,
+    generation: u64,
+    target: SharingTarget,
+    enabled: bool,
+) -> Result<ConnectionStatus, JellyfinError> {
+    state.set_sharing(generation, target, enabled).await
+}
+
 #[tauri::command]
 pub async fn jellyfin_disconnect(
     state: tauri::State<'_, JellyfinState>,

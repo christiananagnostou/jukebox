@@ -223,6 +223,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             companion::companion_status,
             companion::revoke_companion,
             jellyfin::jellyfin_connect,
+            jellyfin::jellyfin_set_sharing,
             jellyfin::jellyfin_disconnect,
             jellyfin::jellyfin_status,
             jellyfin::jellyfin_libraries,

@@ -13,6 +13,8 @@ export interface JellyfinLibrary {
 export interface JellyfinStatus {
   connected: boolean
   mobileEnabled: boolean
+  phoneEnabled: boolean
+  generation: number
   warning?: string | null
 }
 export interface JellyfinCatalogStatus {

@@ -1413,6 +1413,15 @@ fn verified_track_ids_survive_reauth_only_for_the_same_server_and_account() {
     });
 }
 
+fn legacy_credentials(session: &Session) -> String {
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&session.saved_session().unwrap()).unwrap();
+    let saved = saved.as_object_mut().unwrap();
+    saved.remove("server_id");
+    saved.remove("phone");
+    serde_json::to_string(saved).unwrap()
+}
+
 #[test]
 fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
     tauri::async_runtime::block_on(async {
@@ -1422,7 +1431,7 @@ fn upgrades_legacy_credentials_once_and_resolves_their_exact_references() {
         let stable = current.identity("a1", "aa");
         state
             .credentials
-            .save(&current.saved_session(None).unwrap())
+            .save(&legacy_credentials(&current))
             .unwrap();
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
@@ -1460,9 +1469,7 @@ fn proven_legacy_aliases_survive_signout_and_cannot_cross_account_bindings() {
         let pool = crate::database::migrated_test_pool().await;
         let aliases = JellyfinAliases::persistent(pool.clone());
         let credentials = Arc::new(MemoryCredentials::default());
-        credentials
-            .save(&old_session.saved_session(None).unwrap())
-            .unwrap();
+        credentials.save(&legacy_credentials(&old_session)).unwrap();
         let upgraded = JellyfinState::with_credentials(credentials.clone(), aliases.clone());
         upgraded.restore().await.unwrap();
         let original_source = upgraded.libraries(false).await.unwrap()[0]
@@ -1563,6 +1570,126 @@ fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() 
         assert_eq!(forbidden.code, "access_denied");
         assert!(state.status().await.connected);
         assert!(state.credentials.load().unwrap().is_some());
+        task.abort();
+    });
+}
+
+#[test]
+fn sharing_changes_survive_restart_without_another_login_or_a_wider_grant() {
+    tauri::async_runtime::block_on(async {
+        let (state, upstream, task) = fixture(false).await;
+        let original = state.session(false).await.unwrap();
+        let initial = state.status().await;
+        assert!(!initial.mobile_enabled && !initial.phone_enabled);
+        upstream.calls.lock().unwrap().clear();
+        let updated = state
+            .set_sharing(initial.generation, SharingTarget::Phone, true)
+            .await
+            .unwrap();
+        assert!(!updated.mobile_enabled && updated.phone_enabled);
+        assert!(state.session(true).await.is_err());
+        let restored =
+            JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
+        restored.restore().await.unwrap();
+        let after = restored.status().await;
+        assert!(!after.mobile_enabled && after.phone_enabled);
+        let session = restored.session(false).await.unwrap();
+        assert_eq!(session.namespace, original.namespace);
+        assert_eq!(session.device_id, original.device_id);
+        assert!(restored.libraries(true).await.is_err());
+        assert!(upstream.calls.lock().unwrap().is_empty());
+        let old = session.phone_access.unwrap();
+        restored
+            .set_sharing(after.generation, SharingTarget::Phone, false)
+            .await
+            .unwrap();
+        assert!(old.is_cancelled());
+        assert!(!session.cancel.is_cancelled());
+        restored.disconnect().await.unwrap();
+        restored
+            .connect(
+                session.base.to_string(),
+                "other".into(),
+                "password".into(),
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(restored
+            .set_sharing(after.generation, SharingTarget::Web, true)
+            .await
+            .is_err());
+        assert!(restored.session(true).await.is_err());
+        task.abort();
+    });
+}
+
+#[test]
+fn revoking_web_access_ends_its_stream_and_keeps_desktop_and_phone_active() {
+    tauri::async_runtime::block_on(async {
+        let (state, _, task) = fixture(true).await;
+        let before = state.status().await;
+        assert!(!before.phone_enabled);
+        state
+            .set_sharing(before.generation, SharingTarget::Phone, true)
+            .await
+            .unwrap();
+        let desktop = state.session(false).await.unwrap();
+        let id = desktop.identity("a1", "aa");
+        let web = state.session(true).await.unwrap();
+        let stream = state
+            .media(&id, false, &HeaderMap::new(), true)
+            .await
+            .unwrap();
+        let local = state
+            .media(&id, false, &HeaderMap::new(), false)
+            .await
+            .unwrap();
+        let updated = state
+            .set_sharing(before.generation, SharingTarget::Web, false)
+            .await
+            .unwrap();
+        assert!(updated.phone_enabled && !updated.mobile_enabled);
+        assert!(!desktop.phone_access.unwrap().is_cancelled());
+        assert!(!desktop.cancel.is_cancelled());
+        assert!(web.cancel.is_cancelled());
+        assert!(state.finish(&web, Ok(())).await.is_err());
+        assert!(to_bytes(stream.into_body(), 100).await.unwrap().is_empty());
+        assert_eq!(
+            &to_bytes(local.into_body(), 100).await.unwrap()[..],
+            b"0123456789"
+        );
+        assert!(state.mobile_track(id.clone()).await.is_err());
+        assert!(state
+            .media(&id, false, &HeaderMap::new(), true)
+            .await
+            .is_err());
+        state
+            .set_sharing(before.generation, SharingTarget::Web, true)
+            .await
+            .unwrap();
+        assert!(web.cancel.is_cancelled());
+        assert!(state.mobile_track(id).await.is_ok());
+        task.abort();
+    });
+}
+
+#[test]
+fn storage_failure_never_publishes_or_claims_to_revoke_a_grant() {
+    tauri::async_runtime::block_on(async {
+        let (mut state, _, task) = fixture(true).await;
+        let old = state.session(true).await.unwrap();
+        state.credentials = Arc::new(FailingCredentials);
+        let generation = state.status().await.generation;
+        for (target, enabled) in [(SharingTarget::Phone, true), (SharingTarget::Web, false)] {
+            assert!(
+                matches!(state.set_sharing(generation, target, enabled).await, Err(error) if error.code == "credential_store")
+            );
+            let actual = state.status().await;
+            assert!(actual.connected && actual.mobile_enabled && !actual.phone_enabled);
+            assert!(!old.cancel.is_cancelled());
+        }
         task.abort();
     });
 }
@@ -1717,6 +1844,7 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
             base: "http://127.0.0.1:8096/".to_owned(),
             allow_http: true,
             mobile: true,
+            phone: false,
             namespace: "aa10aa10aa10aa10".to_owned(),
             server_id: None,
             token: "synthetic-token".to_owned(),
@@ -2582,15 +2710,17 @@ pub(crate) async fn companion_track(
     let base = Url::parse("https://example.test/").unwrap();
     let user = source["userId"].as_str().unwrap().to_owned();
     let server = source["serverId"].as_str().filter(|_| verified);
+    let cancel = CancellationToken::new();
     let session = Session {
         identity: AccountIdentity::from_server(server, &base, &user),
         base,
         user,
         token: "synthetic".to_owned(),
         namespace: "a".repeat(16),
-        mobile: shared,
+        web_access: None,
+        phone_access: shared.then(|| cancel.child_token()),
         client: http_client().unwrap(),
-        cancel: CancellationToken::new(),
+        cancel,
         device_id: "c".repeat(32),
         desktop_streams: Default::default(),
         artwork: Arc::default(),

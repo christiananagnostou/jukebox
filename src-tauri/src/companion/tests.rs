@@ -243,6 +243,25 @@ fn contract_uses_occurrences_and_committed_queue_revisions_only() {
 }
 
 #[test]
+fn phone_access_is_independent_of_browser_access_and_can_be_revoked_live() {
+    use crate::jellyfin::SharingTarget;
+    block_on(async {
+        let (state, _) = fixture(false, true).await;
+        let generation = state.jellyfin.status().await.generation;
+        let set = |target, enabled| state.jellyfin.set_sharing(generation, target, enabled);
+        assert_eq!(read(&state).await, contract()["stopped"]);
+        set(SharingTarget::Web, true).await.unwrap();
+        assert_eq!(read(&state).await, contract()["stopped"]);
+        set(SharingTarget::Web, false).await.unwrap();
+        set(SharingTarget::Phone, true).await.unwrap();
+        assert_eq!(read(&state).await["current"]["title"], "Night Ferry");
+        assert!(!state.jellyfin.status().await.mobile_enabled);
+        set(SharingTarget::Phone, false).await.unwrap();
+        assert_eq!(read(&state).await, contract()["stopped"]);
+    });
+}
+
+#[test]
 fn unshared_tracks_are_redacted_and_never_skipped_in_the_preview() {
     block_on(async {
         let (state, player) = fixture(false, true).await;

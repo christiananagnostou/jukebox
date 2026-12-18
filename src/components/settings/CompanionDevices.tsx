@@ -1,4 +1,5 @@
 import { $, component$, Slot, useStore, useVisibleTask$ } from '@builder.io/qwik'
+import { Link } from '@builder.io/qwik-city'
 
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
 import { invoke } from '~/services/native-command'
@@ -154,6 +155,9 @@ export const CompanionDevices = component$(({ address }: { address?: string }) =
             <div>
               <h2>Jukebox for iPhone</h2>
               <p>See what’s playing and up to three upcoming tracks on your phone.</p>
+              <Link class="companion-sharing-link" href="/settings/jellyfin/#paired-iphones">
+                Manage Jellyfin sharing
+              </Link>
             </div>
             <button class="workspace-secondary-action" type="button" onClick$={pair} disabled={state.busy}>
               Pair iPhone

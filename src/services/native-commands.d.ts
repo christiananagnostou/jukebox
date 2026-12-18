@@ -42,6 +42,7 @@ export type NativeCommand =
   | 'jellyfin_query'
   | 'jellyfin_refresh_catalog'
   | 'jellyfin_resolve_tracks'
+  | 'jellyfin_set_sharing'
   | 'jellyfin_status'
   | 'jellyfin_track_details'
   | 'list_jellyfin_playlists'

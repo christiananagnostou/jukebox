@@ -230,14 +230,8 @@ impl JellyfinState {
     // Polling the companion must never trigger sign-in, a catalog refresh or a
     // request to Jellyfin. Only use authorized streams or a currently leased index.
     pub(crate) async fn shared_track(&self, id: &str) -> Option<SharedTrack> {
-        let session = self
-            .connection
-            .try_read()
-            .ok()?
-            .session
-            .as_ref()
-            .filter(|s| s.mobile)?
-            .clone();
+        let session = self.connection.try_read().ok()?.session.as_ref()?.clone();
+        let grant = session.phone_access.clone()?;
         let (library, item) = session.parse_identity(id).ok()?;
         let canonical = session.identity(library, item);
         let metadata = if let Some(stream) = session.desktop_streams.get(id) {
@@ -252,7 +246,7 @@ impl JellyfinState {
             Self::require_catalog_lease(&session, library).await.ok()?;
             Arc::new(value)
         };
-        if metadata.id != canonical || session.cancel.is_cancelled() {
+        if metadata.id != canonical || grant.is_cancelled() {
             return None;
         }
         let identity = match session.identity {
@@ -264,7 +258,7 @@ impl JellyfinState {
         Some(SharedTrack {
             metadata,
             identity,
-            cancelled: session.cancel,
+            cancelled: grant,
         })
     }
 }
