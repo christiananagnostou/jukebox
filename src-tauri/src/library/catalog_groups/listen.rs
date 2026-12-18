@@ -102,6 +102,7 @@ impl Listen {
                     "SELECT collection_source_id, collection_track_id, SUM(completed), MAX(id)
                      FROM source_play_history
                      WHERE collection_source_id IN (SELECT value FROM json_each(?))
+                       AND (completed = 1 OR listened_ms > 0)
                      GROUP BY collection_source_id, collection_track_id",
                 )
                 .bind(&sources)
@@ -165,28 +166,29 @@ impl Shelf {
                 .iter()
                 .flat_map(|&a| albums[a].tracks.iter().copied())
                 .peekable();
-            if tracks.peek().is_none() {
+            let Some(&first_track) = tracks.peek() else {
                 continue;
-            }
+            };
             let mut last = 0;
             if self != Self::Shuffle {
-                let mut played = HashSet::new();
+                let mut played = None;
+                let mut played_multiple = false;
                 let mut completed = 0;
                 let mut distinct = false;
-                let first_track = index.track_groups[*tracks.peek().unwrap()];
+                let first_track = index.track_groups[first_track];
                 for track in tracks {
                     let group = index.track_groups[track];
                     distinct |= group != first_track;
                     if let Some(&(plays, id)) = history.get(&index.copies.tracks[track].origin) {
-                        played.insert(group);
+                        played_multiple |= *played.get_or_insert(group) != group;
                         last = last.max(id);
                         completed += plays;
                     }
                 }
                 let keep = match self {
                     Self::Rediscover => completed > 0,
-                    Self::BarelyPlayed => distinct && played.len() == 1,
-                    Self::Unplayed => played.is_empty(),
+                    Self::BarelyPlayed => distinct && played.is_some() && !played_multiple,
+                    Self::Unplayed => played.is_none(),
                     Self::Shuffle => true,
                 };
                 if !keep {
@@ -341,4 +343,37 @@ async fn rewind(
     }
     chosen.reverse();
     Ok((chosen, sessions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_listen_ranking_matches_full_sort() {
+        for size in [0, 1, CRATE_SIZE, MIX_SIZE, MIX_SIZE + 1, 100_000] {
+            let mut rows: Vec<_> = (0..size)
+                .map(|i| {
+                    let rank = (-(i as i64 % 7), (i as u64).wrapping_mul(0x9e3779b97f4a7c15));
+                    (
+                        rank,
+                        Selection {
+                            group: i,
+                            primary: i,
+                            copies: None,
+                        },
+                    )
+                })
+                .collect();
+            for limit in [CRATE_SIZE, MIX_SIZE] {
+                let selected = first(rows.clone(), limit);
+                rows.sort_unstable_by_key(|row| row.0);
+                assert!(selected
+                    .iter()
+                    .map(|s| s.primary)
+                    .eq(rows.iter().take(limit).map(|row| row.1.primary)));
+                rows.reverse();
+            }
+        }
+    }
 }
