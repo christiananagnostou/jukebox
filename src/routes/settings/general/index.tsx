@@ -53,7 +53,7 @@ export default component$(() => {
         <div class="settings-control-row">
           <div>
             <h2>Quit when the window closes</h2>
-            <p>Leave off to keep music and remote listening running in the background.</p>
+            <p>Leave off to keep playing music and accepting device connections in the background.</p>
           </div>
           <Switch
             label="Quit when the window closes"

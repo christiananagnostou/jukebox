@@ -306,6 +306,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             set_settings,
             get_remote_access_status,
             set_remote_access_enabled,
+            tailscale::open_tailscale_download,
             get_tailscale_status,
             start_tailscale_serve,
             stop_tailscale_serve

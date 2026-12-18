@@ -309,8 +309,12 @@ label.settings-control-row {
 .remote-controls .settings-control-row > div {
   min-height: 3.5rem;
 }
-.remote-controls .settings-control-row > button:not(.app-switch) {
-  min-width: 5.5rem;
+.settings-return .device-add {
+  width: 36px;
+  padding: 0;
+}
+.remote-controls .workspace-primary-action {
+  max-width: 49%;
 }
 .remote-overview {
   display: flex;
@@ -347,6 +351,10 @@ label.settings-control-row {
   box-shadow: 0 0 0 1.3px var(--app-accent);
 }
 
+.remote-overview bdi {
+  color: var(--app-text);
+  user-select: text;
+}
 .remote-overview .settings-action-row {
   margin-block: var(--space-7);
 }

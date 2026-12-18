@@ -72,18 +72,17 @@ test('revisits all Jellyfin tabs without showing loading or requesting their pag
   expect(await localRequests()).toBe(initialRequests)
 })
 
-test('loads local status independently, reuses it on return and rechecks both on request', async ({ page }) => {
-  await mockDesktop(page, { holdFirstRouteCheck: true })
+test('holds the connection row steady, reuses it on return and silently refreshes on focus', async ({ page }) => {
+  await mockDesktop(page, { holdFirstRouteCheck: true, playbackPhone: true, serveUrl: 'https://music.example.test' })
   await page.goto('/remote/')
   await expect(page.getByRole('heading', { name: 'Checking connection…' })).toBeVisible()
-  await page.getByText('Connection details').click()
-  await expect(page.getByRole('switch', { name: 'Run local server' })).toBeChecked()
-  await expect(page.getByText('Checking Tailscale…', { exact: true })).toBeVisible()
+  const access = page.getByRole('switch', { name: 'Allow connections' })
+  await expect(access).toHaveCount(0)
   await expect(page.getByText('Install Tailscale', { exact: false })).toHaveCount(0)
   const controls = page.getByRole('region', { name: 'Playback devices controls' })
   const before = await controls.boundingBox()
   await finishRouteCheck(page)
-  await expect(page.getByRole('button', { name: 'Start private listening' })).toBeEnabled()
+  await expect(access).toBeChecked()
 
   expect(await controls.boundingBox()).toEqual(before)
   const statusCalls = async () =>
@@ -93,11 +92,12 @@ test('loads local status independently, reuses it on return and rechecks both on
   await page.getByRole('link', { name: 'Songs', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Songs', exact: true })).toBeVisible()
   await page.getByRole('link', { name: 'Playback devices', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Start private listening' })).toBeEnabled()
+  await expect(access).toBeChecked()
   expect(await statusCalls()).toHaveLength(2)
-  await page.getByRole('button', { name: 'Check status', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Check status', exact: true })).toBeEnabled()
-  expect(await statusCalls()).toHaveLength(4)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect.poll(async () => (await statusCalls()).length).toBe(4)
+  await expect(access).toBeChecked()
+  await expect(page.getByRole('heading', { name: 'Checking connection…' })).toHaveCount(0)
 })
 
 test('opens prefetched Jellyfin album and artist links from Now playing without a loading state', async ({ page }) => {

@@ -1,198 +1,247 @@
-import { $, component$, useContext, useStore, useVisibleTask$ } from '@builder.io/qwik'
-import type { DocumentHead } from '@builder.io/qwik-city'
+import { component$, useContext } from '@builder.io/qwik'
+import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
-import type { RemoteAccessStatus, TailscaleStatus } from '~/App'
-import { CompanionDevices } from '~/components/settings/CompanionDevices'
+import { PairingCode } from '~/components/settings/PairingCode'
 import { SettingsShell } from '~/components/settings/SettingsShell'
+import { useDeviceConnection } from '~/components/settings/useDeviceConnection'
+import { usePhonePairing } from '~/components/settings/usePhonePairing'
 import { Switch } from '~/components/Shared/Switch'
 import { NavigationIcon } from '~/components/svg/NavigationIcon'
-import { RefreshIcon } from '~/components/svg/RefreshIcon'
-import {
-  listeningStatus,
-  changeListening,
-  listeningChange,
-  type ListeningAction,
-  privateRouteStatus,
-  remotePlayerStatus,
-  routeDescription,
-} from '~/services/remote-status'
-import { getErrorMessage } from '~/utils/Errors'
 
 import { StoreActionsContext, StoreContext } from '../layout'
+
+function connectionCaption(busy: string, online: boolean, allowed: boolean) {
+  if (busy === 'start') return 'Connecting…'
+  if (busy === 'stop') return 'Going offline…'
+  if (online) return 'Paired devices can control Jellyfin playback.'
+  return allowed ? 'Waiting for a private connection.' : 'Offline. Your devices stay paired.'
+}
 
 export default component$(() => {
   const store = useContext(StoreContext)
   const actions = useContext(StoreActionsContext)
-  const state = useStore({
-    busy: '' as '' | 'refresh' | ListeningAction,
-    actionError: '',
-    localStatusError: '',
-    routeStatusError: '',
-    remoteAccess: undefined as RemoteAccessStatus | undefined,
-    tailscale: undefined as TailscaleStatus | undefined,
-  })
-
-  const checkStatus = $(async (force = false, actionError = '') => {
-    state.busy = 'refresh'
-    state.localStatusError = ''
-    state.routeStatusError = ''
-    state.actionError = actionError
-    if (listeningChange) {
-      try {
-        await listeningChange
-      } catch (error) {
-        state.actionError = getErrorMessage(error)
-        force = true
-      }
-    }
-    await Promise.all([
-      force && actions.refreshPlaybackDevices(),
-      remotePlayerStatus.read(force).then(
-        (player) => {
-          state.remoteAccess = player
-          store.settings.remoteAccessEnabled = player.enabled
-        },
-        (error) => {
-          state.remoteAccess = undefined
-          state.localStatusError = getErrorMessage(error) || 'Could not check the local server.'
-        }
-      ),
-      privateRouteStatus.read(force).then(
-        (route) => {
-          state.tailscale = route
-        },
-        (error) => {
-          state.tailscale = undefined
-          state.routeStatusError = getErrorMessage(error) || 'Could not check Tailscale.'
-        }
-      ),
-    ])
-    state.busy = ''
-  })
-
-  useVisibleTask$(() => {
-    void checkStatus()
-  })
-
-  const run = $(async (action: ListeningAction) => {
-    if (state.busy || !state.remoteAccess) return
-    state.busy = action
-    state.actionError = ''
-    let failure = ''
-    try {
-      await changeListening(action, state.remoteAccess, state.tailscale)
-    } catch (error) {
-      failure = getErrorMessage(error) || 'Could not change the connection.'
-    }
-    await checkStatus(!!failure, failure)
-  })
-
-  const failure = state.localStatusError || state.routeStatusError
-  const status: ReturnType<typeof listeningStatus> = failure
-    ? { title: 'Could not check the connection', help: failure, address: undefined }
-    : listeningStatus(state.remoteAccess, state.tailscale)
-  const route = state.tailscale
-  const player = state.remoteAccess
-  const busy = !!state.busy
-  const changing = busy && state.busy !== 'refresh'
-  const address = changing ? undefined : status.address
-  const listening = status.action === 'stop'
+  const connection = useDeviceConnection()
+  const { state, change } = connection
+  const { state: pairing, pair, remove, copy } = usePhonePairing(connection)
+  const devices = store.devices?.devices ?? []
+  const signedIn = store.devices?.signedIn
+  const { status, busy } = state
+  const allowed = !!(state.player?.enabled || state.player?.running)
+  const online = status.kind === 'online'
+  const changing = busy === 'start' || busy === 'stop'
+  const canPair = signedIn && !pairing.invitation && (online || (status.kind === 'offline' && !devices.length))
+  const showSwitch = allowed || (devices.length > 0 && status.kind === 'offline')
+  const firstPair = canPair && !devices.length
   return (
     <SettingsShell title="Playback devices">
-      <button
-        q:slot="actions"
-        type="button"
-        class="workspace-secondary-action"
-        aria-label="Check status"
-        title="Check status"
-        disabled={busy}
-        aria-busy={state.busy === 'refresh'}
-        onClick$={() => !state.busy && checkStatus(true)}
-      >
-        <RefreshIcon />
-        <span>Check status</span>
-      </button>
+      {canPair && devices.length > 0 && (
+        <button
+          q:slot="actions"
+          type="button"
+          class="workspace-secondary-action device-add"
+          aria-label="Add device"
+          title="Pair iPhone"
+          disabled={pairing.busy || changing}
+          onClick$={pair}
+        >
+          <NavigationIcon name="plus" />
+        </button>
+      )}
 
-      {!listening && (
-        <section class="settings-control-group remote-controls" aria-label="Playback devices controls">
+      <section class="settings-control-group remote-controls" aria-label="Playback devices controls">
+        {status.kind === 'checking' && (
           <div class="settings-control-row">
-            <div aria-live="polite">
+            <div role="status">
+              <h2>
+                <NavigationIcon name="remote" />
+                Checking connection…
+              </h2>
+            </div>
+          </div>
+        )}
+        {showSwitch && (
+          <div class="settings-control-row">
+            <div>
+              <h2>
+                <NavigationIcon name="computer" />
+                Allow connections
+              </h2>
+              <p aria-live="polite">{connectionCaption(busy, online, allowed)}</p>
+            </div>
+            <Switch
+              label="Allow connections"
+              checked={allowed}
+              busy={changing}
+              disabled={!!busy || pairing.busy}
+              onToggle$={() => change(allowed ? 'stop' : 'start')}
+            />
+          </div>
+        )}
+        {status.kind === 'setup' && (
+          <div class="settings-control-row">
+            <div role={status.download ? 'status' : 'alert'}>
               <h2>
                 <NavigationIcon name="remote" />
                 {status.title}
               </h2>
-              {status.help && <p>{status.help}</p>}
+              <p>{status.help}</p>
             </div>
-            {status.action === 'start' ? (
+            {status.download ? (
               <button
-                class="workspace-secondary-action"
                 type="button"
-                disabled={busy}
-                aria-label="Start private listening"
-                onClick$={() => run('start')}
+                class="workspace-primary-action"
+                disabled={!!busy}
+                onClick$={() => change('download')}
               >
-                {state.busy === 'start' ? 'Starting…' : 'Start'}
+                {busy === 'download' ? 'Opening…' : 'Get Tailscale'}
               </button>
-            ) : null}
+            ) : (
+              <button
+                type="button"
+                class="workspace-secondary-action"
+                disabled={!!busy}
+                onClick$={() => change('retry')}
+              >
+                {busy === 'retry' ? 'Checking…' : 'Try again'}
+              </button>
+            )}
           </div>
+        )}
+        {devices.length > 0 && allowed && status.kind === 'offline' && (
+          <div class="settings-control-row">
+            <p>The private connection stopped.</p>
+            <button type="button" class="workspace-secondary-action" disabled={!!busy} onClick$={() => change('start')}>
+              Reconnect
+            </button>
+          </div>
+        )}
+        {state.error && (
+          <p class="settings-message" data-tone="error" role="alert">
+            {state.error}
+          </p>
+        )}
+
+        {status.kind !== 'checking' &&
+          (store.devices === null ? (
+            <div class="settings-control-row">
+              <p role="alert">Couldn’t check paired devices.</p>
+              <button type="button" class="workspace-secondary-action" onClick$={actions.refreshPlaybackDevices}>
+                Try again
+              </button>
+            </div>
+          ) : store.devices === undefined ? (
+            <div class="settings-control-row">
+              <p role="status">Checking your Jellyfin sign-in…</p>
+            </div>
+          ) : !signedIn ? (
+            <div class="settings-control-row">
+              <div>
+                <h2>
+                  <NavigationIcon name="jellyfin" />
+                  Connect Jellyfin
+                </h2>
+                <p>Sign in to the same Jellyfin account on both devices to pair.</p>
+              </div>
+              <Link class="workspace-secondary-action" href="/settings/jellyfin/">
+                Jellyfin settings
+              </Link>
+            </div>
+          ) : (
+            firstPair && (
+              <div class="settings-control-row">
+                <div>
+                  <h2>
+                    <NavigationIcon name="phone" />
+                    Jukebox for iPhone
+                  </h2>
+                  <p>
+                    Control playback with the same Jellyfin account on both devices. Local files stay on this computer.
+                  </p>
+                  {!online && <p>Pairing turns on private connections through Tailscale.</p>}
+                </div>
+                <button
+                  class="workspace-primary-action"
+                  type="button"
+                  onClick$={pair}
+                  disabled={pairing.busy || changing}
+                >
+                  {pairing.busy ? 'Preparing…' : 'Pair iPhone'}
+                </button>
+              </div>
+            )
+          ))}
+      </section>
+
+      {pairing.invitation && (
+        <section class="remote-overview" aria-label="Pair iPhone">
+          <div>
+            <h2>
+              <NavigationIcon name="phone" />
+              Pair iPhone
+            </h2>
+            <p>On iPhone, open Profile → Playback devices → Scan QR code.</p>
+            <p>
+              Confirm <bdi>{new URL(pairing.invitation.origin).host}</bdi> within two minutes.
+            </p>
+            <div class="settings-action-row">
+              <button
+                type="button"
+                class="workspace-secondary-action"
+                aria-label="Copy pairing link"
+                title="Copy pairing link"
+                onClick$={copy}
+              >
+                <NavigationIcon name="copy" />
+                Copy link
+              </button>
+              <button
+                type="button"
+                class="workspace-secondary-action"
+                disabled={pairing.busy}
+                onClick$={() => remove()}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+          <PairingCode address={pairing.invitation.uri} />
         </section>
       )}
-      {state.actionError && (
-        <p class="settings-message" data-tone="error" role="alert">
-          {state.actionError}
+
+      {devices.length > 0 && (
+        <section class="settings-control-group" aria-label="Paired devices">
+          {devices.map((device) => (
+            <div key={device.id} class="settings-control-row">
+              <div>
+                <h2>
+                  <NavigationIcon name="phone" />
+                  {device.name}
+                </h2>
+                <p>{online && store.devices?.output.online.includes(device.id) ? 'Connected' : 'Paired'}</p>
+              </div>
+              <button
+                type="button"
+                class="workspace-secondary-action"
+                disabled={pairing.busy}
+                aria-label={'Unpair ' + device.name}
+                onClick$={() => remove(device.id)}
+              >
+                Unpair
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+      {pairing.message && (
+        <p class="settings-message" role="status">
+          {pairing.message}
         </p>
       )}
-      <CompanionDevices key={address || 'offline'} address={address} />
-      <details class="settings-disclosure">
-        <summary>
-          Connection details
-          <NavigationIcon name="chevron" />
-        </summary>
-        <div class="settings-control-group">
-          <div class="settings-control-row">
-            <div>
-              <h2>Tailscale</h2>
-              <p>Connects your devices privately. Audio streams directly from Jellyfin.</p>
-              <p>{routeDescription(route)}</p>
-            </div>
-            {listening && (
-              <button
-                class="workspace-secondary-action"
-                type="button"
-                disabled={busy}
-                aria-label="Stop private listening"
-                onClick$={() => run('stop')}
-              >
-                {state.busy === 'stop' ? 'Stopping…' : 'Stop'}
-              </button>
-            )}
-            {route?.serveManaged && !listening && (
-              <button
-                class="workspace-secondary-action"
-                type="button"
-                disabled={busy || !player}
-                aria-label="Stop private route"
-                onClick$={() => run('stop')}
-              >
-                Stop route
-              </button>
-            )}
-          </div>
-          <div class="settings-control-row">
-            <div>
-              <h2>Local server</h2>
-              <p>Runs on this computer while private listening is on.</p>
-            </div>
-            <Switch
-              label="Run local server"
-              checked={player?.enabled ?? store.settings.remoteAccessEnabled}
-              busy={state.busy === 'toggle-server'}
-              disabled={!player || busy}
-              onToggle$={() => run('toggle-server')}
-            />
-          </div>
-        </div>
-      </details>
+      {pairing.error && (
+        <p class="settings-message" data-tone="error" role="alert">
+          {pairing.error}
+        </p>
+      )}
     </SettingsShell>
   )
 })

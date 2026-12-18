@@ -96,6 +96,30 @@ struct TailscaleRuntime {
 }
 
 #[tauri::command]
+pub async fn open_tailscale_download() -> Result<(), String> {
+    open_download_with(&SystemCommandRunner).await
+}
+
+async fn open_download_with(runner: &impl CommandRunner) -> Result<(), String> {
+    const DOWNLOAD: &str = "https://tailscale.com/download";
+    #[cfg(target_os = "macos")]
+    let opener = Path::new("/usr/bin/open");
+    #[cfg(target_os = "windows")]
+    let opener = Path::new("explorer.exe");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let opener = Path::new("xdg-open");
+
+    let result = runner
+        .run(opener, &[DOWNLOAD], STATUS_COMMAND_TIMEOUT)
+        .await;
+    if result.is_some_and(|output| output.success) {
+        Ok(())
+    } else {
+        Err(format!("Open {DOWNLOAD} in your browser."))
+    }
+}
+
+#[tauri::command]
 pub async fn get_tailscale_status() -> TailscaleStatus {
     inspect_tailscale_with(&SystemCommandRunner, candidates()).await
 }
@@ -546,6 +570,22 @@ mod tests {
             stderr: message.to_string(),
             success: false,
         })
+    }
+
+    #[test]
+    fn install_action_only_opens_the_official_download_and_has_a_manual_fallback() {
+        let runner = FakeCommandRunner::new(vec![output(""), failure("unable to launch"), None]);
+        block_on(open_download_with(&runner)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                block_on(open_download_with(&runner)).unwrap_err(),
+                "Open https://tailscale.com/download in your browser."
+            );
+        }
+        for call in runner.calls() {
+            assert_eq!(call.args, ["https://tailscale.com/download"]);
+            assert_eq!(call.timeout, STATUS_COMMAND_TIMEOUT);
+        }
     }
 
     fn runtime_status() -> String {

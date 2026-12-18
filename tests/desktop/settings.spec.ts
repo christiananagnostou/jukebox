@@ -69,51 +69,48 @@ test('files import once and folders register for watching through distinct nativ
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
-test('private listening waits for explicit pairing and supports keyboard control', async ({ page }) => {
-  await mockDesktop(page, { pausedLocal: true })
+test('first pairing starts both parts on demand and the one switch closes them and the invitation', async ({
+  page,
+}) => {
+  await mockDesktop(page, { pausedLocal: true, listenerEnabled: false })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: (text: string) => sessionStorage.setItem('copied', text) },
     })
   })
   await page.goto('/remote/')
-  const start = page.getByRole('button', { name: 'Start private listening' })
-  const player = page.getByRole('switch', { name: 'Run local server' })
+  const access = page.getByRole('switch', { name: 'Allow connections' })
   const copy = page.getByRole('button', { name: 'Copy pairing link' })
-  await expect(start).toBeEnabled()
-  await expect(player).toBeHidden()
-  await page.getByText('Connection details').click()
-  await player.press('Space')
-  await expect(player).not.toBeChecked()
-  await expect(start).toBeEnabled()
-  const qr = page.getByRole('img', { name: 'Scan to pair Jukebox for iPhone' })
-  await expect(qr).toHaveCount(0)
-  await start.press('Enter')
   const pair = page.getByRole('button', { name: 'Pair iPhone' })
-  await expect(pair).toBeVisible()
+  const qr = page.getByRole('img', { name: 'Scan to pair Jukebox for iPhone' })
+  await expect(pair).toBeEnabled()
+  await expect(access).toHaveCount(0)
   await expect(qr).toHaveCount(0)
+  expect(
+    (await recordedCalls(page)).some((c) =>
+      /^(start_tailscale_serve|set_remote_access_enabled|begin_companion_pairing)$/.test(c.command)
+    )
+  ).toBe(false)
   await pair.press('Enter')
   await expect(qr).toBeVisible()
-  await expect(player).toBeChecked()
+  await expect(access).toBeChecked()
   const mutations = async () =>
     (await recordedCalls(page))
       .filter((call) =>
         ['set_remote_access_enabled', 'start_tailscale_serve', 'stop_tailscale_serve'].includes(call.command)
       )
       .map((call) => call.args.enabled ?? call.command)
-  expect(await mutations()).toEqual([false, true, 'start_tailscale_serve'])
+  expect(await mutations()).toEqual([true, 'start_tailscale_serve'])
   await expect.poll(() => qr.evaluate((el) => el.clientWidth)).toBe(144)
   await expect(qr.locator('svg path')).toHaveCount(1)
   await copy.click()
   await expect(page.getByText('Pairing link copied.')).toBeVisible()
   expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toMatch(/^jukebox:\/\/pair\?v=1&origin=/)
-  await page.getByRole('button', { name: 'Stop private listening' }).click()
-  await expect(player).not.toBeChecked()
+  await access.press('Space')
   await expect(copy).toHaveCount(0)
   await expect(qr).toHaveCount(0)
-  await expect(page.getByText('Private listening is ready')).toHaveCount(0)
-  await expect(start).toBeEnabled()
-  expect(await mutations()).toEqual([false, true, 'start_tailscale_serve', 'stop_tailscale_serve', false])
+  await expect(pair).toBeEnabled()
+  expect(await mutations()).toEqual([true, 'start_tailscale_serve', 'stop_tailscale_serve', false])
 })
 
 test('diagnostics actions are visible and clearing listening history requires a second action', async ({ page }) => {
@@ -276,37 +273,123 @@ test('a failed folder request shows the error instead of a success message', asy
   await expect(page.getByText(/folder opened/i)).toHaveCount(0)
 })
 
-test('a failed private start rolls back only the server it started and never shows a QR', async ({ page }) => {
-  await mockDesktop(page, { failServe: true })
+for (const listenerEnabled of [false, true]) {
+  test(`a failed first pair leaves an initially ${listenerEnabled ? 'running' : 'stopped'} listener unchanged`, async ({
+    page,
+  }) => {
+    await mockDesktop(page, { failServe: true, listenerEnabled })
+    await page.goto('/remote/')
+    await page.getByRole('button', { name: 'Pair iPhone' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Private route failed.')
+    const calls = await recordedCalls(page)
+    expect(calls.filter((c) => c.command === 'set_remote_access_enabled').map((c) => c.args.enabled)).toEqual(
+      listenerEnabled ? [] : [true, false]
+    )
+    expect(calls.some((c) => c.command === 'begin_companion_pairing')).toBe(false)
+    await expect(page.getByRole('img', { name: /Scan to pair/ })).toHaveCount(0)
+  })
+}
+
+test('a remembered iPhone can come online and go offline without a new pairing', async ({ page }) => {
+  await mockDesktop(page, { playbackPhone: true, listenerEnabled: false })
   await page.goto('/remote/')
-  const start = page.getByRole('button', { name: 'Start private listening' })
-  await expect(start).toBeEnabled()
-  await page.getByText('Connection details').click()
-  const local = page.getByRole('switch', { name: 'Run local server' })
-  await start.click()
-  await expect(page.getByRole('alert')).toHaveText('Private route failed.')
-  await expect(local).toBeChecked()
-  await local.click()
-  await expect(local).not.toBeChecked()
-  await start.click()
-  await expect(page.getByRole('alert')).toHaveText('Private route failed.')
-  await expect(local).not.toBeChecked()
-  expect(
-    (await recordedCalls(page)).filter((c) => c.command === 'set_remote_access_enabled').map((c) => c.args.enabled)
-  ).toEqual([false, true, false])
-  await expect(page.getByRole('img', { name: /Scan to open/ })).toHaveCount(0)
+  const access = page.getByRole('switch', { name: 'Allow connections' })
+  const unpair = page.getByRole('button', { name: 'Unpair iPhone' })
+  await expect(unpair).toBeEnabled()
+  await expect(access).not.toBeChecked()
+  await access.click()
+  await expect(access).toBeChecked()
+  await expect(page.getByRole('button', { name: 'Add device' })).toBeEnabled()
+  await access.click()
+  await expect(page.getByText('Offline. Your devices stay paired.')).toBeVisible()
+  await expect(unpair).toBeEnabled()
+  const session = (await recordedCalls(page))
+    .filter((call) =>
+      /^(set_remote_access_enabled|start_tailscale_serve|stop_tailscale_serve|revoke_companion|begin_companion_pairing)$/.test(
+        call.command
+      )
+    )
+    .map((call) => call.args.enabled ?? call.command)
+  expect(session).toEqual([true, 'start_tailscale_serve', 'stop_tailscale_serve', false])
+  await unpair.press('Enter')
+  await expect(unpair).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Pair iPhone' })).toBeEnabled()
+  expect((await recordedCalls(page)).filter((call) => call.command === 'revoke_companion')).toHaveLength(1)
 })
 
-test('shared Tailscale routes survive stopping and restarting private listening', async ({ page }) => {
-  const serveUrl = 'https://music.example.test:9443/listen/'
-  await mockDesktop(page, { serveUrl })
+test('a shared HTTPS endpoint survives going offline and reconnecting with a paired phone', async ({ page }) => {
+  const serveUrl = 'https://music.example.test:9443'
+  await mockDesktop(page, { serveUrl, playbackPhone: true })
   await page.goto('/remote/')
-  await page.getByText('Connection details').click()
-  await page.getByRole('button', { name: 'Stop private listening' }).click()
+  const access = page.getByRole('switch', { name: 'Allow connections' })
+  const unpair = page.getByRole('button', { name: 'Unpair iPhone' })
+  const add = page.getByRole('button', { name: 'Add device' })
+  await expect(access).toBeChecked()
+  await expect(add).toBeEnabled()
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Another iPhone|Connection details|Check status|Tailscale|local server/i)).toHaveCount(0)
+  await expect(page.getByRole('switch')).toHaveCount(1)
+  await access.press('Space')
+  await expect(access).not.toBeChecked()
+  await expect(unpair).toBeEnabled()
+  await expect(add).toHaveCount(0)
+  await expect(page.getByText('Offline. Your devices stay paired.')).toBeVisible()
   await expect(page.getByText(serveUrl)).toHaveCount(0)
-  await page.getByRole('button', { name: 'Start private listening' }).click()
-  await expect(page.getByRole('alert')).toContainText('dedicated HTTPS address')
-  expect((await recordedCalls(page)).some((c) => /^(start|stop)_tailscale_serve$/.test(c.command))).toBe(false)
+  await access.press('Enter')
+  await expect(access).toBeChecked()
+  await expect(add).toBeEnabled()
+  await expect(unpair).toBeEnabled()
+  const calls = await recordedCalls(page)
+  expect(calls.filter((c) => c.command === 'set_remote_access_enabled').map((c) => c.args.enabled)).toEqual([
+    false,
+    true,
+  ])
+  expect(
+    calls.some((c) =>
+      /^(start_tailscale_serve|stop_tailscale_serve|revoke_companion|begin_companion_pairing)$/.test(c.command)
+    )
+  ).toBe(false)
+  await add.press('Enter')
+  await expect(page.getByRole('img', { name: /Scan to pair/ })).toBeVisible()
+  await expect(unpair).toBeEnabled()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect
+    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'get_tailscale_status').length)
+    .toBe(2)
+  await expect(page.getByRole('img', { name: /Scan to pair/ })).toBeVisible()
+  await access.click()
+  await expect(page.getByRole('img', { name: /Scan to pair/ })).toHaveCount(0)
+  await expect
+    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'cancel_companion_pairing').length)
+    .toBe(1)
+  await expect(unpair).toBeEnabled()
+})
+
+test('the installation link is opt-in and returning from Tailscale restores setup without starting anything', async ({
+  page,
+}) => {
+  await mockDesktop(page, { noTailscale: true, listenerEnabled: false })
+  await page.goto('/remote/')
+  const get = page.getByRole('button', { name: 'Get Tailscale' })
+  await expect(get).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Pair iPhone' })).toHaveCount(0)
+  await expect(page.getByRole('switch')).toHaveCount(0)
+  expect((await recordedCalls(page)).some((c) => c.command === 'open_tailscale_download')).toBe(false)
+  await get.press('Enter')
+  await expect
+    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'open_tailscale_download').length)
+    .toBe(1)
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('fixture-tailscale-installed'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  await expect(page.getByRole('button', { name: 'Pair iPhone' })).toBeEnabled()
+  await expect(get).toHaveCount(0)
+  expect(
+    (await recordedCalls(page)).some((c) =>
+      /^(set_remote_access_enabled|start_tailscale_serve|begin_companion_pairing)$/.test(c.command)
+    )
+  ).toBe(false)
 })
 
 test('Jellyfin links to the one place to share and manage paired phones', async ({ page }) => {
@@ -337,13 +420,18 @@ test('pairing grants the same account playback control and unpair revokes it', a
   await expect(code).toBeVisible()
   await expect(browser).toHaveCount(0)
   await page.getByRole('button', { name: 'Copy pairing link' }).click()
+  await expect(page.getByText('Pairing link copied.')).toBeVisible()
   expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe(
-    'jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#' + 'a'.repeat(64)
+    'jukebox://pair?v=1&origin=https%3A%2F%2Fmusic.example.test%3A8443#' + 'a'.repeat(64)
   )
+  const host = page.getByText('music.example.test:8443', { exact: true })
+  await expect(host).toBeVisible()
   await expect(page.locator('body')).not.toContainText('jukebox://pair')
+  await expect(page.locator('body')).not.toContainText('a'.repeat(64))
   await page.getByRole('button', { name: 'Cancel', exact: true }).press('Space')
   await expect(browser).toHaveCount(0)
   await expect(code).toHaveCount(0)
+  await expect(host).toHaveCount(0)
   await pair.click()
   await expect(code).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-pair')))
@@ -351,7 +439,7 @@ test('pairing grants the same account playback control and unpair revokes it', a
   await expect(revoke).toBeVisible()
   await expect(browser).toHaveCount(0)
   await expect(code).toHaveCount(0)
-  await expect(page.getByText(/Can control Jellyfin playback/)).toBeVisible()
+  await expect(page.getByText(/can control Jellyfin playback/)).toBeVisible()
   await expect(page.getByRole('switch', { name: /Play Here/ })).toHaveCount(0)
   for (const width of [800, 1000, 1440]) {
     await page.setViewportSize({ width, height: 850 })
@@ -367,6 +455,17 @@ test('pairing grants the same account playback control and unpair revokes it', a
       .filter((c) => ['revoke_companion', 'cancel_companion_pairing'].includes(c.command))
       .map((c) => c.command)
   ).toEqual(['cancel_companion_pairing', 'revoke_companion'])
+})
+
+test('an address change cancels the invitation before showing a mismatched host or QR', async ({ page }) => {
+  await mockDesktop(page, { serveUrl: 'https://music.example.test:8443', pairingUrl: 'https://other.example.test:8443' })
+  await page.goto('/remote/')
+  await page.getByRole('button', { name: 'Pair iPhone' }).click()
+  await expect(page.getByRole('alert')).toContainText('private address changed')
+  await expect(page.getByRole('img', { name: /Scan to pair/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Copy pairing link' })).toHaveCount(0)
+  await expect(page.locator('body')).not.toContainText('other.example.test')
+  expect((await recordedCalls(page)).filter((c) => c.command === 'cancel_companion_pairing')).toHaveLength(1)
 })
 
 test('leaving an active pairing screen invalidates its invitation', async ({ page }) => {
@@ -391,19 +490,24 @@ test('pairing explains a pending sign-in and cannot issue an invitation before i
   await expect(page.getByRole('status').filter({ hasText: 'Checking your Jellyfin sign-in' })).toBeVisible()
   await expect(pair).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Jellyfin settings' })).toHaveCount(0)
+  await expect
+    .poll(async () => (await recordedCalls(page)).filter((c) => c.command === 'companion_status').length)
+    .toBe(1)
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-devices-ready')))
   await expect(pair).toBeEnabled()
   expect((await recordedCalls(page)).filter((c) => c.command === 'companion_status')).toHaveLength(1)
   expect((await recordedCalls(page)).some((c) => c.command === 'begin_companion_pairing')).toBe(false)
 })
 
-test('Check status recovers a failed device lookup without reloading or starting a second server', async ({ page }) => {
+test('A targeted retry recovers a failed device lookup without reloading or starting a second server', async ({
+  page,
+}) => {
   await mockDesktop(page, { serveUrl: 'https://music.example.test', firstDeviceStatus: 'failed' })
   await page.goto('/remote/')
   const alert = page.getByRole('alert').filter({ hasText: 'Couldn’t check paired devices' })
   await expect(alert).toBeVisible()
   await expect(page.getByRole('button', { name: 'Pair iPhone' })).toHaveCount(0)
-  await page.getByRole('button', { name: 'Check status' }).press('Enter')
+  await page.getByRole('button', { name: 'Try again' }).press('Enter')
   await expect(page.getByRole('button', { name: 'Pair iPhone' })).toBeEnabled()
   await expect(alert).toHaveCount(0)
   const calls = await recordedCalls(page)
