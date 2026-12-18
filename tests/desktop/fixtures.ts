@@ -365,6 +365,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const groupId = (kind: string, remote: boolean, index: number) =>
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
     let serving = false
+    let pairingId: string | null = null
+    let devices: { id: string; name: string }[] = []
     let fixtureRoot = { id: 1, path: '/music', enabled: true, watchStatus: 'watching' }
     const settingsKey = 'jukebox.fixture-settings'
     let settings = JSON.parse(
@@ -1403,6 +1405,26 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               url: 'http://127.0.0.1:45321',
               port: 45321,
             }
+          case 'begin_companion_pairing':
+            pairingId = 'invite'
+            window.addEventListener(
+              'fixture-pair',
+              () => {
+                if (!pairingId) return
+                devices = [{ id: 'phone', name: 'iPhone' }]
+                pairingId = null
+              },
+              { once: true }
+            )
+            return { id: pairingId, uri: 'jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#' + 'a'.repeat(64) }
+          case 'cancel_companion_pairing':
+            if (args.id === pairingId) pairingId = null
+            return
+          case 'companion_status':
+            return { pendingId: pairingId, devices }
+          case 'revoke_companion':
+            devices = devices.filter((device) => device.id !== args.id)
+            return
           case 'get_tailscale_status':
             if (serving || options.serveUrl)
               return {

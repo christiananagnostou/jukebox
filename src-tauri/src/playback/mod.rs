@@ -7,4 +7,4 @@ pub use state::{
     observe_playback_position, PlaybackState,
 };
 
-pub(crate) use state::MAX_CONTEXT_TRACKS;
+pub(crate) use state::{preview::PlaybackReader, MAX_CONTEXT_TRACKS};

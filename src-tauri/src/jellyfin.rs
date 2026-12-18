@@ -21,7 +21,17 @@ use std::{
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tokio_util::sync::CancellationToken;
 
-const AUTH: &str = "MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceId=\"jukebox-music\", Version=\"0.1.0\"";
+fn authorization(device: &str) -> String {
+    format!("MediaBrowser Client=\"Jukebox\", Device=\"Jukebox\", DeviceId=\"jukebox-{device}\", Version=\"{}\"",env!("CARGO_PKG_VERSION"))
+}
+
+fn valid_device_id(id: &str) -> bool {
+    matches!(id.len(), 16 | 32)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const MAX_TRACK_LOOKUP: usize = 32;
 // Keep the artist ID lists within ordinary reverse proxies' request-line limits.
@@ -43,6 +53,8 @@ mod credentials;
 pub mod details;
 #[path = "jellyfin_playlists.rs"]
 pub mod playlists;
+#[path = "jellyfin_reporting.rs"]
+pub(crate) mod reporting;
 use artwork::{ArtworkCache, Cover, CoverKey, MAX_COVER_BYTES};
 #[cfg(test)]
 use credentials::MemoryCredentials;
@@ -51,6 +63,7 @@ use credentials::{access, CredentialStore, OsCredentials};
 #[derive(Clone)]
 pub struct JellyfinState {
     connection: Arc<RwLock<Connection>>,
+    install_id: Arc<OnceCell<String>>,
     playlist_edits: Arc<Mutex<()>>,
     credentials: Arc<dyn CredentialStore>,
     aliases: JellyfinAliases,
@@ -82,7 +95,8 @@ struct Session {
     mobile: bool,
     client: Client,
     cancel: CancellationToken,
-    authorization: String,
+    device_id: String,
+    desktop_streams: reporting::DesktopStreams,
     artwork: Arc<Mutex<ArtworkCache>>,
     catalog_access: Arc<catalog_sync::SessionAccess>,
 }
@@ -218,6 +232,8 @@ pub struct ConnectionStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SavedSession {
+    #[serde(default)]
+    device_id: Option<String>,
     base: String,
     token: String,
     user: String,
@@ -560,7 +576,11 @@ fn server_url(value: &str, allow_http: bool) -> Result<Url, JellyfinError> {
 }
 impl Session {
     fn authorization_header(&self) -> String {
-        format!("{}, Token=\"{}\"", self.authorization, self.token)
+        format!(
+            "{}, Token=\"{}\"",
+            authorization(&self.device_id),
+            self.token
+        )
     }
     fn url(&self, path: &str) -> Result<Url, JellyfinError> {
         self.base.join(path).map_err(|_| JellyfinError::invalid())
@@ -616,6 +636,7 @@ impl Session {
 
     fn saved_session(&self, server_id: Option<&str>) -> Result<String, JellyfinError> {
         serde_json::to_string(&SavedSession {
+            device_id: Some(self.device_id.clone()),
             base: self.base.to_string(),
             token: self.token.clone(),
             user: self.user.clone(),
@@ -705,6 +726,7 @@ impl JellyfinState {
         Self {
             connection: Arc::default(),
             playlist_edits: Arc::default(),
+            install_id: Arc::default(),
             credentials,
             aliases,
             catalog: None,
@@ -725,13 +747,38 @@ impl JellyfinState {
         state
     }
 
+    async fn device_id(&self, existing: Option<&str>) -> Result<String, JellyfinError> {
+        let device = self
+            .install_id
+            .get_or_try_init(|| async {
+                let candidate = match existing {
+                    Some(id) => id.to_owned(),
+                    None => {
+                        let mut bytes = [0; 16];
+                        getrandom::fill(&mut bytes).map_err(|_| JellyfinError::unavailable())?;
+                        hex::encode(bytes)
+                    }
+                };
+                let device = match &self.catalog {
+                    Some(catalog) => catalog.install_id(&candidate).await?,
+                    None => candidate,
+                };
+                if !valid_device_id(&device) {
+                    return Err(JellyfinError::invalid());
+                }
+                Ok(device)
+            })
+            .await?;
+        Ok(device.clone())
+    }
+
     pub fn restore(&self) -> impl Future<Output = Result<(), JellyfinError>> + Send + 'static {
         // Claim startup before scheduling the lookup. Jellyfin commands then observe its result
         // instead of racing the empty initial connection.
         let connection = self.connection.clone().try_write_owned();
         let credentials = self.credentials.clone();
         let aliases = self.aliases.clone();
-        let catalog = self.catalog.clone();
+        let state = self.clone();
         async move {
             let mut inner = connection.map_err(|_| JellyfinError::unavailable())?;
             let result = async {
@@ -750,13 +797,15 @@ impl JellyfinState {
                 {
                     return Err(JellyfinError::invalid());
                 }
-                let authorization =
-                    AUTH.replace("jukebox-music", &format!("jukebox-{}", saved.namespace));
+                // Existing tokens are bound to the device used at login. Older installs used
+                // the random session namespace. Keep that binding even after a database reset.
+                let device_id = saved.device_id.unwrap_or_else(|| saved.namespace.clone());
+                if !valid_device_id(&device_id) {
+                    return Err(JellyfinError::invalid());
+                }
+                state.device_id(Some(&device_id)).await?;
                 let mut identity =
                     AccountIdentity::from_server(saved.server_id.as_deref(), &base, &saved.user);
-                if let Some(catalog) = &catalog {
-                    catalog.ensure_initialized().await?;
-                }
                 identity
                     .load_aliases(&aliases, Some(&saved.namespace))
                     .await?;
@@ -769,7 +818,8 @@ impl JellyfinState {
                     mobile: saved.mobile,
                     client: http_client()?,
                     cancel: CancellationToken::new(),
-                    authorization,
+                    device_id,
+                    desktop_streams: Default::default(),
                     artwork: Arc::default(),
                     catalog_access: Arc::default(),
                 }))
@@ -902,6 +952,7 @@ impl JellyfinState {
                 "Enter your Jellyfin username and password.",
             ));
         }
+        let device_id = self.device_id(None).await?;
         let generation = {
             let mut inner = self.connection.write().await;
             access(self.credentials.clone(), |store| store.clear()).await?;
@@ -916,14 +967,13 @@ impl JellyfinState {
         let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(|_| JellyfinError::unavailable())?;
         let namespace = hex::encode(bytes);
-        let authorization = AUTH.replace("jukebox-music", &format!("jukebox-{namespace}"));
         let auth: Authentication = json(
             client
                 .post(
                     base.join("Users/AuthenticateByName")
                         .map_err(|_| JellyfinError::invalid())?,
                 )
-                .header("Authorization", &authorization)
+                .header("Authorization", authorization(&device_id))
                 .json(&serde_json::json!({"Username":username,"Pw":password})),
         )
         .await
@@ -958,7 +1008,8 @@ impl JellyfinState {
             client,
             mobile,
             cancel: CancellationToken::new(),
-            authorization,
+            device_id,
+            desktop_streams: Default::default(),
             artwork: Arc::default(),
             catalog_access: Arc::default(),
         };
@@ -1893,69 +1944,87 @@ impl JellyfinState {
                 self.fetch_media(s, Self::cover_request(s, image_item, None)?, headers)
                     .await
             }
-            MediaRequest::Audio(DesktopAudioRequest {
-                start_ms,
-                stream_id,
-            }) => {
-                let direct = start_ms.is_none() && item.streams_original_audio();
-                let stream = if direct { "stream" } else { "stream.mp3" };
-                let mut request = s.request(&format!("Audio/{item_id}/{stream}"))?.query(&[
-                    ("UserId", s.user.as_str()),
-                    ("AudioCodec", "mp3"),
-                    ("AudioBitRate", "320000"),
-                    ("Static", if direct { "true" } else { "false" }),
-                ]);
-                if let Some(start_ms) = start_ms {
-                    let duration_ms = item
-                        .run_time_ticks
-                        .map(|ticks| ticks / 10_000)
-                        .filter(|duration| start_ms < *duration)
-                        .ok_or_else(|| {
-                            JellyfinError::new(
-                                "invalid_query",
-                                "That position is outside this track.",
-                            )
-                        })?;
-                    // Jellyfin's encoder always leaves a five-second tail for the muxer.
-                    let tail_start = duration_ms.saturating_sub(TRANSCODE_TAIL_MS);
-                    let buffered = start_ms >= tail_start;
-                    let ticks = start_ms.min(tail_start) * 10_000;
-                    // Jellyfin keys the transcode by playback session rather than by seek time.
-                    let play_session = match stream_id {
-                        Some(id) => format!("jukebox-{id}-{ticks}"),
-                        None => format!("jukebox-seek-{ticks}"),
-                    };
-                    request = request.query(&[
-                        ("StartTimeTicks", ticks.to_string().as_str()),
-                        ("PlaySessionId", play_session.as_str()),
-                        ("EnableAutoStreamCopy", "false"),
-                    ]);
-                    // Ranges in the new encoding are resolved here when the tail is buffered.
-                    let response = self.fetch_media(s, request, &HeaderMap::new()).await?;
-                    if !buffered {
-                        return Ok(response);
-                    }
-                    let body = to_bytes(response.into_body(), MAX_TRANSCODE_TAIL_BYTES)
-                        .await
-                        .map_err(|_| JellyfinError::unavailable())?;
-                    if body.is_empty() || s.cancel.is_cancelled() {
-                        return Err(JellyfinError::unavailable());
-                    }
-                    return Ok(crate::remote_access::stream_buffer(
-                        body,
-                        "audio/mpeg",
-                        headers.get("range"),
-                    )
-                    .unwrap_or_else(IntoResponse::into_response));
+            MediaRequest::Audio(audio) => {
+                let direct = audio.start_ms.is_none() && item.streams_original_audio();
+                let desktop = audio.stream_id.is_some();
+                let response = self.audio_stream(s, &item, headers, direct, audio).await?;
+                if desktop && response.status().is_success() {
+                    s.desktop_streams.remember(reporting::Stream {
+                        id: id.to_owned(),
+                        direct,
+                        metadata: Arc::new(music_item(s, library, "tracks", item)),
+                    });
                 }
-                if !direct {
-                    if let Some(id) = stream_id {
-                        request = request.query(&[("PlaySessionId", format!("jukebox-{id}"))]);
-                    }
-                }
-                self.fetch_media(s, request, headers).await
+                Ok(response)
             }
         }
+    }
+
+    async fn audio_stream(
+        &self,
+        s: &Session,
+        item: &Item,
+        headers: &HeaderMap,
+        direct: bool,
+        DesktopAudioRequest {
+            start_ms,
+            stream_id,
+        }: DesktopAudioRequest,
+    ) -> Result<Response, JellyfinError> {
+        let item_id = &item.id;
+        let stream = if direct { "stream" } else { "stream.mp3" };
+        let mut request = s.request(&format!("Audio/{item_id}/{stream}"))?.query(&[
+            ("UserId", s.user.as_str()),
+            ("AudioCodec", "mp3"),
+            ("AudioBitRate", "320000"),
+            ("Static", if direct { "true" } else { "false" }),
+        ]);
+        if let Some(start_ms) = start_ms {
+            let duration_ms = item
+                .run_time_ticks
+                .map(|ticks| ticks / 10_000)
+                .filter(|duration| start_ms < *duration)
+                .ok_or_else(|| {
+                    JellyfinError::new("invalid_query", "That position is outside this track.")
+                })?;
+            // Jellyfin's encoder always leaves a five-second tail for the muxer.
+            let tail_start = duration_ms.saturating_sub(TRANSCODE_TAIL_MS);
+            let buffered = start_ms >= tail_start;
+            let ticks = start_ms.min(tail_start) * 10_000;
+            // Jellyfin keys the transcode by playback session rather than by seek time.
+            let play_session = match stream_id {
+                Some(id) => format!("jukebox-{id}-{ticks}"),
+                None => format!("jukebox-seek-{ticks}"),
+            };
+            request = request.query(&[
+                ("StartTimeTicks", ticks.to_string().as_str()),
+                ("PlaySessionId", play_session.as_str()),
+                ("EnableAutoStreamCopy", "false"),
+            ]);
+            // Ranges in the new encoding are resolved here when the tail is buffered.
+            let response = self.fetch_media(s, request, &HeaderMap::new()).await?;
+            if !buffered {
+                return Ok(response);
+            }
+            let body = to_bytes(response.into_body(), MAX_TRANSCODE_TAIL_BYTES)
+                .await
+                .map_err(|_| JellyfinError::unavailable())?;
+            if body.is_empty() || s.cancel.is_cancelled() {
+                return Err(JellyfinError::unavailable());
+            }
+            return Ok(crate::remote_access::stream_buffer(
+                body,
+                "audio/mpeg",
+                headers.get("range"),
+            )
+            .unwrap_or_else(IntoResponse::into_response));
+        }
+        if !direct {
+            if let Some(id) = stream_id {
+                request = request.query(&[("PlaySessionId", format!("jukebox-{id}"))]);
+            }
+        }
+        self.fetch_media(s, request, headers).await
     }
 
     async fn fetch_media(
@@ -2194,7 +2263,7 @@ mod tests {
 
 #[cfg(test)]
 #[path = "jellyfin_tests.rs"]
-mod integration_tests;
+pub(crate) mod integration_tests;
 
 #[cfg(test)]
 #[path = "jellyfin_playlist_tests.rs"]

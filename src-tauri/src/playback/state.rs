@@ -3,13 +3,14 @@ use super::history::{
     PlayHistoryQuery, PlayHistoryRecorder,
 };
 use super::persistence::PlaybackRepository;
+use crate::jellyfin::{reporting::Reporter, JellyfinState};
 use crate::library::LibraryState;
 use crate::music_source::JellyfinItemRef;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::State;
+use tauri::{Manager, State};
 use tokio::sync::OnceCell;
 
 pub(super) const SNAPSHOT_VERSION: u32 = 1;
@@ -313,6 +314,9 @@ struct PlaybackRollback {
 
 #[derive(Default)]
 struct PlaybackMachine {
+    structural_revision: u64,
+    occurrence: u64,
+    reporter: Option<Reporter>,
     queue_undo: Option<Vec<QueueEntry>>,
     rollback: Option<PlaybackRollback>,
     snapshot: PlaybackSnapshot,
@@ -321,7 +325,7 @@ struct PlaybackMachine {
 pub struct PlaybackState {
     checkpoint: Mutex<Option<Instant>>,
     history: Option<PlayHistoryRecorder>,
-    machine: Mutex<PlaybackMachine>,
+    machine: Arc<Mutex<PlaybackMachine>>,
     repository: Option<PlaybackRepository>,
     restored: OnceCell<()>,
 }
@@ -331,19 +335,28 @@ impl Default for PlaybackState {
         Self {
             checkpoint: Mutex::new(None),
             history: None,
-            machine: Mutex::new(PlaybackMachine::default()),
+            machine: Arc::default(),
             repository: None,
             restored: OnceCell::new(),
         }
     }
 }
 
+#[path = "preview.rs"]
+pub(crate) mod preview;
+
 impl PlaybackState {
     pub fn new(pool: sqlx::SqlitePool, app: Option<tauri::AppHandle>) -> Self {
+        let reporter = app
+            .as_ref()
+            .map(|app| Reporter::new(app.state::<JellyfinState>().inner().clone()));
         Self {
             checkpoint: Mutex::new(None),
             history: Some(PlayHistoryRecorder::new(pool.clone(), app)),
-            machine: Mutex::new(PlaybackMachine::default()),
+            machine: Arc::new(Mutex::new(PlaybackMachine {
+                reporter,
+                ..Default::default()
+            })),
             repository: Some(PlaybackRepository::new(pool)),
             restored: OnceCell::new(),
         }
@@ -413,6 +426,10 @@ impl PlaybackState {
                 .lock()
                 .map_err(|_| PlaybackCommandError::unavailable())?;
             let position = machine.observe_position(observation)?;
+            let paused = machine.snapshot.status == PlaybackStatus::Paused;
+            if let Some(reporter) = machine.reporter.as_mut() {
+                reporter.observe(position.position_ms, paused, discontinuity);
+            }
             let due =
                 discontinuity || (position.revision > expected_revision && self.checkpoint_due());
             self.record_position_history(&machine.snapshot, due, discontinuity);
@@ -434,19 +451,17 @@ impl PlaybackState {
     fn record_command_history(
         &self,
         command: &PlaybackCommand,
-        before: &PlaybackSnapshot,
+        before: Option<ListeningSample>,
+        changed_track: bool,
         after: &PlaybackSnapshot,
     ) {
         let Some(history) = &self.history else {
             return;
         };
-        if after.transition_pending {
-            return;
-        }
         match command {
             PlaybackCommand::CommitTransition | PlaybackCommand::Play => {
                 if matches!(command, PlaybackCommand::CommitTransition) {
-                    history.finish(before.listening_sample());
+                    history.finish(before);
                 }
                 if let Some(sample) = after.listening_sample() {
                     history.started(sample);
@@ -462,13 +477,13 @@ impl PlaybackState {
             | PlaybackCommand::Next
             | PlaybackCommand::Ended
             | PlaybackCommand::ReportError { .. } => {
-                history.finish(before.listening_sample());
+                history.finish(before);
             }
             PlaybackCommand::RejectTransition { .. } => history.finish(after.listening_sample()),
             PlaybackCommand::Previous | PlaybackCommand::MarkUnavailable { .. }
-                if before.current != after.current =>
+                if changed_track =>
             {
-                history.finish(before.listening_sample());
+                history.finish(before);
             }
             _ => {}
         }
@@ -486,7 +501,28 @@ impl PlaybackState {
         }
     }
 
+    pub(crate) fn finish_reporting(&self) {
+        let drained = self.machine.lock().ok().and_then(|mut machine| {
+            let reporter = machine.reporter.as_mut()?;
+            reporter.finish(false);
+            reporter.drain()
+        });
+        if let Some(drained) = drained {
+            tauri::async_runtime::block_on(async {
+                let _ = tokio::time::timeout(Duration::from_millis(750), drained).await;
+            });
+        }
+    }
+
+    #[cfg(test)]
     fn dispatch(
+        &self,
+        request: PlaybackCommandRequest,
+    ) -> Result<PlaybackSnapshot, PlaybackCommandError> {
+        self.machine.lock().unwrap().dispatch(request)
+    }
+
+    fn dispatch_with_history(
         &self,
         request: PlaybackCommandRequest,
     ) -> Result<PlaybackSnapshot, PlaybackCommandError> {
@@ -494,6 +530,82 @@ impl PlaybackState {
             .machine
             .lock()
             .map_err(|_| PlaybackCommandError::unavailable())?;
+        let command = request.command.clone();
+        let previous = machine
+            .rollback
+            .as_ref()
+            .map_or(&machine.snapshot, |rollback| &rollback.snapshot);
+        let before = previous.listening_sample();
+        let previous_track = previous.current.clone();
+        let revision = previous.revision;
+        let snapshot = machine.dispatch(request)?;
+        if !snapshot.transition_pending {
+            let changed_track = previous_track != snapshot.current;
+            let selected = changed_track
+                || matches!(
+                    command,
+                    PlaybackCommand::CommitTransition
+                        | PlaybackCommand::Ended
+                        | PlaybackCommand::Next
+                        | PlaybackCommand::ReplaceContext { .. }
+                );
+            if selected {
+                machine.occurrence = machine.occurrence.saturating_add(1);
+            }
+            if selected || (revision != snapshot.revision && command.edits_play_order()) {
+                machine.structural_revision = machine.structural_revision.saturating_add(1);
+            }
+            self.record_command_history(&command, before, changed_track, &snapshot);
+            if let Some(reporter) = machine.reporter.as_mut() {
+                snapshot.report_playback(reporter, &command, changed_track);
+            }
+        }
+        Ok(snapshot)
+    }
+}
+
+impl PlaybackSnapshot {
+    fn report_playback(
+        &self,
+        reporter: &mut Reporter,
+        command: &PlaybackCommand,
+        changed_track: bool,
+    ) {
+        use PlaybackCommand::*;
+        match command {
+            CommitTransition | Play => {
+                if matches!(command, CommitTransition) {
+                    reporter.finish(false);
+                }
+                if let Some(current) = &self.current {
+                    if self.status == PlaybackStatus::Playing {
+                        reporter.playing(&current.track_id, self.position_ms);
+                    }
+                }
+            }
+            Pause | Seek { .. } | Previous if !changed_track => {
+                reporter.observe(
+                    self.position_ms,
+                    self.status == PlaybackStatus::Paused,
+                    !matches!(command, Pause),
+                );
+            }
+            ReportError { .. } => reporter.finish(true),
+            RejectTransition { .. } | ReplaceContext { .. } | Next | Ended => {
+                reporter.finish(false)
+            }
+            Previous | MarkUnavailable { .. } if changed_track => reporter.finish(false),
+            _ => {}
+        }
+    }
+}
+
+impl PlaybackMachine {
+    fn dispatch(
+        &mut self,
+        request: PlaybackCommandRequest,
+    ) -> Result<PlaybackSnapshot, PlaybackCommandError> {
+        let machine = self;
         if request.expected_revision != machine.snapshot.revision {
             return Err(PlaybackCommandError::stale(machine.snapshot.revision));
         }
@@ -554,32 +666,6 @@ impl PlaybackState {
         Ok(machine.snapshot.clone())
     }
 
-    fn dispatch_with_history(
-        &self,
-        request: PlaybackCommandRequest,
-    ) -> Result<PlaybackSnapshot, PlaybackCommandError> {
-        let command = request.command.clone();
-        let previous = {
-            let machine = self
-                .machine
-                .lock()
-                .map_err(|_| PlaybackCommandError::unavailable())?;
-            if matches!(command, PlaybackCommand::CommitTransition) {
-                machine.rollback.as_ref().map_or_else(
-                    || machine.snapshot.clone(),
-                    |rollback| rollback.snapshot.clone(),
-                )
-            } else {
-                machine.snapshot.clone()
-            }
-        };
-        let snapshot = self.dispatch(request)?;
-        self.record_command_history(&command, &previous, &snapshot);
-        Ok(snapshot)
-    }
-}
-
-impl PlaybackMachine {
     fn observe_position(
         &mut self,
         observation: PlaybackPositionObservation,
@@ -1512,6 +1598,18 @@ impl PlaybackCommand {
         }
     }
 
+    fn edits_play_order(&self) -> bool {
+        self.is_queue_edit()
+            || matches!(
+                self,
+                Self::ExtendContext { .. }
+                    | Self::UndoQueueEdit
+                    | Self::SetRepeat { .. }
+                    | Self::SetShuffle { .. }
+                    | Self::MarkUnavailable { .. }
+            )
+    }
+
     fn is_queue_edit(&self) -> bool {
         matches!(
             self,
@@ -1630,6 +1728,104 @@ mod tests {
         } else {
             snapshot
         }
+    }
+
+    #[test]
+    fn reports_committed_jellyfin_occurrences_and_coalesces_only_playhead_ticks() {
+        use crate::jellyfin::{
+            integration_tests::{fixture, tracks},
+            DesktopAudioRequest,
+        };
+        use PlaybackCommand::*;
+        tauri::async_runtime::block_on(async {
+            let (remote, fixture, task) = fixture(false).await;
+            let track = remote.query(tracks("a1"), false).await.unwrap().items[0]
+                .id
+                .clone();
+            let state = PlaybackState::default();
+            state.machine.lock().unwrap().reporter = Some(Reporter::new(remote.clone()));
+            let send = |command| {
+                state
+                    .dispatch_with_history(request(state.snapshot().unwrap().revision, command))
+                    .unwrap()
+            };
+            let drain = || {
+                state
+                    .machine
+                    .lock()
+                    .unwrap()
+                    .reporter
+                    .as_ref()
+                    .unwrap()
+                    .drain()
+                    .unwrap()
+            };
+            send(replace(&["local", &track, &track], 0));
+            send(CommitTransition);
+            send(Next);
+            remote
+                .desktop_audio(
+                    &track,
+                    DesktopAudioRequest {
+                        start_ms: None,
+                        stream_id: Some("run-1".into()),
+                    },
+                    &Default::default(),
+                )
+                .await
+                .unwrap();
+            send(CancelTransition);
+            send(Next);
+            drain().await.unwrap();
+            assert!(fixture.reports.lock().unwrap().is_empty());
+            send(CommitTransition);
+            for tick in 1..=40 {
+                state
+                    .checkpoint_position(PlaybackPositionObservation {
+                        duration_ms: 120_000,
+                        position_ms: tick * 250,
+                        expected_revision: state.snapshot().unwrap().revision,
+                        discontinuity: tick == 20,
+                        track_id: track.clone(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            send(Pause);
+            send(Pause);
+            send(Play);
+            send(Next);
+            send(CommitTransition);
+            send(SetRepeat {
+                repeat_mode: RepeatMode::One,
+            });
+            send(Ended);
+            send(Play);
+            send(replace(&["local"], 0));
+            send(CommitTransition);
+            drain().await.unwrap();
+            let reports = fixture.reports.lock().unwrap();
+            let paths = reports
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>();
+            let start = "/Sessions/Playing";
+            let progress = "/Sessions/Playing/Progress";
+            let stop = "/Sessions/Playing/Stopped";
+            assert_eq!(
+                paths,
+                [start, progress, progress, progress, stop, start, stop, start, stop]
+            );
+            assert!(reports.iter().all(|(_, body)| body["ItemId"] == "aa"));
+            assert_eq!(reports[1].1["PositionTicks"], 50_000_000);
+            assert_eq!(reports[2].1["IsPaused"], true);
+            assert_eq!(reports[3].1["IsPaused"], false);
+            assert_eq!(reports[4].1["PositionTicks"], 100_000_000);
+            assert_eq!(reports[0].1["PlaySessionId"], reports[4].1["PlaySessionId"]);
+            assert_ne!(reports[0].1["PlaySessionId"], reports[5].1["PlaySessionId"]);
+            assert_ne!(reports[5].1["PlaySessionId"], reports[7].1["PlaySessionId"]);
+            task.abort();
+        });
     }
 
     #[test]

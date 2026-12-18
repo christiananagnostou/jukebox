@@ -101,7 +101,7 @@ pub(super) fn musicbrainz_id(value: &str) -> Option<String> {
     id.bytes().any(|byte| byte != b'0').then_some(id)
 }
 
-pub(super) fn duration_ms(value: &str) -> Option<u64> {
+pub(crate) fn duration_ms(value: &str) -> Option<u64> {
     let mut total = 0.0;
     let mut parts = value.split(':').peekable();
     while let Some(part) = parts.next() {

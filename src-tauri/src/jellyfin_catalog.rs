@@ -67,6 +67,16 @@ impl Catalog {
         })
     }
 
+    pub(super) async fn install_id(&self, candidate: &str) -> Result<String, JellyfinError> {
+        self.ensure_initialized().await?;
+        sqlx::query("INSERT INTO desktop_device(id,jellyfin_device_id) VALUES(1,?) ON CONFLICT(id) DO NOTHING")
+            .bind(candidate).execute(&self.pool).await.map_err(storage_error)?;
+        sqlx::query_scalar("SELECT jellyfin_device_id FROM desktop_device WHERE id=1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(storage_error)
+    }
+
     pub async fn snapshot(&self, source: &str) -> Result<Option<Snapshot>, JellyfinError> {
         self.ensure_initialized().await?;
         sqlx::query_as(

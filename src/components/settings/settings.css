@@ -349,6 +349,7 @@ label.settings-control-row {
   box-shadow: 0 0 0 1.3px var(--app-accent);
 }
 
+.remote-overview .settings-action-row,
 .remote-address {
   margin-block: var(--space-7);
 }

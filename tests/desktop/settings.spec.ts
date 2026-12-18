@@ -226,6 +226,7 @@ test('keeps copy available when a custom private address cannot fit in a QR code
   await expect(page.getByText(serveUrl, { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Copy address' })).toBeEnabled()
   await expect(page.getByText(/too long for a QR code/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Pair iPhone' })).toHaveCount(0)
   await expect(page.getByRole('img', { name: 'Scan to open Jukebox on your phone' })).toHaveCount(0)
 })
 
@@ -307,4 +308,54 @@ test('shared Tailscale routes survive stopping and restarting private listening'
   await page.getByRole('button', { name: 'Start private listening' }).click()
   await expect(page.getByText(serveUrl)).toBeVisible()
   expect((await recordedCalls(page)).some((c) => /^(start|stop)_tailscale_serve$/.test(c.command))).toBe(false)
+})
+
+test('pairs an iPhone separately from the web player and revokes its access', async ({ page }) => {
+  await mockDesktop(page, { serveUrl: 'https://music.example.test:8443' })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: (text: string) => sessionStorage.setItem('copied', text) },
+    })
+  })
+  await page.goto('/remote/')
+  const pair = page.getByRole('button', { name: 'Pair iPhone' })
+  const browser = page.getByRole('img', { name: 'Scan to open Jukebox on your phone' })
+  const code = page.getByRole('img', { name: 'Scan to pair Jukebox for iPhone' })
+  await expect(browser).toBeVisible()
+  await expect(code).toHaveCount(0)
+  expect((await recordedCalls(page)).some((call) => call.command === 'begin_companion_pairing')).toBe(false)
+  await pair.press('Enter')
+  await expect(code).toBeVisible()
+  await expect(browser).toBeHidden()
+  await page.getByRole('button', { name: 'Copy pairing link' }).click()
+  expect(await page.evaluate(() => sessionStorage.getItem('copied'))).toBe(
+    'jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#' + 'a'.repeat(64)
+  )
+  await expect(page.locator('body')).not.toContainText('jukebox://pair')
+  await page.getByRole('button', { name: 'Cancel', exact: true }).press('Space')
+  await expect(browser).toBeVisible()
+  await expect(code).toHaveCount(0)
+  await pair.click()
+  await expect(code).toBeVisible()
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-pair')))
+  const revoke = page.getByRole('button', { name: 'Remove iPhone' })
+  await expect(revoke).toBeVisible()
+  await expect(browser).toBeVisible()
+  await expect(code).toHaveCount(0)
+  await revoke.click()
+  await expect(revoke).toHaveCount(0)
+  await expect(page.getByText('Device removed.')).toBeVisible()
+  expect((await recordedCalls(page)).filter((c) => ['revoke_companion', 'cancel_companion_pairing'].includes(c.command))
+    .map((c) => c.command)).toEqual(['cancel_companion_pairing', 'revoke_companion'])
+})
+
+test('leaving an active pairing screen invalidates its invitation', async ({ page }) => {
+  await mockDesktop(page, { serveUrl: 'https://music.example.test' })
+  await page.goto('/remote/')
+  await page.getByRole('button', { name: 'Pair iPhone' }).click()
+  await expect(page.getByRole('img', { name: 'Scan to pair Jukebox for iPhone' })).toBeVisible()
+  await page.getByRole('link', { name: 'All settings' }).click()
+  await expect.poll(async () => (await recordedCalls(page)).filter((c) =>
+    c.command === 'cancel_companion_pairing' && c.args.id === 'invite'
+  ).length).toBe(1)
 })

@@ -305,7 +305,9 @@ impl RemoteServerHandle {
                 }
                 format!("Could not bind {address}: {error}")
             })?;
-        let service = router(HttpState::new(app)?);
+        let companion = app.state::<crate::companion::Companion>();
+        companion.cancel(None).await;
+        let service = router(HttpState::new(app.clone())?).merge(companion.router());
         if let Some(log) = &diagnostics {
             log.record_info("remote_access", "started", "port=45321");
         }
@@ -370,6 +372,10 @@ async fn respond_while_listening(
 }
 
 impl RemoteAccessState {
+    pub(crate) async fn running(&self) -> bool {
+        self.inner.lock().await.running()
+    }
+
     pub async fn restore(&self, app: tauri::AppHandle) -> Result<(), String> {
         let mut inner = self.inner.lock().await;
         // A user may already have disabled listening while startup was pending.
@@ -1139,6 +1145,11 @@ pub async fn set_remote_access_enabled(
     remote: tauri::State<'_, RemoteAccessState>,
     enabled: bool,
 ) -> Result<RemoteAccessStatus, String> {
+    if !enabled {
+        app.state::<crate::companion::Companion>()
+            .cancel(None)
+            .await;
+    }
     remote
         .change_enabled(
             enabled,
