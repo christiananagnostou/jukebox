@@ -1,0 +1,160 @@
+{
+  "playback": {
+    "sessionId": "session-1",
+    "revision": 7,
+    "status": "playing",
+    "positionMs": 102000,
+    "current": {
+      "entryId": "context-7-1",
+      "title": "Night Ferry",
+      "artist": "Mira Sol",
+      "durationMs": 246000,
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      }
+    },
+    "upNext": [
+      {
+        "entryId": "manual-1",
+        "title": "Pale Blue",
+        "artist": "June North",
+        "durationMs": 197000,
+        "source": {
+          "kind": "jellyfin",
+          "serverId": "11111111111111111111111111111111",
+          "userId": "22222222222222222222222222222222",
+          "itemId": "44444444444444444444444444444444"
+        }
+      },
+      {
+        "entryId": "context-7-2",
+        "title": "Night Ferry",
+        "artist": "Mira Sol",
+        "durationMs": 246000,
+        "source": {
+          "kind": "jellyfin",
+          "serverId": "11111111111111111111111111111111",
+          "userId": "22222222222222222222222222222222",
+          "itemId": "33333333333333333333333333333333"
+        }
+      }
+    ],
+    "hasMore": false,
+    "transfer": {
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "serverId": "11111111111111111111111111111111",
+      "userId": "22222222222222222222222222222222"
+    }
+  },
+  "stopped": {
+    "status": "stopped",
+    "transfer": {
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "serverId": "11111111111111111111111111111111",
+      "userId": "22222222222222222222222222222222"
+    }
+  },
+  "toPhone": {
+    "prepare": {
+      "requestId": "b1c0614f-6851-4019-b820-e12a513042ee",
+      "direction": "toPhone",
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      },
+      "entryId": "context-7-1"
+    },
+    "prepared": {
+      "requestId": "b1c0614f-6851-4019-b820-e12a513042ee",
+      "direction": "toPhone",
+      "state": "prepared",
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      },
+      "positionMs": 102000,
+      "nextItemIds": ["44444444444444444444444444444444", "33333333333333333333333333333333"],
+      "hasMore": false
+    },
+    "commit": {
+      "requestId": "b1c0614f-6851-4019-b820-e12a513042ee"
+    },
+    "committed": {
+      "requestId": "b1c0614f-6851-4019-b820-e12a513042ee",
+      "direction": "toPhone",
+      "state": "committed",
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      },
+      "positionMs": 103271,
+      "nextItemIds": ["44444444444444444444444444444444", "33333333333333333333333333333333"],
+      "hasMore": false
+    }
+  },
+  "toDesktop": {
+    "prepare": {
+      "requestId": "008711fe-84aa-4ca1-a361-77ac20b51fc4",
+      "direction": "toDesktop",
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      },
+      "positionMs": 102000,
+      "nextItemIds": ["44444444444444444444444444444444", "33333333333333333333333333333333"]
+    },
+    "prepared": {
+      "requestId": "008711fe-84aa-4ca1-a361-77ac20b51fc4",
+      "direction": "toDesktop",
+      "state": "prepared",
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      },
+      "positionMs": 102000,
+      "nextItemIds": ["44444444444444444444444444444444", "33333333333333333333333333333333"],
+      "hasMore": false
+    },
+    "commit": {
+      "requestId": "008711fe-84aa-4ca1-a361-77ac20b51fc4",
+      "positionMs": 103271
+    },
+    "committed": {
+      "requestId": "008711fe-84aa-4ca1-a361-77ac20b51fc4",
+      "direction": "toDesktop",
+      "state": "committed",
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      },
+      "positionMs": 103271,
+      "nextItemIds": ["44444444444444444444444444444444", "33333333333333333333333333333333"],
+      "hasMore": false
+    }
+  }
+}

@@ -1,4 +1,4 @@
-//! Read-only native companion routes on the existing private listener.
+//! Native companion routes on the existing private listener.
 use crate::{jellyfin::JellyfinState, library::LibraryState, playback::PlaybackReader};
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -16,6 +16,7 @@ use std::{
 use tokio::sync::Mutex;
 
 mod now_playing;
+pub(crate) mod transfer;
 
 const PAIRING_TIME: Duration = Duration::from_secs(120);
 const UNAVAILABLE: &str = "Could not access paired devices. Try again.";
@@ -28,6 +29,7 @@ pub(crate) struct Companion {
     playback: PlaybackReader,
     session_id: String,
     pending: Arc<Mutex<Option<Pending>>>,
+    transfers: transfer::Transfers,
 }
 
 struct Pending {
@@ -56,15 +58,18 @@ struct PairResponse {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
 struct Device {
     id: String,
     name: String,
+    play_here: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DeviceStatus {
     devices: Vec<Device>,
+    can_transfer: bool,
     pending_id: Option<String>,
 }
 
@@ -128,6 +133,7 @@ impl Companion {
             playback,
             session_id: random_hex::<16>()?,
             pending: Arc::default(),
+            transfers: Default::default(),
         })
     }
 
@@ -157,17 +163,23 @@ impl Companion {
             .as_ref()
             .filter(|invite| invite.expires > Instant::now())
             .map(|invite| invite.id.clone());
-        let devices = sqlx::query_as("SELECT id,name FROM companion_devices ORDER BY rowid")
+        let account = self.jellyfin.transfer_account().await;
+        let devices = sqlx::query_as("SELECT id,name,COALESCE(transfer_account=?,0) AS play_here FROM companion_devices ORDER BY rowid")
+            .bind(account.as_ref().map(|a| &a.key))
             .fetch_all(&self.library.pool())
             .await
             .map_err(|_| UNAVAILABLE)?;
         Ok(DeviceStatus {
             devices,
+            can_transfer: account.is_some(),
             pending_id,
         })
     }
 
     pub async fn cancel(&self, id: Option<&str>) {
+        if id.is_none() {
+            self.transfers.invalidate(None).await;
+        }
         let mut pending = self.pending.lock().await;
         if id.is_none() || pending.as_ref().map(|invite| invite.id.as_str()) == id {
             *pending = None;
@@ -184,27 +196,22 @@ impl Companion {
             .execute(&self.library.pool())
             .await
             .map_err(|_| UNAVAILABLE)?;
+        self.transfers.invalidate(Some(id)).await;
         Ok(())
     }
 
-    async fn authorize(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+    async fn authorize(&self, headers: &HeaderMap) -> Result<transfer::DeviceGrant, StatusCode> {
         let hash = bearer(headers)?;
         self.library
             .ensure_initialized()
             .await
             .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        let valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM companion_devices WHERE token_digest=?)",
-        )
-        .bind(hash.as_slice())
-        .fetch_one(&self.library.pool())
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        if valid {
-            Ok(())
-        } else {
-            Err(StatusCode::UNAUTHORIZED)
-        }
+        sqlx::query_as("SELECT id, transfer_account FROM companion_devices WHERE token_digest=?")
+            .bind(hash.as_slice())
+            .fetch_optional(&self.library.pool())
+            .await
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            .ok_or(StatusCode::UNAUTHORIZED)
     }
 
     pub fn router(&self) -> Router {
@@ -212,6 +219,7 @@ impl Companion {
             .route("/api/v1/pair", post(pair).delete(unpair))
             .route("/api/v1/playback", get(playback))
             .layer(DefaultBodyLimit::max(1024))
+            .merge(transfer::routes())
             .layer(axum::middleware::map_response(
                 |mut response: Response| async move {
                     response.headers_mut().insert(
@@ -263,29 +271,20 @@ async fn unpair(
     State(state): State<Companion>,
     headers: HeaderMap,
 ) -> Result<StatusCode, StatusCode> {
-    let hash = bearer(&headers)?;
+    let device = state.authorize(&headers).await?;
     state
-        .library
-        .ensure_initialized()
+        .revoke(&device.id)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let result = sqlx::query("DELETE FROM companion_devices WHERE token_digest=?")
-        .bind(hash.as_slice())
-        .execute(&state.library.pool())
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    if result.rows_affected() == 0 {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn playback(
     State(state): State<Companion>,
     headers: HeaderMap,
-) -> Result<Json<now_playing::Playback>, StatusCode> {
-    state.authorize(&headers).await?;
-    Ok(Json(state.now_playing().await?))
+) -> Result<Json<transfer::Response>, StatusCode> {
+    let device = state.authorize(&headers).await?;
+    state.snapshot(device).await.map(Json)
 }
 
 #[tauri::command]

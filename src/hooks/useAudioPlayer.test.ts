@@ -118,26 +118,41 @@ class FakePlaybackBridge implements PlaybackBridge {
     const beforeQueueUndo = this.queueUndo ? structuredClone(this.queueUndo) : undefined
     let changed = true
     switch (command.type) {
+      case 'releaseTransfer':
+        this.snapshot.positionMs = command.positionMs
+        this.snapshot.status = 'paused'
+        break
+      case 'receiveTransfer':
       case 'replaceContext': {
+        const startIndex = command.type === 'receiveTransfer' ? 0 : command.startIndex
         this.snapshot.context = {
-          cursor: command.trackIds.length ? command.startIndex : null,
+          cursor: command.trackIds.length ? startIndex : null,
           epoch: before.revision + 1,
           order: command.trackIds.map((_, index) => index),
           trackIds: [...command.trackIds],
         }
-        this.snapshot.current = command.trackIds[command.startIndex]
+        this.snapshot.current = command.trackIds[startIndex]
           ? {
-              contextIndex: command.startIndex,
+              contextIndex: startIndex,
               queueEntryId: null,
               resumeContextIndex: null,
-              trackId: command.trackIds[command.startIndex],
+              trackId: command.trackIds[startIndex],
             }
           : null
         this.snapshot.history = []
         this.snapshot.positionMs = 0
         this.snapshot.durationMs = 0
         this.snapshot.error = null
-        this.snapshot.status = this.snapshot.current ? (command.autoplay ? 'playing' : 'paused') : 'stopped'
+        this.snapshot.status = this.snapshot.current
+          ? command.type === 'receiveTransfer' || command.autoplay
+            ? 'playing'
+            : 'paused'
+          : 'stopped'
+        if (command.type === 'receiveTransfer') {
+          this.snapshot.queue = []
+          this.snapshot.durationMs = command.durationMs
+          this.snapshot.positionMs = command.positionMs
+        }
         break
       }
       case 'extendContext': {
@@ -276,6 +291,7 @@ class FakePlaybackBridge implements PlaybackBridge {
       JSON.stringify(before.current) !== JSON.stringify(this.snapshot.current) ||
       JSON.stringify(before.queue) !== JSON.stringify(this.snapshot.queue)
     const invalidatesQueueUndo =
+      command.type === 'receiveTransfer' ||
       command.type === 'replaceContext' ||
       command.type === 'next' ||
       command.type === 'previous' ||
@@ -288,6 +304,7 @@ class FakePlaybackBridge implements PlaybackBridge {
     if (changed) this.snapshot.revision += 1
     const selectionChanged = JSON.stringify(before.current) !== JSON.stringify(this.snapshot.current)
     const needsConfirmation =
+      command.type === 'receiveTransfer' ||
       (command.type === 'replaceContext' && command.autoplay) ||
       command.type === 'next' ||
       command.type === 'previous' ||
@@ -296,7 +313,7 @@ class FakePlaybackBridge implements PlaybackBridge {
     if (
       changed &&
       needsConfirmation &&
-      (selectionChanged || command.type === 'replaceContext') &&
+      (selectionChanged || command.type === 'replaceContext' || command.type === 'receiveTransfer') &&
       this.snapshot.current
     ) {
       this.rollback = { queueUndo: beforeQueueUndo, snapshot: before }
@@ -409,6 +426,61 @@ function deferred() {
 }
 
 describe('native-backed playback controller', () => {
+  it('transfers a repeated track at the final position and releases the actual media clock exactly once', async () => {
+    const remote = song('jf_0123456789abcdef0123456789abcdef_a1_f1', {
+      jellyfinAudio: { durationMs: 246000, transcodes: false },
+    })
+    const { controller, transport, bridge, store } = setup(playbackStore([remote]))
+    await controller.playTracks([remote], 0)
+    await controller.enqueueSong(song('unrelated'))
+    const signal = new AbortController().signal
+    const transfer = {
+      type: 'receiveTransfer',
+      generation: 3,
+      trackIds: [remote.id, remote.id],
+      positionMs: 103271,
+      durationMs: 246000,
+    } as const
+    expect(await controller.transfer({ ...transfer, trackIds: [...transfer.trackIds] }, signal)).toBe(103271)
+    expect(new URL(transport.loadedSources.at(-1)!.source).searchParams.get('startMs')).toBe('103271')
+    expect((await bridge.getSnapshot()).context.trackIds).toEqual([remote.id, remote.id])
+    expect(store.playback.queue).toHaveLength(0)
+    transport.currentTime = 113.625
+    await expect(
+      controller.transfer({ type: 'releaseTransfer', generation: 5, trackId: 'wrong' }, signal)
+    ).rejects.toThrow()
+    expect(transport.pauseCalls).toBe(0)
+    expect(await controller.transfer({ type: 'releaseTransfer', generation: 5, trackId: remote.id }, signal)).toBe(
+      113625
+    )
+    expect(transport.pauseCalls).toBe(1)
+    expect(store.playback.isPaused).toBe(true)
+    expect((await bridge.getSnapshot()).positionMs).toBe(113625)
+  })
+  it('does not commit or replay audio when a phone transfer fails to decode', async () => {
+    const remote = song('jf_0123456789abcdef0123456789abcdef_a1_f1', {
+      jellyfinAudio: { durationMs: 246000, transcodes: true },
+    })
+    const { controller, bridge, transport } = setup(playbackStore([remote]))
+    await controller.playTracks([remote], 0)
+    transport.queuePlay(Promise.reject(new Error('media')))
+    await expect(
+      controller.transfer(
+        {
+          type: 'receiveTransfer',
+          generation: 3,
+          trackIds: [remote.id, remote.id],
+          durationMs: 246000,
+          positionMs: 103271,
+        },
+        new AbortController().signal
+      )
+    ).rejects.toThrow()
+    expect((await bridge.getSnapshot()).context.trackIds).toEqual([remote.id])
+    expect(transport.playCalls).toBe(2)
+    expect(bridge.commands.at(-1)?.type).toBe('rejectTransition')
+  })
+
   it('starts playback while a continuation is held and extends only the committed context', async () => {
     for (const replacement of ['keep', 'replace', 'pause', 'expire'] as const) {
       for (const kind of ['local', 'jellyfin'] as const) {

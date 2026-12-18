@@ -2726,6 +2726,16 @@ pub(crate) async fn companion_track(
         artwork: Arc::default(),
         catalog_access: Arc::default(),
     };
+    let id = remember_companion_track(&session, track);
+    for next in track["upNext"].as_array().into_iter().flatten() {
+        remember_companion_track(&session, next);
+    }
+    state.connection.write().await.session = Some(session);
+    (state, id)
+}
+
+fn remember_companion_track(session: &Session, track: &serde_json::Value) -> String {
+    let source = &track["source"];
     let item = Item {
         id: source["itemId"].as_str().unwrap().to_owned(),
         kind: "Audio".into(),
@@ -2738,10 +2748,9 @@ pub(crate) async fn companion_track(
     session.desktop_streams.remember(reporting::Stream {
         id: id.clone(),
         direct: true,
-        metadata: Arc::new(music_item(&session, "a1", "tracks", item)),
+        metadata: Arc::new(music_item(session, "a1", "tracks", item)),
     });
-    state.connection.write().await.session = Some(session);
-    (state, id)
+    id
 }
 
 #[test]

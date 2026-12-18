@@ -34,6 +34,27 @@ impl PlaybackReader {
     // Copy at most the current track, three upcoming entries and one lookahead.
     // Never hold the playback lock during metadata or network work.
     pub fn preview(&self, session_id: &str) -> Option<Preview> {
+        self.preview_limit(session_id, 5)
+    }
+
+    // A failed, hidden or pending selection must never look like an idle receiver.
+    pub fn transfer_stamp(&self) -> Option<(u64, u64, Option<String>)> {
+        let machine = self.0.lock().ok()?;
+        let snapshot = &machine.snapshot;
+        if machine.rollback.is_some() || snapshot.error.is_some() {
+            return None;
+        }
+        let track = match (&snapshot.current, snapshot.status) {
+            (None, PlaybackStatus::Stopped) if snapshot.queue.is_empty() => None,
+            (Some(current), PlaybackStatus::Playing | PlaybackStatus::Paused) => {
+                Some(current.track_id.clone())
+            }
+            _ => return None,
+        };
+        Some((machine.structural_revision, machine.generation, track))
+    }
+
+    pub fn preview_limit(&self, session_id: &str, limit: usize) -> Option<Preview> {
         let machine = self.0.lock().ok()?;
         let snapshot = machine
             .rollback
@@ -44,7 +65,7 @@ impl PlaybackReader {
         }
         let current = snapshot.current.as_ref()?;
         let context = &snapshot.context;
-        let mut entries = Vec::with_capacity(5);
+        let mut entries = Vec::with_capacity(limit);
         let mut push = |track: &str, queue_id: Option<&str>, index: Option<usize>| {
             let mut hash = Sha256::new();
             hash.update(session_id);
@@ -57,7 +78,7 @@ impl PlaybackReader {
                 hash.update(index.unwrap_or_default().to_le_bytes());
             }
             entries.push((hex::encode(&hash.finalize()[..16]), track.to_owned()));
-            entries.len() == 5
+            entries.len() == limit
         };
         push(
             &current.track_id,
