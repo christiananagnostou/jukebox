@@ -26,7 +26,7 @@ type DesktopFixtureOptions = {
   holdFirstRouteCheck?: boolean
   serveUrl?: string
   failOpenLogs?: boolean
-  failSharingSave?: boolean
+  playbackPhone?: boolean
   failServe?: boolean
   holdFirstCollection?: boolean
   pausedJellyfin?: boolean
@@ -187,7 +187,6 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     const jellyfinStatus = () => ({
       connected,
       generation: 1,
-      phoneEnabled: localStorage.getItem('fixture-share-phone') === 'true',
     })
     let catalogRevision = 0
     let holdDiscovery = Boolean(holdFirstSourceQuery)
@@ -372,7 +371,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
       `${kind}_${(index + (remote ? 100_000 : 0)).toString(16).padStart(32, '0')}`
     let serving = false
     let pairingId: string | null = null
-    let devices: { id: string; name: string; playHere: boolean }[] = []
+    const phone = { id: 'phone', name: 'iPhone', connected: true }
+    let devices = options.playbackPhone ? [phone] : []
+    let phoneSelected = false
+    let phonePaused = false
     let fixtureRoot = { id: 1, path: '/music', enabled: true, watchStatus: 'watching' }
     const settingsKey = 'jukebox.fixture-settings'
     let settings = JSON.parse(
@@ -543,9 +545,17 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             switch (args.ticket) {
               case 'preflight':
                 return { type: 'preload', trackId: secondTrackId, positionMs: 9500 }
+              case 'remote-play':
+                return { type: 'control', action: 'play', generation: 1 }
+              case 'remote-next':
+                return { type: 'control', action: 'next', generation: 2 }
+              case 'remote-seek':
+                return { type: 'control', action: 'seek', positionMs: 12000, generation: 3 }
+              case 'receive-paused':
               case 'receive':
                 return {
                   type: 'receiveTransfer',
+                  paused: args.ticket === 'receive-paused',
                   generation: 2,
                   trackIds: [secondTrackId, firstTrackId, secondTrackId],
                   positionMs: 11000,
@@ -592,7 +602,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               playback.durationMs = command.type === 'receiveTransfer' ? command.durationMs : 0
               playback.positionMs = command.type === 'receiveTransfer' ? command.positionMs : 0
               if (command.type === 'receiveTransfer') playback.queue = []
-              playback.status = 'playing'
+              playback.status = command.type === 'receiveTransfer' && command.paused ? 'paused' : 'playing'
               playback.transitionPending = true
             }
             if (command.type === 'extendContext' && command.trackIds) {
@@ -1272,13 +1282,6 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
           case 'jellyfin_connect':
             connected = true
             localStorage.removeItem('jukebox.fixture-jellyfin-disconnected')
-            localStorage.removeItem('fixture-share-phone')
-            return jellyfinStatus()
-          case 'jellyfin_set_sharing':
-            if (options.failSharingSave) throw new Error('Unlock the credential store and try again.')
-            if (!connected || args.generation !== 1) throw new Error('Account changed.')
-            localStorage.setItem('fixture-share-phone', String(args.enabled))
-            if (!args.enabled) devices.forEach((device) => (device.playHere = false))
             return jellyfinStatus()
           case 'jellyfin_disconnect':
             connected = false
@@ -1445,8 +1448,9 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               'fixture-pair',
               () => {
                 if (!pairingId) return
-                devices = [{ id: 'phone', name: 'iPhone', playHere: false }]
+                devices = [phone]
                 pairingId = null
+                emitFixtureEvent('companion://devices', '')
               },
               { once: true }
             )
@@ -1455,12 +1459,43 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             if (args.id === pairingId) pairingId = null
             return
           case 'companion_status':
-            return { pendingId: pairingId, devices, canTransfer: jellyfinStatus().phoneEnabled }
-          case 'set_companion_transfers':
-            devices = devices.map((device) => (device.id === args.id ? { ...device, playHere: args.enabled } : device))
+            return {
+              pendingId: pairingId,
+              devices,
+              signedIn: connected,
+              output: {
+                online: devices.map((d) => d.id),
+                selected: phoneSelected ? 'phone' : null,
+                pending: null,
+                error: null,
+                current: phoneSelected
+                  ? {
+                      phoneState: 'device1',
+                      itemId: '2',
+                      status: phonePaused ? 'paused' : 'playing',
+                      durationMs: 30000,
+                      positionMs: 8200,
+                      title: 'Track 2',
+                      artist: 'Fixture artist',
+                      nextItemIds: ['1', '2'],
+                      hasMore: false,
+                    }
+                  : null,
+              },
+            }
+          case 'phone_playback_tracks':
+            return [secondTrackId, firstTrackId, secondTrackId].map(providerTrack)
+          case 'request_playback_device': {
+            const { output, action } = args.choice as { output?: string; action?: string }
+            if (output) phoneSelected = output === 'phone'
+            if (action) phonePaused = action === 'pause'
+            emitFixtureEvent('companion://devices', '')
             return
+          }
           case 'revoke_companion':
             devices = devices.filter((device) => device.id !== args.id)
+            phoneSelected = false
+            emitFixtureEvent('companion://devices', '')
             return
           case 'get_tailscale_status':
             if (serving || options.serveUrl)
@@ -1580,7 +1615,15 @@ export function desktopAudioState(page: Page) {
   })
 }
 
-export async function companionAudio(page: Page, ticket: 'preflight' | 'receive' | 'release') {
+export async function companionAudio(
+  page: Page,
+  ticket: 'preflight' | 'receive' | 'release' | 'receive-paused' | 'remote-play' | 'remote-next' | 'remote-seek'
+) {
+  await page.waitForFunction(() =>
+    (window as FixtureWindow).jukeboxCalls.some(
+      (call) => call.command === 'plugin:event|listen' && call.args.event === 'companion://audio' && call.done != null
+    )
+  )
   await page.evaluate((ticket) => (window as FixtureWindow).emitFixtureEvent('companion://audio', ticket), ticket)
   await page.waitForFunction(
     (ticket) =>

@@ -80,14 +80,14 @@ export default component$(() => {
     try {
       await changeListening(action, state.remoteAccess, state.tailscale)
     } catch (error) {
-      failure = getErrorMessage(error) || 'Could not change remote listening.'
+      failure = getErrorMessage(error) || 'Could not change the connection.'
     }
     await checkStatus(!!failure, failure)
   })
 
   const failure = state.localStatusError || state.routeStatusError
   const status: ReturnType<typeof listeningStatus> = failure
-    ? { title: 'Could not check remote listening', help: failure, address: undefined }
+    ? { title: 'Could not check the connection', help: failure, address: undefined }
     : listeningStatus(state.remoteAccess, state.tailscale)
   const route = state.tailscale
   const player = state.remoteAccess
@@ -96,7 +96,7 @@ export default component$(() => {
   const address = changing ? undefined : status.address
   const listening = status.action === 'stop'
   return (
-    <SettingsShell title="Remote listening">
+    <SettingsShell title="Playback devices">
       <button
         q:slot="actions"
         type="button"
@@ -111,43 +111,35 @@ export default component$(() => {
         <span>Check status</span>
       </button>
 
-      <section class="settings-control-group remote-controls" aria-label="Remote listening controls">
-        <div class="settings-control-row">
-          <div aria-live="polite">
-            <h2>
-              <NavigationIcon name="remote" />
-              {status.title}
-            </h2>
-            {status.help && <p>{status.help}</p>}
+      {!listening && (
+        <section class="settings-control-group remote-controls" aria-label="Playback devices controls">
+          <div class="settings-control-row">
+            <div aria-live="polite">
+              <h2>
+                <NavigationIcon name="remote" />
+                {status.title}
+              </h2>
+              {status.help && <p>{status.help}</p>}
+            </div>
+            {status.action === 'start' ? (
+              <button
+                class="workspace-secondary-action"
+                type="button"
+                disabled={busy}
+                aria-label="Start private listening"
+                onClick$={() => run('start')}
+              >
+                {state.busy === 'start' ? 'Starting…' : 'Start'}
+              </button>
+            ) : null}
           </div>
-          {listening ? (
-            <button
-              class="workspace-secondary-action"
-              type="button"
-              disabled={busy}
-              aria-label="Stop private listening"
-              onClick$={() => run('stop')}
-            >
-              {state.busy === 'stop' ? 'Stopping…' : 'Stop'}
-            </button>
-          ) : status.action === 'start' ? (
-            <button
-              class="workspace-secondary-action"
-              type="button"
-              disabled={busy}
-              aria-label="Start private listening"
-              onClick$={() => run('start')}
-            >
-              {state.busy === 'start' ? 'Starting…' : 'Start'}
-            </button>
-          ) : null}
-        </div>
-        {state.actionError && (
-          <p class="settings-message" data-tone="error" role="alert">
-            {state.actionError}
-          </p>
-        )}
-      </section>
+        </section>
+      )}
+      {state.actionError && (
+        <p class="settings-message" data-tone="error" role="alert">
+          {state.actionError}
+        </p>
+      )}
       <CompanionDevices key={address || 'offline'} address={address} />
       <details class="settings-disclosure">
         <summary>
@@ -158,8 +150,20 @@ export default component$(() => {
           <div class="settings-control-row">
             <div>
               <h2>Tailscale</h2>
+              <p>Connects your devices privately. Audio streams directly from Jellyfin.</p>
               <p>{routeDescription(route)}</p>
             </div>
+            {listening && (
+              <button
+                class="workspace-secondary-action"
+                type="button"
+                disabled={busy}
+                aria-label="Stop private listening"
+                onClick$={() => run('stop')}
+              >
+                {state.busy === 'stop' ? 'Stopping…' : 'Stop'}
+              </button>
+            )}
             {route?.serveManaged && !listening && (
               <button
                 class="workspace-secondary-action"
@@ -192,6 +196,6 @@ export default component$(() => {
 })
 
 export const head: DocumentHead = {
-  title: 'Remote listening · Jukebox',
+  title: 'Playback devices · Jukebox',
   meta: [{ name: 'description', content: 'Move Jellyfin playback between this computer and Jukebox for iPhone.' }],
 }

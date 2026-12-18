@@ -432,11 +432,6 @@ fn incoming_phone_tracks_require_real_music_membership_and_preserve_duplicate_oc
     tauri::async_runtime::block_on(async {
         let (state, fixture, upstream) = fixture().await;
         let session = state.session().await.unwrap();
-        assert!(state.transfer_account().await.is_none());
-        state
-            .set_sharing(state.status().await.generation, true)
-            .await
-            .unwrap();
         let account = state.transfer_account().await.unwrap();
         let (tracks, duration) = account.resolve(&["aa", "ad", "aa"]).await.unwrap();
         assert_eq!(duration, 120000);
@@ -1512,71 +1507,32 @@ fn playback_metadata_batches_are_ordered_scoped_and_preserve_signin_on_denial() 
 }
 
 #[test]
-fn sharing_changes_survive_restart_without_another_login_or_a_wider_grant() {
+fn phone_consent_is_bound_to_the_saved_login_and_expires_on_disconnect() {
     tauri::async_runtime::block_on(async {
         let (state, upstream, task) = fixture().await;
         let original = state.session().await.unwrap();
-        let initial = state.status().await;
-        assert!(!initial.phone_enabled);
-        upstream.calls.lock().unwrap().clear();
-        let updated = state.set_sharing(initial.generation, true).await.unwrap();
-        assert!(updated.phone_enabled);
         let binding = state.transfer_account().await.unwrap().key;
+        upstream.calls.lock().unwrap().clear();
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
-        let after = restored.status().await;
-        assert!(after.phone_enabled);
-        assert_eq!(restored.transfer_account().await.unwrap().key, binding);
-        let session = restored.session().await.unwrap();
-        assert_eq!(session.namespace, original.namespace);
-        assert_eq!(session.device_id, original.device_id);
+        let account = restored.transfer_account().await.unwrap();
+        assert_eq!(account.key, binding);
         assert!(upstream.calls.lock().unwrap().is_empty());
-        let old = session.phone_access.unwrap();
-        restored.set_sharing(after.generation, false).await.unwrap();
-        assert!(old.is_cancelled());
-        assert!(!session.cancel.is_cancelled());
         restored.disconnect().await.unwrap();
+        assert!(account.grant.is_cancelled());
+        assert!(restored.transfer_account().await.is_none());
         restored
             .connect(
-                session.base.to_string(),
-                "other".into(),
+                original.base.to_string(),
+                "synthetic-user".into(),
                 "password".into(),
                 true,
             )
             .await
             .unwrap();
-        assert!(restored.set_sharing(after.generation, true).await.is_err());
-        assert!(!restored.status().await.phone_enabled);
-        restored
-            .set_sharing(restored.status().await.generation, true)
-            .await
-            .unwrap();
         assert_ne!(restored.transfer_account().await.unwrap().key, binding);
         task.abort();
-    });
-}
-
-#[test]
-fn storage_failure_never_publishes_or_claims_to_revoke_a_grant() {
-    tauri::async_runtime::block_on(async {
-        for enabled in [true, false] {
-            let (mut state, _, task) = fixture().await;
-            let generation = state.status().await.generation;
-            state.set_sharing(generation, !enabled).await.unwrap();
-            let old = state.session().await.unwrap();
-            state.credentials = Arc::new(FailingCredentials);
-            assert!(
-                matches!(state.set_sharing(generation,enabled).await,Err(error) if error.code=="credential_store")
-            );
-            let actual = state.status().await;
-            assert!(actual.connected && actual.phone_enabled != enabled);
-            assert!(!old.cancel.is_cancelled());
-            if let Some(grant) = old.phone_access {
-                assert!(!grant.is_cancelled());
-            }
-            task.abort();
-        }
     });
 }
 
@@ -1591,7 +1547,6 @@ fn restores_saved_token_identity_without_a_password() {
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
         assert!(restored.status().await.connected);
-        assert!(!restored.status().await.phone_enabled);
         assert_eq!(restored.query(tracks("a1")).await.unwrap().items[0].id, id);
         restored.disconnect().await.unwrap();
         assert!(state.credentials.load().unwrap().is_none());
@@ -1640,7 +1595,6 @@ fn revoked_tokens_are_removed_but_temporary_outages_preserve_sign_in() {
         let restored =
             JellyfinState::with_credentials(state.credentials.clone(), state.aliases.clone());
         restored.restore().await.unwrap();
-        assert!(!restored.status().await.phone_enabled);
         f.expired.store(true, Ordering::SeqCst);
         assert_eq!(
             restored.query(tracks("a1")).await.err().unwrap().code,
@@ -1715,7 +1669,7 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
             base: "http://127.0.0.1:8096/".to_owned(),
             allow_http: true,
             _legacy_web: true,
-            phone: false,
+            _legacy_phone: false,
             namespace: "aa10aa10aa10aa10".to_owned(),
             server_id: None,
             token: "synthetic-token".to_owned(),
@@ -1774,7 +1728,6 @@ fn credential_restore_waits_only_for_jellyfin_and_preserves_the_result() {
             assert_eq!(restore.await.unwrap().is_err(), warned);
             let status = status.await.unwrap();
             assert_eq!(status.connected, connected);
-            assert!(!status.phone_enabled);
             assert_eq!(status.warning.is_some(), warned);
         }
     });
@@ -2548,23 +2501,21 @@ fn reporting_ignores_unselected_streams_and_never_retargets_old_plays_after_disc
 }
 
 pub(crate) async fn companion_track(
-    shared: bool,
     verified: bool,
     track: &serde_json::Value,
 ) -> (JellyfinState, String) {
     let state = JellyfinState::default();
     let source = &track["source"];
-    let base = Url::parse("https://example.test/").unwrap();
+    let cancel = CancellationToken::new();
+    let base = synthetic_pair_server(cancel.clone()).await;
     let user = source["userId"].as_str().unwrap().to_owned();
     let server = source["serverId"].as_str().filter(|_| verified);
-    let cancel = CancellationToken::new();
     let session = Session {
         identity: AccountIdentity::from_server(server, &base, &user),
         base,
         user,
         token: "synthetic".to_owned(),
         namespace: "a".repeat(16),
-        phone_access: shared.then(|| cancel.child_token()),
         client: http_client().unwrap(),
         cancel,
         device_id: "c".repeat(32),
@@ -2734,4 +2685,108 @@ fn listen_uses_selected_sources_exact_copies_and_real_history() {
         assert_eq!(page["items"][5]["track"]["id"], jellyfin);
         upstream.abort();
     });
+}
+
+// Disposable Jellyfin peer for real HTTP pairing tests. Capture only the
+// synthetic socket message, keyed by the public invitation fingerprint.
+static CHALLENGES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn phone_message(invite: &str) -> Option<String> {
+    CHALLENGES.lock().unwrap().get(invite).cloned()
+}
+
+async fn synthetic_pair_server(cancel: CancellationToken) -> Url {
+    use axum::routing::{get, post};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let router = Router::new()
+        .route(
+            "/Users/Me",
+            get(|| async {
+                Json(serde_json::json!({"Id":"2".repeat(32),"ServerId":"1".repeat(32)}))
+            }),
+        )
+        .route(
+            "/Sessions",
+            get(|| async {
+                Json(serde_json::json!([
+                    {"Id":"6".repeat(32),"UserId":"2".repeat(32),"Client":"Jukebox iOS"},
+                    {"Id":"7".repeat(32),"UserId":"8".repeat(32),"Client":"Jukebox iOS"},
+                    {"Id":"9".repeat(32),"UserId":"2".repeat(32),"Client":"Another client"}
+                ]))
+            }),
+        )
+        .route(
+            "/Sessions/{id}/Command",
+            post(
+                |axum::extract::Path(id): axum::extract::Path<String>,
+                 Json(body): Json<serde_json::Value>| async move {
+                    assert_eq!(id, "6".repeat(32));
+                    let args = &body["Arguments"];
+                    let nonce = args["JukeboxPair"].as_str().unwrap();
+                    CHALLENGES
+                        .lock()
+                        .unwrap()
+                        .insert(args["JukeboxInvite"].as_str().unwrap().into(), nonce.into());
+                    if let Some(handshake) = std::env::var_os("JUKEBOX_COMPANION_HANDSHAKE") {
+                        use std::io::Write;
+                        let path = std::path::Path::new(&handshake).with_file_name("nonce");
+                        let mut file =
+                            tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
+                        file.write_all(nonce.as_bytes()).unwrap();
+                        file.persist_noclobber(path).unwrap();
+                    }
+                    axum::http::StatusCode::NO_CONTENT
+                },
+            ),
+        );
+    tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(210), cancel.cancelled()).await;
+            })
+            .await
+            .unwrap()
+    });
+    url
+}
+
+pub(crate) async fn stock_pair_test(path: &std::path::Path) -> JellyfinState {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TestAccount {
+        url: String,
+        token: String,
+        device_id: String,
+        server_id: String,
+        user_id: String,
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    let data: TestAccount = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let base = server_url(&data.url, true).unwrap();
+    assert_eq!(base.host_str(), Some("127.0.0.1"));
+    let state = JellyfinState::default();
+    let user = data.user_id;
+    state.connection.write().await.session = Some(Session {
+        identity: AccountIdentity::from_server(Some(&data.server_id), &base, &user),
+        base,
+        user,
+        token: data.token,
+        device_id: data.device_id,
+        namespace: "a".repeat(16),
+        client: http_client().unwrap(),
+        cancel: CancellationToken::new(),
+        desktop_streams: Default::default(),
+        artwork: Arc::default(),
+        catalog_access: Arc::default(),
+    });
+    state
 }

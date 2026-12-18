@@ -41,7 +41,7 @@ export const NAVIGATION_COMMANDS: readonly NavigationCommand[] = [
     href: '/remote/',
     icon: 'remote',
     id: 'remote',
-    label: 'Remote listening',
+    label: 'Playback devices',
     shortcut: 'R',
   },
   { group: 'utility', href: '/settings/', icon: 'settings', id: 'settings', label: 'Settings', shortcut: 'S' },

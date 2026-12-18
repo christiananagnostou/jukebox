@@ -1,7 +1,10 @@
 {
   "invitation": "jukebox://pair?v=1&origin=https%3A%2F%2Fexample.test#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "pairRequest": {
-    "deviceName": "iPhone"
+    "deviceName": "iPhone",
+    "controls": true,
+    "userId": "22222222222222222222222222222222",
+    "serverId": "11111111111111111111111111111111"
   },
   "pairResponse": {
     "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -31,7 +34,10 @@
         "artist": "June North",
         "durationMs": 197000,
         "source": {
-          "kind": "local"
+          "kind": "jellyfin",
+          "serverId": "11111111111111111111111111111111",
+          "userId": "22222222222222222222222222222222",
+          "itemId": "44444444444444444444444444444444"
         }
       },
       {
@@ -47,7 +53,7 @@
         }
       }
     ],
-    "hasMore": true
+    "hasMore": false
   },
   "stopped": {
     "status": "stopped"

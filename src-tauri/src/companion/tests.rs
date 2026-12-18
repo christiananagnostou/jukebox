@@ -14,15 +14,13 @@ fn contract() -> Value {
     serde_json::from_str(include_str!("companion-v1.json")).unwrap()
 }
 
-async fn fixture(shared: bool, verified: bool) -> (Companion, PlaybackState) {
+async fn fixture() -> (Companion, PlaybackState) {
     let library = LibraryState::from_pool(crate::database::empty_test_pool().await);
     library.ensure_initialized().await.unwrap();
-    sqlx::query(
-        "INSERT INTO songs(id,path,file,title,album,artist,genre,bpm,compilation,date,encoder,trackTotal,trackNumber,codec,duration,sampleRate,side,startTime,favorRating,dateAdded,visualsPath)
-         VALUES('local-id','/private/path/audio.flac','audio.flac','Pale Blue','','June North','',0,0,'','',0,0,'flac','0:03:17.000','',0,0,0,'','')")
-        .execute(&library.pool()).await.unwrap();
-    let (jellyfin, id) =
-        companion_track(shared, verified, &contract()["playback"]["current"]).await;
+    let mut track = contract()["playback"]["current"].clone();
+    track["upNext"] = contract()["playback"]["upNext"].clone();
+    let (jellyfin, id) = companion_track(true, &track).await;
+    let second = id.replace(&"3".repeat(32), &"4".repeat(32));
     let playback = PlaybackState::default();
     let state = Companion::new(library, jellyfin, playback.reader()).unwrap();
     playback.test_command(
@@ -30,11 +28,37 @@ async fn fixture(shared: bool, verified: bool) -> (Companion, PlaybackState) {
     );
     playback.test_command(json!({"type":"commitTransition"}));
     playback.test_command(
-        json!({"type":"enqueue","entries":[{"entryId":"private-queue-key","trackId":"local-id"}]}),
+        json!({"type":"enqueue","entries":[{"entryId":"private-queue-key","trackId":second}]}),
     );
     playback.test_command(json!({"type":"updateDuration","durationMs":246000}));
     playback.test_command(json!({"type":"seek","positionMs":102000}));
     (state, playback)
+}
+
+fn signed_pair(code: &str) -> Value {
+    let mut body = contract()["pairRequest"].clone();
+    body["sessionId"] = "6".repeat(32).into();
+    let binding = hex::encode(&digest(&format!("jukebox-pair-v1:{code}"))[..16]);
+    if let Some(nonce) = crate::jellyfin::integration_tests::phone_message(&binding) {
+        body["proof"] = hex::encode(digest(&format!("jukebox-proof-v1:{code}:{nonce}"))).into();
+    }
+    body
+}
+
+pub(super) async fn challenge(state: &Companion, code: &str) -> Value {
+    let body = contract()["pairRequest"].clone();
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/pair/challenge")
+        .header(header::AUTHORIZATION, format!("Bearer {code}"))
+        .body(Body::from(
+            json!({"serverId":body["serverId"],"userId":body["userId"],"sessionId":"6".repeat(32)})
+                .to_string(),
+        ))
+        .unwrap();
+    let response = state.router().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    signed_pair(code)
 }
 
 async fn call(state: &Companion, method: &str, secret: &str) -> (StatusCode, Value) {
@@ -48,7 +72,7 @@ async fn call(state: &Companion, method: &str, secret: &str) -> (StatusCode, Val
         request = request.header(header::AUTHORIZATION, format!("Bearer {secret}"));
     }
     let body = if method == "POST" {
-        contract()["pairRequest"].to_string()
+        signed_pair(secret).to_string()
     } else {
         String::new()
     };
@@ -74,7 +98,8 @@ async fn call(state: &Companion, method: &str, secret: &str) -> (StatusCode, Val
 }
 
 async fn read(state: &Companion) -> Value {
-    serde_json::to_value(state.now_playing().await.unwrap()).unwrap()
+    let account = state.jellyfin.transfer_account().await.unwrap();
+    serde_json::to_value(state.now_playing(&account, 0, 3).await).unwrap()
 }
 
 #[test]
@@ -103,11 +128,12 @@ fn invitations_require_a_bare_https_origin_and_keep_the_secret_in_the_fragment()
 #[test]
 fn single_use_exchange_separates_bearers_and_revocation_survives_reopening() {
     block_on(async {
-        let (state, playback) = fixture(true, true).await;
+        let (state, playback) = fixture().await;
         let invitation = state.invite(ORIGIN).await.unwrap();
         let code = invitation.uri.split_once('#').unwrap().1;
         assert_eq!(call(&state, "GET", code).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(&state, "GET", "").await.0, StatusCode::UNAUTHORIZED);
+        challenge(&state, code).await;
         let (left, right) = tokio::join!(call(&state, "POST", code), call(&state, "POST", code));
         let (ok, denied) = if left.0 == StatusCode::OK {
             (left, right)
@@ -132,7 +158,8 @@ fn single_use_exchange_separates_bearers_and_revocation_survives_reopening() {
         assert_eq!(stored, digest(token));
         let (status, body) = call(&state, "GET", token).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, read(&state).await);
+        assert!(body.get("controls").is_none());
+        assert_eq!(body["current"], read(&state).await["current"]);
         let reopened = Companion::new(
             state.library.clone(),
             state.jellyfin.clone(),
@@ -155,7 +182,7 @@ fn single_use_exchange_separates_bearers_and_revocation_survives_reopening() {
 #[test]
 fn expired_cancelled_and_superseded_codes_never_pair() {
     block_on(async {
-        let (state, _) = fixture(true, true).await;
+        let (state, _) = fixture().await;
         let first = state.invite(ORIGIN).await.unwrap();
         let second = state.invite(ORIGIN).await.unwrap();
         state.cancel(Some(&first.id)).await;
@@ -191,7 +218,7 @@ fn expired_cancelled_and_superseded_codes_never_pair() {
 #[test]
 fn contract_uses_occurrences_and_committed_queue_revisions_only() {
     block_on(async {
-        let (state, player) = fixture(true, true).await;
+        let (state, player) = fixture().await;
         let initial = read(&state).await;
         let mut expected = contract()["playback"].clone();
         for key in ["sessionId", "revision"] {
@@ -243,35 +270,19 @@ fn contract_uses_occurrences_and_committed_queue_revisions_only() {
 }
 
 #[test]
-fn phone_access_is_opt_in_and_can_be_revoked_live() {
+fn private_files_stop_the_preview_at_the_first_unshared_entry() {
     block_on(async {
-        let (state, _) = fixture(false, true).await;
-        let generation = state.jellyfin.status().await.generation;
-        assert_eq!(read(&state).await, contract()["stopped"]);
-        state.jellyfin.set_sharing(generation, true).await.unwrap();
-        assert_eq!(read(&state).await["current"]["title"], "Night Ferry");
-        state.jellyfin.set_sharing(generation, false).await.unwrap();
-        assert_eq!(read(&state).await, contract()["stopped"]);
-    });
-}
-
-#[test]
-fn unshared_tracks_are_redacted_and_never_skipped_in_the_preview() {
-    block_on(async {
-        let (state, player) = fixture(false, true).await;
-        assert_eq!(read(&state).await, contract()["stopped"]);
+        let (state, player) = fixture().await;
+        let id = state.playback.transfer_stamp().unwrap().2.unwrap();
+        player.test_command(json!({"type":"clearUpcoming"}));
+        player.test_command(json!({"type":"replaceContext","trackIds":[id,"local-id",id],"autoplay":true,"startIndex":0}));
+        player.test_command(json!({"type":"commitTransition"}));
+        let view = read(&state).await;
+        assert_eq!(view["upNext"], json!([]));
+        assert_eq!(view["hasMore"], false);
         player.test_command(json!({"type":"next"}));
         player.test_command(json!({"type":"commitTransition"}));
-        let local = read(&state).await;
-        assert_eq!(local["current"]["source"], json!({"kind":"local"}));
-        assert_eq!(local["upNext"], json!([]));
-        assert_eq!(local["hasMore"], false);
-        assert!(!local.to_string().contains("Night Ferry"));
-        let (legacy, _) = fixture(true, false).await;
-        assert_eq!(
-            read(&legacy).await["current"]["source"],
-            json!({"kind":"unavailable"})
-        );
+        assert_eq!(read(&state).await, contract()["stopped"]);
     });
 }
 
@@ -284,7 +295,7 @@ fn serve_synthetic_companion() {
             .expect("supply a new private handshake path"),
     );
     block_on(async {
-        let (state, _) = fixture(true, true).await;
+        let (state, _) = fixture().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let invitation = state.invite(ORIGIN).await.unwrap();
@@ -306,13 +317,14 @@ fn serve_synthetic_companion() {
 }
 
 #[test]
-fn each_device_can_be_revoked_independently_and_cannot_control_transport() {
+fn each_device_can_be_revoked_independently_and_snapshot_is_read_only() {
     block_on(async {
-        let (state, _) = fixture(true, true).await;
+        let (state, _) = fixture().await;
         let mut tokens = vec![];
         for _ in 0..2 {
             let invitation = state.invite(ORIGIN).await.unwrap();
             let code = invitation.uri.split_once('#').unwrap().1;
+            challenge(&state, code).await;
             let (status, paired) = call(&state, "POST", code).await;
             assert_eq!(status, StatusCode::OK);
             tokens.push(paired["token"].as_str().unwrap().to_owned());
@@ -343,10 +355,11 @@ fn each_device_can_be_revoked_independently_and_cannot_control_transport() {
 #[test]
 fn preview_is_bounded_on_long_queues_and_edits_do_not_restart_the_current_occurrence() {
     block_on(async {
-        let (state, player) = fixture(true, true).await;
+        let (state, player) = fixture().await;
         let initial = read(&state).await;
+        let track = state.playback.transfer_stamp().unwrap().2.unwrap();
         let entries: Vec<_> = (0..9999)
-            .map(|index| json!({"entryId":format!("manual-{index}"),"trackId":"local-id"}))
+            .map(|index| json!({"entryId":format!("manual-{index}"),"trackId":track}))
             .collect();
         player.test_command(json!({"type":"enqueue","entries":entries}));
         let after = read(&state).await;
@@ -378,9 +391,10 @@ fn preview_is_bounded_on_long_queues_and_edits_do_not_restart_the_current_occurr
 #[test]
 fn bearer_in_the_query_and_ambiguous_authorization_are_rejected() {
     block_on(async {
-        let (state, _) = fixture(true, true).await;
+        let (state, _) = fixture().await;
         let invitation = state.invite(ORIGIN).await.unwrap();
         let code = invitation.uri.split_once('#').unwrap().1;
+        challenge(&state, code).await;
         for headers in [0, 2] {
             let mut request = Request::builder()
                 .method("POST")
@@ -404,26 +418,17 @@ fn bearer_in_the_query_and_ambiguous_authorization_are_rejected() {
 }
 
 #[test]
-fn empty_and_oversize_music_tags_cannot_break_the_phone_decoder() {
-    block_on(async {
-        let (state, _) = fixture(true, true).await;
-        sqlx::query("UPDATE songs SET title=' ', artist=? WHERE id='local-id'")
-            .bind("界".repeat(1024))
-            .execute(&state.library.pool())
-            .await
-            .unwrap();
-        let body = read(&state).await;
-        let local = &body["upNext"][0];
-        assert_eq!(local["title"], "Untitled track");
-        assert_eq!(local["artist"].as_str().unwrap().len(), 2046);
-        assert!(!body.to_string().contains("audio.flac"));
-    });
+fn empty_and_oversize_music_tags_are_sanitized() {
+    use super::now_playing::display_text;
+    assert_eq!(display_text(" "), "");
+    assert_eq!(display_text(&"界".repeat(1024)).len(), 2046);
+    assert_eq!(display_text("A\nB"), "A B");
 }
 
 #[test]
 fn old_web_player_can_only_update_to_a_retirement_worker() {
     block_on(async {
-        let (state, _) = fixture(true, true).await;
+        let (state, _) = fixture().await;
         let response = state
             .router()
             .oneshot(
@@ -450,7 +455,7 @@ fn old_web_player_can_only_update_to_a_retirement_worker() {
 #[test]
 fn private_listener_never_serves_a_web_player_catalog_or_audio() {
     block_on(async {
-        let (state, _) = fixture(true, true).await;
+        let (state, _) = fixture().await;
         for path in [
             "/",
             "/app.css",

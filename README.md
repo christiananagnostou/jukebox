@@ -18,9 +18,9 @@ Right-click a track or press **Shift+F10** on its title to queue it. The pencil 
 
 ## Pair an iPhone
 
-Sign in to the same Jellyfin account in both apps and connect both devices to the same private Tailscale network. In **Remote listening**, choose **Start** if needed, then **Pair iPhone**. Scan the two-minute code in Jukebox for iPhone. Treat the pairing link like a password.
+Sign in to the same Jellyfin account in both apps and connect both devices to the same private Tailscale network. Open **Settings → Playback devices**, choose **Start** if needed, then **Pair iPhone**. On the phone, go to **Profile → Playback devices → Scan QR code**. The two-minute invitation is private. Pairing verifies the signed-in session through Jellyfin.
 
-Pairing starts read-only. **Share Jellyfin playback** shows the current and upcoming Jellyfin tracks on paired phones. Turn on **Play Here** for a trusted phone to let it pause this computer or replace its queue and start playback. Choose the destination on your phone. Keep Jukebox open on your computer.
+Use the devices button beside volume to change the output. A paired iPhone can see and control Jellyfin playback, including changing the queue. Keep both apps open when switching devices. Choose **Unpair** to revoke access.
 
 Each device streams from Jellyfin. Add local files to your Jellyfin library to play them across devices. The previous browser player and its offline downloads are no longer served.
 

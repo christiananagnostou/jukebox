@@ -1,6 +1,5 @@
 use super::Companion;
-use crate::library::music_identity::duration_ms;
-use axum::http::StatusCode;
+use crate::jellyfin::reporting::TransferAccount;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -39,8 +38,6 @@ struct Entry {
     rename_all_fields = "camelCase"
 )]
 enum Source {
-    Local,
-    Unavailable,
     Jellyfin {
         server_id: String,
         user_id: String,
@@ -50,93 +47,76 @@ enum Source {
 
 // Keep each display string within the iOS decoder's UTF-8 limit, including
 // malformed long tags. Never substitute a file name or path for a missing title.
-fn display_text(value: &str) -> String {
+pub(super) fn display_text(value: &str) -> String {
     let value = value.trim();
     value[..value.floor_char_boundary(2048)].replace(char::is_control, " ")
 }
 
 impl Companion {
-    async fn local_track(&self, id: &str, entry_id: String) -> Result<Option<Entry>, StatusCode> {
-        let row:Option<(String,String,String)> = sqlx::query_as(
-            "SELECT title,artist,duration FROM songs
-             WHERE id=? AND availability='available'
-               AND (root_id IS NULL OR EXISTS (SELECT 1 FROM library_roots WHERE id=songs.root_id AND enabled=1))"
-        ).bind(id).fetch_optional(&self.library.pool()).await.map_err(|_|StatusCode::SERVICE_UNAVAILABLE)?;
-        Ok(row.map(|(title, artist, duration)| Entry {
-            entry_id,
-            title,
-            artist,
-            duration_ms: duration_ms(&duration).unwrap_or_default(),
-            source: Source::Local,
-        }))
-    }
-
-    pub(super) async fn now_playing(&self) -> Result<Playback, StatusCode> {
+    pub(super) async fn now_playing(
+        &self,
+        account: &TransferAccount,
+        offset: usize,
+        limit: usize,
+    ) -> Playback {
         let stopped = Playback::Stopped { status: "stopped" };
-        let Some(preview) = self.playback.preview(&self.session_id) else {
-            return Ok(stopped);
+        let Some(preview) = self
+            .playback
+            .preview_limit(&self.session_id, offset + limit + 2)
+        else {
+            return stopped;
         };
-        let mut entries = Vec::with_capacity(preview.entries.len());
-        let mut grants = Vec::new();
-        // Stop at the first hidden entry. Skipping it would present the wrong
-        // next track, and even a count could reveal an unshared queue.
-        for (entry_id, id) in preview.entries {
-            let mut entry = if id.starts_with("jf_") {
-                let Some(track) = self.jellyfin.shared_track(&id).await else {
-                    break;
-                };
-                grants.push(track.cancelled);
-                Entry {
-                    entry_id,
-                    title: track.metadata.name.clone(),
-                    artist: track.metadata.artist.clone(),
-                    duration_ms: track
-                        .metadata
-                        .audio
-                        .as_ref()
-                        .map_or(0, |audio| audio.duration_ms),
-                    source: match track.identity {
-                        Some((server_id, user_id, item_id)) => Source::Jellyfin {
-                            server_id,
-                            user_id,
-                            item_id,
-                        },
-                        None => Source::Unavailable,
-                    },
-                }
-            } else {
-                let Some(track) = self.local_track(&id, entry_id).await? else {
-                    break;
-                };
-                track
+        let mut entries = Vec::with_capacity(limit + 2);
+        // Stop at the first private entry even if the requested page starts later.
+        for (index, (entry_id, id)) in preview.entries.into_iter().enumerate() {
+            let Some(item_id) = account.item_id(&id) else {
+                break;
             };
-            entry.title = display_text(&entry.title);
-            if entry.title.is_empty() {
-                entry.title = "Untitled track".into();
+            if index > 0 && index <= offset {
+                continue;
             }
-            entry.artist = display_text(&entry.artist);
-            entry.duration_ms = entry.duration_ms.min(i64::MAX as u64);
-            entries.push(entry);
+            let Some(metadata) = self.jellyfin.shared_track(&id, account).await else {
+                break;
+            };
+            let title = display_text(&metadata.name);
+            entries.push(Entry {
+                entry_id,
+                title: if title.is_empty() {
+                    "Untitled track".into()
+                } else {
+                    title
+                },
+                artist: display_text(&metadata.artist),
+                duration_ms: metadata
+                    .audio
+                    .as_ref()
+                    .map_or(0, |audio| audio.duration_ms.min(i64::MAX as u64)),
+                source: Source::Jellyfin {
+                    server_id: account.server_id.clone(),
+                    user_id: account.user_id.clone(),
+                    item_id: item_id.into(),
+                },
+            });
         }
-        if grants.iter().any(|grant| grant.is_cancelled()) {
-            return Ok(stopped);
+        if account.grant.is_cancelled() {
+            return stopped;
         }
         let mut entries = entries.into_iter();
         let Some(mut current) = entries.next() else {
-            return Ok(stopped);
+            return stopped;
         };
         if preview.duration_ms > 0 {
             current.duration_ms = preview.duration_ms.min(i64::MAX as u64);
         }
-        let has_more = entries.len() > 3;
-        Ok(Playback::Active(Box::new(Snapshot {
+        let has_more = entries.len() > limit;
+        Playback::Active(Box::new(Snapshot {
             session_id: self.session_id.clone(),
             revision: preview.revision,
             status: if preview.paused { "paused" } else { "playing" },
             position_ms: preview.position_ms.min(current.duration_ms),
             current,
-            up_next: entries.take(3).collect(),
+            up_next: entries.take(limit).collect(),
             has_more,
-        })))
+        }))
     }
 }

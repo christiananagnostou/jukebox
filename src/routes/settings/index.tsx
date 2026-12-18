@@ -30,7 +30,7 @@ const destinations = [
   { icon: 'import', label: 'Import music', href: '/import/', detail: 'Watch a folder or add individual audio files' },
   {
     icon: 'remote',
-    label: 'Remote listening',
+    label: 'Playback devices',
     href: '/remote/',
     detail: 'Pair an iPhone and move Jellyfin playback between devices',
   },

@@ -22,6 +22,7 @@ import {
   type PlaybackSelection,
   type PlaybackSnapshot,
 } from '~/services/playback-client'
+import { bindPlaybackDevices, sendPhoneCommand, type DeviceOutput } from '~/services/playback-devices'
 import { healthFailure, metadataFailure, PlaybackFailure, type PlaybackReason } from '~/services/playback-issue'
 import { PlaybackMetadata, REMOTE_PLAYBACK_BATCH_SIZE } from '~/services/playback-metadata'
 import {
@@ -51,7 +52,10 @@ type PlaybackClientEvent =
   | 'ready'
   | 'source_authorization_failed'
 
-type PlaybackStore = Pick<Store, 'playback'>
+type PlaybackStore = Pick<Store, 'playback'> & {
+  readonly output?: DeviceOutput
+  readonly activeView?: Store['playback']
+}
 type QueueIdFactory = () => string
 type SourceResolver = (song: Song) => Promise<string>
 interface PlaybackInput {
@@ -535,7 +539,9 @@ export function createPlaybackController(
       } else {
         transport.currentTime = position
       }
-      if ((await playMedia(signal)) && !signal.aborted) {
+      const holding = command.type === 'receiveTransfer' && command.paused
+      if (holding) transport.pause()
+      if ((holding || (await playMedia(signal))) && !signal.aborted) {
         const committed = await bridge.dispatch(
           snapshot.transitionPending ? { type: 'commitTransition' } : { type: 'play' }
         )
@@ -898,14 +904,29 @@ export function createPlaybackController(
     }
   }
 
+  const selectedOutput = () => store.output?.selected ?? null
+
   const startSelection = (
     prepare: (signal: AbortSignal) => PlaybackInput | undefined | Promise<PlaybackInput | undefined>
   ) =>
     withIntent(async (signal) => {
       clearIssue()
       const generation = remoteGeneration
+      const output = selectedOutput()
       const selection = await prepare(signal)
-      if (!selection || signal.aborted) return
+      if (!selection || signal.aborted || output !== selectedOutput()) return
+      if (output) {
+        const trackIds = selection.trackIds.slice(selection.index)
+        const boundary = trackIds.findIndex((id) => !parseJellyfinId(id))
+        if (boundary === 0) {
+          if (store.activeView) store.activeView.error = 'Choose this computer to play local tracks.'
+          return
+        }
+        return sendPhoneCommand(store, {
+          action: 'playItems',
+          trackIds: boundary < 0 ? trackIds : trackIds.slice(0, boundary),
+        })
+      }
       const { song } = selection
       const lostAuthorization = () => generation !== remoteGeneration && Boolean(parseJellyfinId(song.id))
       if (lostAuthorization()) return
@@ -914,7 +935,7 @@ export function createPlaybackController(
         url = loadedMedia?.id === song.id ? loadedMedia.url : await waitForIntent(resolveSource(song), signal)
         if (!url && !signal.aborted) throw new PlaybackFailure('playback')
       } catch (error) {
-        if (signal.aborted) return
+        if (signal.aborted || output !== selectedOutput()) return
         recordPlaybackClientEvent('source_authorization_failed')
         failTrack(
           song.id,
@@ -924,7 +945,7 @@ export function createPlaybackController(
         )
         throw new ReportedPlaybackFailure(error)
       }
-      if (signal.aborted || !url || lostAuthorization()) return
+      if (signal.aborted || !url || lostAuthorization() || output !== selectedOutput()) return
       await runTransition(
         {
           type: 'replaceContext',
@@ -956,7 +977,7 @@ export function createPlaybackController(
 
   const playSong = (song: Song, index: number, source?: PlaybackSource) =>
     startSelection(() => {
-      const context = store.playback.context
+      const context = (store.activeView ?? store.playback).context
       if (context[index]?.id !== song.id) return { song, songs: [song], index: 0, trackIds: [song.id], source }
       const existingPlan = continuation && continuationAuthorized(continuation) ? continuation.plan : undefined
       return {
@@ -971,7 +992,7 @@ export function createPlaybackController(
 
   const playContextTrack = (index: number) =>
     startSelection(async (signal) => {
-      const context = store.playback.context
+      const context = (store.activeView ?? store.playback).context
       const track = context[index]
       if (!track) return undefined
       const source = store.playback.source
@@ -1077,6 +1098,31 @@ export function createPlaybackController(
       signal.throwIfAborted()
       const failed = () => new Error('Playback changed during transfer')
       if (disposed || intent || transition.state !== 'idle') throw failed()
+      if (action.type === 'deviceQueue') {
+        await dispatchQueueEdit(action)
+        return mirroredSnapshot?.positionMs ?? 0
+      }
+      if (action.type === 'control') {
+        const command: PlaybackCommand =
+          action.action === 'playEntry'
+            ? { type: 'skipTo', generation: action.generation, steps: action.steps ?? 0 }
+            : action.action === 'seek'
+              ? { type: 'seek', positionMs: action.positionMs ?? 0 }
+              : { type: action.action }
+        await withIntent(async (local) => {
+          const combined = AbortSignal.any([signal, local])
+          await runTransition(command, combined)
+          if (combined.aborted) throw failed()
+        })
+        if (
+          !mirroredSnapshot?.current ||
+          mirroredSnapshot.error ||
+          store.playback.issue ||
+          store.playback.error === SEEK_ERROR_MESSAGE
+        )
+          throw failed()
+        return mirroredSnapshot.positionMs
+      }
       if (action.type === 'releaseTransfer') {
         const current = mirroredSnapshot
         if (!current || current.current?.trackId !== action.trackId) throw failed()
@@ -1122,11 +1168,11 @@ export function createPlaybackController(
       if (
         mirroredSnapshot?.context.epoch === epoch ||
         mirroredSnapshot?.current?.trackId !== trackId ||
-        mirroredSnapshot.status !== 'playing' ||
+        mirroredSnapshot.status !== (action.paused ? 'paused' : 'playing') ||
         !isCommittedMedia()
       )
         throw failed()
-      return milliseconds(transport.currentTime)
+      return action.paused ? action.positionMs : milliseconds(transport.currentTime)
     },
     clearUpcoming: async () => {
       await waitForTransition()
@@ -1151,8 +1197,10 @@ export function createPlaybackController(
       intent?.abort()
     },
     enqueueSong: async (song) => {
-      await waitForTransition()
       const songs = Array.isArray(song) ? song : [song]
+      if (store.output?.selected)
+        return sendPhoneCommand(store, { action: 'append', trackIds: songs.map((track) => track.id) })
+      await waitForTransition()
       if (!songs.length) return
       const entries = songs.map(({ id }) => ({ entryId: createQueueId(), trackId: id }))
       metadata.remember(songs)
@@ -1225,6 +1273,7 @@ export function createPlaybackController(
       await dispatchQueueEdit({ type: 'moveQueueEntry', entryId, beforeEntryId })
     },
     nextSong: () => {
+      if (store.output?.selected) return sendPhoneCommand(store, { action: 'next' })
       return !store.playback.current && store.playback.context.length
         ? playContextTrack(0)
         : playByTransport({ type: 'next' })
@@ -1244,6 +1293,7 @@ export function createPlaybackController(
       }
     },
     pauseSong: async () => {
+      if (store.output?.selected) return sendPhoneCommand(store, { action: 'pause' })
       intent?.abort()
       await waitForTransition()
       transport.pause()
@@ -1254,12 +1304,14 @@ export function createPlaybackController(
     playSong,
     playTracks,
     prevSong: () => {
+      if (store.output?.selected) return sendPhoneCommand(store, { action: 'previous' })
       const lastIndex = store.playback.context.length - 1
       return !store.playback.current && lastIndex >= 0
         ? playContextTrack(lastIndex)
         : playByTransport({ type: 'previous' })
     },
-    resumeSong: () => playByTransport({ type: 'play' }),
+    resumeSong: () =>
+      store.output?.selected ? sendPhoneCommand(store, { action: 'play' }) : playByTransport({ type: 'play' }),
     retryPlayback: async () => {
       if (store.playback.issue?.reason === 'unreachable') void jellyfinHealth.check(true)
       await retryFailed?.().catch(() => undefined)
@@ -1304,6 +1356,8 @@ export function createPlaybackController(
     },
     seekSong: async (positionSeconds) => {
       if (!Number.isFinite(positionSeconds)) return
+      if (store.output?.selected)
+        return sendPhoneCommand(store, { action: 'seek', positionMs: milliseconds(positionSeconds) })
       const current = mirroredSnapshot?.current
       const epoch = mirroredSnapshot?.context.epoch
       const request = ++seekRequest
@@ -1509,8 +1563,19 @@ export function useAudioPlayer(store: Store) {
       store.equalizer.preset = 'off'
     }
     transport.equalizer.setPreset(store.equalizer.preset)
+    // Keep the decoder, persistence and media clock bound to this computer.
+    // Only the visible player changes when an iPhone becomes the output.
+    const local = {
+      playback: store.playback,
+      get output() {
+        return store.devices?.output
+      },
+      get activeView() {
+        return store.playback
+      },
+    }
     const playbackController = createPlaybackController(
-      store,
+      local,
       transport,
       authorizePlaybackSource,
       new NativePlaybackBridge()
@@ -1518,8 +1583,10 @@ export function useAudioPlayer(store: Store) {
     let disposed = false
     let unbindEvents = () => {}
     let unbindCompanion = () => {}
+    let devices: ReturnType<typeof bindPlaybackDevices> | undefined
     let unbindMediaActions = () => {}
     const unbindJellyfin = subscribeJellyfinSession((event) => {
+      devices?.sessionChanged(event)
       if (event === 'settled') playbackController.refreshVisibleMetadata()
       else playbackController.invalidateRemoteMetadata(event === 'expired')
     })
@@ -1532,7 +1599,8 @@ export function useAudioPlayer(store: Store) {
       .initialize()
       .then(() => {
         if (disposed) return
-        unbindEvents = bindPlaybackEvents(store, transport, playbackController)
+        unbindEvents = bindPlaybackEvents(local, transport, playbackController)
+        devices = bindPlaybackDevices(store, local.playback)
         unbindCompanion = bindCompanionAudio(playbackController.transfer)
         if ('mediaSession' in navigator) {
           unbindMediaActions = bindPlaybackMediaActions(navigator.mediaSession, {
@@ -1560,6 +1628,7 @@ export function useAudioPlayer(store: Store) {
       playbackController.dispose()
       controller.value = undefined
       unbindEvents()
+      devices?.dispose()
       unbindCompanion()
       unbindMediaActions()
       unbindJellyfin()

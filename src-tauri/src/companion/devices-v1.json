@@ -1,0 +1,135 @@
+{
+  "pair": {
+    "deviceName": "iPhone",
+    "controls": true,
+    "userId": "22222222222222222222222222222222",
+    "serverId": "11111111111111111111111111111111"
+  },
+  "playback": {
+    "sessionId": "session-1",
+    "revision": 7,
+    "status": "playing",
+    "positionMs": 102000,
+    "current": {
+      "entryId": "context-7-1",
+      "title": "Night Ferry",
+      "artist": "Mira Sol",
+      "durationMs": 246000,
+      "source": {
+        "kind": "jellyfin",
+        "serverId": "11111111111111111111111111111111",
+        "userId": "22222222222222222222222222222222",
+        "itemId": "33333333333333333333333333333333"
+      }
+    },
+    "upNext": [
+      {
+        "entryId": "manual-1",
+        "title": "Pale Blue",
+        "artist": "June North",
+        "durationMs": 197000,
+        "source": {
+          "kind": "jellyfin",
+          "serverId": "11111111111111111111111111111111",
+          "userId": "22222222222222222222222222222222",
+          "itemId": "44444444444444444444444444444444"
+        }
+      },
+      {
+        "entryId": "context-7-2",
+        "title": "Night Ferry",
+        "artist": "Mira Sol",
+        "durationMs": 246000,
+        "source": {
+          "kind": "jellyfin",
+          "serverId": "11111111111111111111111111111111",
+          "userId": "22222222222222222222222222222222",
+          "itemId": "33333333333333333333333333333333"
+        }
+      }
+    ],
+    "hasMore": false,
+    "transfer": {
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "serverId": "11111111111111111111111111111111",
+      "userId": "22222222222222222222222222222222"
+    },
+    "controls": true,
+    "output": "desktop"
+  },
+  "next": {
+    "requestId": "d88927be-6788-4f05-93a6-bad1f8bc1cfa",
+    "sessionId": "session-1",
+    "revision": 7,
+    "generation": 9,
+    "action": "next",
+    "entryId": "context-7-1"
+  },
+  "seek": {
+    "requestId": "d88927be-6788-4f05-93a6-bad1f8bc1cfa",
+    "sessionId": "session-1",
+    "revision": 7,
+    "generation": 9,
+    "action": "seek",
+    "positionMs": 74000
+  },
+  "playEntry": {
+    "requestId": "d88927be-6788-4f05-93a6-bad1f8bc1cfa",
+    "sessionId": "session-1",
+    "revision": 7,
+    "generation": 9,
+    "action": "playEntry",
+    "entryId": "context-7-2"
+  },
+  "playItems": {
+    "requestId": "d88927be-6788-4f05-93a6-bad1f8bc1cfa",
+    "sessionId": "session-1",
+    "revision": 7,
+    "generation": 9,
+    "action": "playItems",
+    "itemIds": [
+      "33333333333333333333333333333333",
+      "44444444444444444444444444444444",
+      "33333333333333333333333333333333"
+    ]
+  },
+  "presence": {
+    "userId": "22222222222222222222222222222222",
+    "serverId": "11111111111111111111111111111111",
+    "status": "paused",
+    "phoneState": "phone-2",
+    "output": "desktop",
+    "positionMs": 102000,
+    "title": "Night Ferry",
+    "artist": "Mira Sol",
+    "durationMs": 246000,
+    "itemId": "33333333333333333333333333333333",
+    "nextItemIds": ["44444444444444444444444444444444", "33333333333333333333333333333333"],
+    "hasMore": false
+  },
+  "presenceReply": {
+    "output": "desktop",
+    "request": {
+      "requestId": "d88927be-6788-4f05-93a6-bad1f8bc1cfa",
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "phoneState": "phone-2",
+      "direction": "toPhone"
+    }
+  },
+  "phoneCommand": {
+    "output": "phone",
+    "request": {
+      "requestId": "d88927be-6788-4f05-93a6-bad1f8bc1cfa",
+      "sessionId": "session-1",
+      "revision": 7,
+      "generation": 9,
+      "phoneState": "phone-2",
+      "direction": "command",
+      "action": "pause"
+    }
+  }
+}

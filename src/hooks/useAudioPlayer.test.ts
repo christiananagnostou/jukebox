@@ -603,6 +603,23 @@ describe('native-backed playback controller', () => {
     }
   })
 
+  it('keeps a selection through device discovery but cancels it when output changes', async () => {
+    for (const selected of [null, 'phone']) {
+      const store: ReturnType<typeof playbackStore> & { output?: { selected: string | null } } = playbackStore()
+      const { controller, transport } = setup(store)
+      await controller.initialize()
+      const gate = deferred()
+      const pending = controller.playSelection(async () => {
+        await gate.promise
+        return { songs: [song('queued')], index: 0 }
+      })
+      store.output = { selected }
+      gate.resolve()
+      await pending
+      expect(transport.playCalls).toBe(selected ? 0 : 1)
+    }
+  })
+
   it('keeps rapid track choices responsive and applies the latest queued selection', async () => {
     const first = song('first')
     const second = song('second')

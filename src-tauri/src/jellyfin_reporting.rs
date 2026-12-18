@@ -220,12 +220,6 @@ impl Target {
     }
 }
 
-pub(crate) struct SharedTrack {
-    pub metadata: Arc<MusicItem>,
-    pub identity: Option<(String, String, String)>,
-    pub cancelled: tokio_util::sync::CancellationToken,
-}
-
 pub(crate) struct TransferAccount {
     pub key: String,
     pub server_id: String,
@@ -235,6 +229,50 @@ pub(crate) struct TransferAccount {
 }
 
 impl TransferAccount {
+    pub async fn send_pair_challenge(&self, id: &str, invite: &str, nonce: &str) -> Option<()> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Peer {
+            id: String,
+            user_id: Option<String>,
+            client: Option<String>,
+        }
+        let session = &self.session;
+        let super::AccountVerification::Verified(owner) = session.verify_account().await.ok()?
+        else {
+            return None;
+        };
+        if owner.server_id.replace('-', "").to_ascii_lowercase() != self.server_id {
+            return None;
+        }
+        let sessions: Vec<Peer> = super::bounded_json(
+            session
+                .request("Sessions")
+                .ok()?
+                .query(&[("activeWithinSeconds", "120")]),
+            2 * 1024 * 1024,
+        )
+        .await
+        .ok()?;
+        let peer = sessions.iter().find(|p| p.id.eq_ignore_ascii_case(id))?;
+        if peer.client.as_deref() != Some("Jukebox iOS")
+            || peer
+                .user_id
+                .as_ref()
+                .is_none_or(|user| user.replace('-', "").to_ascii_lowercase() != self.user_id)
+        {
+            return None;
+        }
+        let request = session
+            .request_with_method(reqwest::Method::POST, &format!("Sessions/{id}/Command"))
+            .ok()?
+            .json(&serde_json::json!({
+                "Name": "DisplayMessage",
+                "Arguments": {"JukeboxInvite": invite, "JukeboxPair": nonce}
+            }));
+        super::checked(request.send().await).await.ok()?;
+        Some(())
+    }
     pub fn item_id<'a>(&self, id: &'a str) -> Option<&'a str> {
         self.session.parse_identity(id).ok().map(|(_, item)| item)
     }
@@ -242,18 +280,18 @@ impl TransferAccount {
     // Resolve raw IDs against this account's actual music roots. Never accept
     // a URL, library, or a desktop identifier supplied by the other device.
     pub async fn resolve(&self, ids: &[&str]) -> Option<(Vec<String>, u64)> {
+        let tracks = self.tracks(ids).await?;
+        let duration = tracks.first()?.audio.as_ref()?.duration_ms;
+        Some((tracks.iter().map(|t| t.id.clone()).collect(), duration))
+    }
+
+    pub async fn tracks(&self, ids: &[&str]) -> Option<Vec<Arc<MusicItem>>> {
         let session = &self.session;
         let mut found = std::collections::HashMap::new();
         if let Ok(streams) = session.desktop_streams.0.lock() {
             for stream in streams.iter() {
                 if let Some(item) = self.item_id(&stream.id) {
-                    found.insert(
-                        item.to_owned(),
-                        (
-                            stream.id.clone(),
-                            stream.metadata.audio.as_ref().map_or(0, |a| a.duration_ms),
-                        ),
-                    );
+                    found.insert(item.to_owned(), stream.metadata.clone());
                 }
             }
         }
@@ -271,19 +309,16 @@ impl TransferAccount {
             .await
             .ok()?;
             for (root, item) in tracks {
-                let track_id = session.identity(&root, &item.id);
                 found.insert(
-                    item.id,
-                    (track_id, item.run_time_ticks.unwrap_or_default() / 10_000),
+                    item.id.clone(),
+                    Arc::new(super::music_item(session, &root, "tracks", item)),
                 );
             }
         }
-        let duration = found.get(*ids.first()?)?.1;
-        let order = ids
-            .iter()
-            .map(|id| Some(found.get(*id)?.0.clone()))
-            .collect::<Option<Vec<_>>>()?;
-        Some((order, duration))
+        if self.grant.is_cancelled() {
+            return None;
+        }
+        ids.iter().map(|id| found.get(*id).cloned()).collect()
     }
 }
 
@@ -293,18 +328,19 @@ impl JellyfinState {
         let super::AccountIdentity::Verified(account) = &session.identity else {
             return None;
         };
-        let grant = session.phone_access.clone()?;
+        // Per-device authorization is checked against the binding by Companion.
+        let grant = session.cancel.clone();
         if grant.is_cancelled() {
             return None;
         }
         // Restoring this sign-in keeps the grant. Reconnecting, even as the
         // same user, issues a new namespace and requires fresh phone consent.
         use sha2::{Digest, Sha256};
-        let binding = Sha256::digest(format!("{}:{}", account.key, session.namespace));
+        let binding = Sha256::digest(format!("devices:{}:{}", account.key, session.namespace));
         Some(TransferAccount {
             key: hex::encode(&binding[..16]),
-            server_id: account.server_id.clone(),
-            user_id: session.user.clone(),
+            server_id: account.server_id.replace('-', "").to_ascii_lowercase(),
+            user_id: session.user.replace('-', "").to_ascii_lowercase(),
             grant,
             session,
         })
@@ -312,37 +348,30 @@ impl JellyfinState {
 
     // Polling the companion must never trigger sign-in, a catalog refresh or a
     // request to Jellyfin. Only use authorized streams or a currently leased index.
-    pub(crate) async fn shared_track(&self, id: &str) -> Option<SharedTrack> {
-        let session = self.connection.try_read().ok()?.session.as_ref()?.clone();
-        let grant = session.phone_access.clone()?;
+    pub(crate) async fn shared_track(
+        &self,
+        id: &str,
+        account: &TransferAccount,
+    ) -> Option<Arc<MusicItem>> {
+        let session = &account.session;
         let (library, item) = session.parse_identity(id).ok()?;
         let canonical = session.identity(library, item);
         let metadata = if let Some(stream) = session.desktop_streams.get(id) {
             stream.metadata
         } else {
             let catalog = self.catalog.as_ref()?;
-            Self::require_catalog_lease(&session, library).await.ok()?;
+            Self::require_catalog_lease(session, library).await.ok()?;
             let value = catalog
                 .item(&session.source_id(library), &canonical, "tracks")
                 .await
                 .ok()??;
-            Self::require_catalog_lease(&session, library).await.ok()?;
+            Self::require_catalog_lease(session, library).await.ok()?;
             Arc::new(value)
         };
-        if metadata.id != canonical || grant.is_cancelled() {
+        if metadata.id != canonical || account.grant.is_cancelled() {
             return None;
         }
-        let identity = match session.identity {
-            super::AccountIdentity::Verified(account) => {
-                Some((account.server_id, session.user, item.to_owned()))
-            }
-            super::AccountIdentity::Legacy(_) => None,
-        };
-        Some(SharedTrack {
-            metadata,
-            identity,
-            cancelled: grant,
-        })
+        Some(metadata)
     }
 }
 
