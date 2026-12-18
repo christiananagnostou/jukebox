@@ -1605,7 +1605,6 @@ select.app-form-control {
 .workspace-link:focus-visible,
 .workspace-secondary-action:focus-visible,
 .workspace-primary-action:focus-visible,
-.workspace-collection button:focus-visible,
 .import-errors summary:focus-visible {
   outline: 2px solid var(--workspace-focus-ring);
   outline-offset: 2px;
@@ -1613,8 +1612,7 @@ select.app-form-control {
 
 .workspace-link:disabled,
 .workspace-secondary-action:disabled,
-.workspace-primary-action:disabled,
-.workspace-collection button:disabled {
+.workspace-primary-action:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
@@ -1642,49 +1640,10 @@ select.app-form-control {
   line-height: 1.5;
 }
 
-.workspace-collection-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-  margin-top: 1rem;
-}
-
-.workspace-collection {
-  min-width: 0;
-  border: 1px solid var(--workspace-border);
-  background: var(--workspace-panel-strong);
-}
-
-.workspace-collection > header {
-  display: flex;
-  min-height: 64px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.75rem;
-  border-bottom: 1px solid var(--workspace-border);
-}
-
-.workspace-collection h2 {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  line-height: 1.35;
-}
-
-.workspace-collection header p,
-.workspace-collection-empty,
 .import-errors {
   color: var(--workspace-text-muted);
   font-size: 0.6875rem;
   line-height: 1.45;
-}
-
-.workspace-collection .songs-table {
-  height: 100%;
-}
-
-.workspace-collection-empty {
-  min-height: 120px;
-  padding: 1rem;
 }
 
 .import-status,

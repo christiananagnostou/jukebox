@@ -1,6 +1,15 @@
+import { convertFileSrc } from '@tauri-apps/api/core'
+
 import { invoke } from '~/services/native-command'
 
-import type { GroupPage, GroupView, GroupWindow } from './catalog-groups'
+import type { GroupAlbum, GroupPage, GroupView, GroupWindow } from './catalog-groups'
+
+export function albumCover(album: GroupAlbum) {
+  if (!album.cover) return
+  return album.copies[0]?.sourceId === 'local' && !album.cover.startsWith('http')
+    ? convertFileSrc(album.cover)
+    : album.cover
+}
 
 interface SearchWindow {
   key: string

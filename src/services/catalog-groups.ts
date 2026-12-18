@@ -52,10 +52,25 @@ export interface GroupHeading {
 
 export type GroupItem = GroupArtist | GroupAlbum | GroupTrack
 
+export type ListenShelf = 'shuffle' | 'rediscover' | 'barelyPlayed' | 'unplayed'
+export type ListenStation = 'favorites' | 'familiar' | 'blend' | 'deepCuts' | 'unplayed'
+export type ListenQuery =
+  | { kind: 'crate'; shelf: ListenShelf; seed: number }
+  | { kind: 'radio'; station: ListenStation; seed: number }
+  | { kind: 'rewind'; session?: number }
+
+export interface ListenSession {
+  id: number
+  startedAt: string
+  listenedMs: number
+  count: number
+}
+
 export interface GroupQuery extends Pick<TrackQueryScope, 'sort' | 'direction' | 'q'> {
   sourceIds: string[]
   view: GroupView
   collection?: GroupCollection
+  listen?: ListenQuery
   collapse: boolean
 }
 
@@ -69,6 +84,7 @@ export interface GroupPage {
   sourceUnavailable: boolean
   collapse: boolean
   collection: GroupHeading | null
+  sessions?: ListenSession[]
 }
 
 export function groupSong(item: GroupTrack): Song {

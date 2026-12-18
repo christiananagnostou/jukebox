@@ -1,13 +1,20 @@
 import { $, component$, useComputed$, useContext, useSignal } from '@builder.io/qwik'
-import type { QRL } from '@builder.io/qwik'
+import type { QRL, Signal } from '@builder.io/qwik'
 import { convertFileSrc } from '@tauri-apps/api/core'
 
 import type { Song } from '~/App'
+import { EmptyState } from '~/components/Shared/EmptyState'
 import { PageToolbar } from '~/components/Shared/PageToolbar'
 import { useCatalogCursor } from '~/hooks/useCatalogCursor'
 import { useGroupedCatalog } from '~/hooks/useGroupedCatalog'
 import { StoreActionsContext, StoreContext } from '~/routes/layout'
-import { groupSong, type CatalogCopy, type GroupCollection, type GroupTrack } from '~/services/catalog-groups'
+import {
+  groupSong,
+  type CatalogCopy,
+  type GroupCollection,
+  type GroupTrack,
+  type ListenQuery,
+} from '~/services/catalog-groups'
 import { prepareGroupedPlayback } from '~/services/grouped-playback'
 import { jellyfinError, parseJellyfinId } from '~/services/jellyfin'
 import { AGGREGATE_PAGE_SIZE, aggregateItemAt } from '~/services/library-client'
@@ -21,105 +28,89 @@ import { LibraryScopeNotice } from './LibraryScopeNotice'
 import { SongRow } from './SongRow'
 import { SongTable, SONG_ROW_HEIGHT } from './SongTable'
 
-export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
-  (props) => {
+export function useCatalogTracks(props: { collection?: GroupCollection; listen?: Signal<ListenQuery> }) {
+  const store = useContext(StoreContext)
+  const actions = useContext(StoreActionsContext)
+  const actionError = useSignal('')
+  const catalog = useGroupedCatalog({
+    view: 'tracks',
+    get collection() {
+      return props.collection
+    },
+    listen: props.listen,
+  })
+  const { state, query, scope, total: count, loadRange } = catalog
+  const play = $(async (index: number, expectedId?: string, copy?: CatalogCopy) => {
+    const item = aggregateItemAt(state, index)
+    if (item?.kind !== 'tracks' || (expectedId && groupSong(item).id !== expectedId)) return
+    const request = state.metadata?.query ?? query.value
+    const start = Math.floor(index / AGGREGATE_PAGE_SIZE) * AGGREGATE_PAGE_SIZE
+    const items = state.pages[String(start / AGGREGATE_PAGE_SIZE)].filter(
+      (row): row is GroupTrack => row.kind === 'tracks'
+    )
+    const window = { items, revision: state.revision, total: state.total, start, index: index - start, copy }
+    const label =
+      state.metadata?.collection?.name ||
+      (request.listen?.kind === 'radio' ? 'Library radio' : request.listen ? 'Rewind' : 'Library')
+    const kind = request.collection?.kind ?? (request.listen ? 'collection' : 'library')
+    actionError.value = ''
+    try {
+      await actions.playSelection(
+        $((signal: AbortSignal) => prepareGroupedPlayback(request, { kind, label }, signal, window))
+      )
+    } catch (error) {
+      actionError.value = parseJellyfinId(copy?.id ?? groupSong(item).id)
+        ? jellyfinError(error)
+        : 'Could not play this track. Try again.'
+    }
+  })
+
+  const enqueue = $(async (index: number, expectedId?: string) => {
+    const item = aggregateItemAt(state, index)
+    if (item?.kind !== 'tracks') return
+    const song = groupSong(item)
+    if (expectedId && song.id !== expectedId) return
+    actionError.value = ''
+    try {
+      await actions.enqueueSong(song)
+    } catch {
+      actionError.value = 'Could not add this track to the queue.'
+    }
+  })
+  const { cursor, select } = useCatalogCursor(count, scope, play, loadRange, enqueue)
+
+  const rate = $(async (song: Song, rating: Song['favorRating']) => {
+    try {
+      await rateLocalSong(store, song, rating)
+      actionError.value = ''
+    } catch {
+      actionError.value = 'Could not update this favorite rating.'
+    }
+  })
+
+  return { ...catalog, play, enqueue, cursor, select, rate, actionError }
+}
+
+export const CatalogTrackTable = component$<{ tracks: ReturnType<typeof useCatalogTracks>; emptyMessage?: string }>(
+  ({ tracks, emptyMessage }) => {
     const store = useContext(StoreContext)
-    const actions = useContext(StoreActionsContext)
-    const actionError = useSignal('')
-    const album = useComputed$(() => props.collection?.kind === 'album')
     const {
       state,
       sources,
       query,
-      scope,
       total: count,
       reportedCount,
       loadRange,
       refresh,
-    } = useGroupedCatalog({
-      view: 'tracks',
-
-      get collection() {
-        return props.collection
-      },
-    })
-    const headingArtwork = useComputed$(() => {
-      const first = aggregateItemAt(state, 0)
-      if (first?.kind !== 'tracks') return ''
-      const song = groupSong(first)
-      if (!song.visualsPath) return ''
-      return parseJellyfinId(song.id) ? song.visualsPath : convertFileSrc(song.visualsPath)
-    })
-
-    const play = $(async (index: number, expectedId?: string, copy?: CatalogCopy) => {
-      const item = aggregateItemAt(state, index)
-      if (item?.kind !== 'tracks' || (expectedId && groupSong(item).id !== expectedId)) return
-      const request = state.metadata?.query ?? query.value
-      const start = Math.floor(index / AGGREGATE_PAGE_SIZE) * AGGREGATE_PAGE_SIZE
-      const items = state.pages[String(start / AGGREGATE_PAGE_SIZE)].filter(
-        (row): row is GroupTrack => row.kind === 'tracks'
-      )
-      const window = { items, revision: state.revision, total: state.total, start, index: index - start, copy }
-      const label = state.metadata?.collection?.name || 'Library'
-      const kind = request.collection?.kind ?? 'library'
-      actionError.value = ''
-      try {
-        await actions.playSelection(
-          $((signal: AbortSignal) => prepareGroupedPlayback(request, { kind, label }, signal, window))
-        )
-      } catch (error) {
-        actionError.value = parseJellyfinId(copy?.id ?? groupSong(item).id)
-          ? jellyfinError(error)
-          : 'Could not play this track. Try again.'
-      }
-    })
-
-    const enqueue = $(async (index: number, expectedId?: string) => {
-      const item = aggregateItemAt(state, index)
-      if (item?.kind !== 'tracks') return
-      const song = groupSong(item)
-      if (expectedId && song.id !== expectedId) return
-      actionError.value = ''
-      try {
-        await actions.enqueueSong(song)
-      } catch {
-        actionError.value = 'Could not add this track to the queue.'
-      }
-    })
-    const { cursor, select } = useCatalogCursor(count, scope, play, loadRange, enqueue)
-
-    const rate = $(async (song: Song, rating: Song['favorRating']) => {
-      try {
-        await rateLocalSong(store, song, rating)
-        actionError.value = ''
-      } catch {
-        actionError.value = 'Could not update this favorite rating.'
-      }
-    })
-
+      play,
+      enqueue,
+      cursor,
+      select,
+      rate,
+      actionError,
+    } = tracks
     return (
-      <section class={props.collection ? 'songs-library focused-collection' : 'songs-library'}>
-        {props.collection ? (
-          <GroupedCollectionHeader
-            collection={props.collection}
-            state={state}
-            query={query.value}
-            sources={sources.value}
-            artwork={headingArtwork.value}
-            onPlayFromStart$={
-              state.status === 'ready' && !state.metadata?.query.q && aggregateItemAt(state, 0)
-                ? $(() => play(0))
-                : undefined
-            }
-            onView$={props.onView$}
-          />
-        ) : (
-          <PageToolbar
-            title="Songs"
-            items={reportedCount.value !== undefined ? { count: reportedCount.value, unit: 'song' } : undefined}
-          />
-        )}
-        {!props.collection && <LibraryScopeNotice />}
+      <>
         <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
         {actionError.value && (
           <p role="status" class="songs-preference-error">
@@ -127,8 +118,11 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
           </p>
         )}
         <SongTable
-          label={props.collection ? state.metadata?.collection?.name || 'Collection tracks' : 'Music library'}
-          sortable={!album.value}
+          label={
+            state.metadata?.collection?.name ||
+            (query.value.collection ? 'Collection tracks' : query.value.listen ? 'Listen tracks' : 'Music library')
+          }
+          sortable={!query.value.listen && query.value.collection?.kind !== 'album'}
           count={count.value}
           onRangeChange={loadRange}
           scrollToRow={cursor.value}
@@ -136,10 +130,17 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             const row = aggregateItemAt(state, index)
             if (row?.kind !== 'tracks') return <div style={{ ...style, height: `${SONG_ROW_HEIGHT}px` }} />
             const song = groupSong(row)
-            const playing = row.copies.some((copy) => copy.id === store.playback.current?.id)
+            const playback = store.playback
+            const playing =
+              row.copies.some((copy) => copy.id === playback.current?.id) &&
+              (query.value.listen?.kind !== 'rewind' ||
+                playback.currentContextIndex === null ||
+                playback.context.length !== count.value ||
+                playback.source?.label !== 'Rewind' ||
+                playback.currentContextIndex === index)
             return (
               <SongRow
-                key={song.id}
+                key={`${index}:${song.id}`}
                 artistDestination={row.artistId ? { kind: 'artist', group: row.artistId } : undefined}
                 albumDestination={
                   row.albumId ? { kind: 'album', group: row.albumId, copyId: row.albumCopyId ?? undefined } : undefined
@@ -173,8 +174,50 @@ export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?:
             )
           })}
         >
-          {reportedCount.value === 0 && catalogEmptyState(query.value)}
+          {reportedCount.value === 0 &&
+            (emptyMessage ? <EmptyState message={emptyMessage} /> : catalogEmptyState(query.value))}
         </SongTable>
+      </>
+    )
+  }
+)
+
+export const CatalogSongs = component$<{ collection?: GroupCollection; onView$?: QRL<(view: ArtistView) => void> }>(
+  (props) => {
+    const tracks = useCatalogTracks(props)
+    const { state, sources, query, reportedCount, play } = tracks
+    const headingArtwork = useComputed$(() => {
+      const first = aggregateItemAt(state, 0)
+      if (first?.kind !== 'tracks') return ''
+      const song = groupSong(first)
+      if (!song.visualsPath) return ''
+      return parseJellyfinId(song.id) ? song.visualsPath : convertFileSrc(song.visualsPath)
+    })
+
+    return (
+      <section class={props.collection ? 'songs-library focused-collection' : 'songs-library'}>
+        {props.collection ? (
+          <GroupedCollectionHeader
+            collection={props.collection}
+            state={state}
+            query={query.value}
+            sources={sources.value}
+            artwork={headingArtwork.value}
+            onPlayFromStart$={
+              state.status === 'ready' && !state.metadata?.query.q && aggregateItemAt(state, 0)
+                ? $(() => play(0))
+                : undefined
+            }
+            onView$={props.onView$}
+          />
+        ) : (
+          <PageToolbar
+            title="Songs"
+            items={reportedCount.value !== undefined ? { count: reportedCount.value, unit: 'song' } : undefined}
+          />
+        )}
+        {!props.collection && <LibraryScopeNotice />}
+        <CatalogTrackTable tracks={tracks} />
       </section>
     )
   }

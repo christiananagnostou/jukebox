@@ -478,6 +478,19 @@ describe('native-backed playback controller', () => {
     }
   })
 
+  it('queues one Listen selection as one undoable edit, including repeat occurrences', async () => {
+    const { controller, store, bridge } = setup()
+    await controller.initialize()
+    const a = song('a'),
+      b = song('b')
+    await controller.enqueueSong([a, b, a])
+    expect(bridge.commands.filter((command) => command.type === 'enqueue')).toHaveLength(1)
+    expect(store.playback.queue.map((entry) => entry.track.id)).toEqual(['a', 'b', 'a'])
+    expect(new Set(store.playback.queue.map((entry) => entry.entryId)).size).toBe(3)
+    await controller.undoQueueEdit()
+    expect(store.playback.queue).toEqual([])
+  })
+
   it('projects every committed queue occurrence across overlapping adds and duplicate tracks', async () => {
     for (const count of [2, 3, 8]) {
       for (const distinctTracks of [1, 2, count]) {

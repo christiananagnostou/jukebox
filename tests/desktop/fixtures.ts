@@ -648,7 +648,8 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             return { items, total, revision: 1 }
           }
           case 'query_grouped_catalog': {
-            const { sourceIds, view, collection, collapse, q, offset, limit } = args.query as {
+            const { sourceIds, view, collection, collapse, q, offset, limit, listen } = args.query as {
+              listen?: { kind: 'crate' | 'radio' | 'rewind'; session?: number; station?: string; shelf?: string }
               sourceIds: string[]
               view: 'albums' | 'artists' | 'tracks'
               collection?: { kind: 'album' | 'artist'; id: string; copyId?: string }
@@ -685,7 +686,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                   query: {
                     q,
                     offset: 0,
-                    limit: collection ? 12 : 10_000,
+                    limit: collection ? 12 : listen ? 20 : 10_000,
                   },
                 })) as { items: Record<string, unknown>[] })
               : { items: [] }
@@ -695,7 +696,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                     kind: view,
                     search: q,
                     offset: 0,
-                    limit: collection ? 12 : 10_000,
+                    limit: collection ? 12 : listen ? 20 : 10_000,
                     album: collection?.kind === 'album' ? 'ab00' : '',
                   },
                 })) as { items: Record<string, unknown>[] })
@@ -765,6 +766,20 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 ]
               }
             )
+            if (listen) {
+              const page = { revision, indexing: false, collection: null, collapse, sourceUnavailable: false }
+              if (listen.kind === 'rewind') {
+                const sessions = [
+                  { id: 22, startedAt: '2026-10-02T18:15:00Z', listenedMs: 480000, count: 3 },
+                  { id: 11, startedAt: '2026-10-01T18:15:00Z', listenedMs: 120000, count: 1 },
+                ]
+                const history =
+                  listen.session === 11 ? items.slice(0, 1) : items.length > 1 ? [items[1], items[0], items[1]] : []
+                return { ...page, sessions, items: history, total: history.length }
+              }
+              const picked = items.slice(0, listen.kind === 'crate' ? 15 : listen.station === 'favorites' ? 0 : 20)
+              return { ...page, items: picked, total: picked.length }
+            }
             return {
               items: items.slice(offset, offset + limit),
               total: items.length,

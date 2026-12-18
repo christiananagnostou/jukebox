@@ -8,6 +8,7 @@ import {
   useTask$,
   useVisibleTask$,
   type NoSerialize,
+  type Signal,
 } from '@builder.io/qwik'
 
 import type { AggregateCatalogState } from '~/App'
@@ -19,6 +20,8 @@ import type {
   GroupQuery,
   GroupView,
   GroupWindow,
+  ListenQuery,
+  ListenSession,
 } from '~/services/catalog-groups'
 import { queryGroupedCatalog } from '~/services/desktop-catalog-groups'
 import { catalogQuery, OffsetPager } from '~/services/library-client'
@@ -31,6 +34,7 @@ interface PageMetadata {
   collection: GroupHeading | null
   sourceUnavailable: boolean
   query: GroupQuery
+  sessions?: ListenSession[]
 }
 
 export type GroupedCatalogState = AggregateCatalogState<GroupItem, PageMetadata>
@@ -53,7 +57,11 @@ function reportedCatalogCount(
     return 0
 }
 
-export function useGroupedCatalog(options: { view: GroupView; collection?: GroupCollection }) {
+export function useGroupedCatalog(options: {
+  view: GroupView
+  collection?: GroupCollection
+  listen?: Signal<ListenQuery>
+}) {
   const store = useContext(StoreContext)
   const { term } = useLibrarySearch()
   const detailSearch = useSignal('')
@@ -73,13 +81,17 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
   const query = useComputed$<GroupQuery>(() => {
     const view = options.view
     const collection = options.collection
-    const sort = catalogQuery(collection ? detailSearch.value : store.catalogSearch, store.sorting)
+    const listen = options.listen?.value
+    const sort = listen
+      ? catalogQuery('', 'default')
+      : catalogQuery(collection ? detailSearch.value : store.catalogSearch, store.sorting)
     return {
       ...sort,
       direction: view === 'artists' ? (store.sorting === 'artist-desc' ? 'desc' : 'asc') : sort.direction,
       sourceIds: sources.value.map(({ id }) => id),
       view,
       collection,
+      listen,
       collapse: store.settings.collapseDuplicateCopies ?? true,
     }
   })
@@ -113,11 +125,11 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
       const reader = new OffsetPager<GroupItem, GroupWindow, PageMetadata>(state, async (request) => {
         const { offset, limit, ...query } = request
         const version = `${generation}:${store.libraryCatalog.refreshKey}:${store.jellyfinCatalogRefreshKey}`
-        const { collection, sourceUnavailable, ...page } = await queryGroupedCatalog(
+        const { collection, sourceUnavailable, sessions, ...page } = await queryGroupedCatalog(
           { ...query, offset, limit },
           version
         )
-        return { ...page, metadata: { collection, sourceUnavailable, query } }
+        return { ...page, metadata: { collection, sourceUnavailable, sessions, query } }
       })
       pager.value = noSerialize(reader)
       cleanup(() => reader.dispose())
@@ -142,6 +154,7 @@ export function useGroupedCatalog(options: { view: GroupView; collection?: Group
         shown &&
         shown.view === params.view &&
         shown.q === params.q &&
+        (params.listen?.kind === 'rewind' || JSON.stringify(shown.listen) === JSON.stringify(params.listen)) &&
         shown.collapse === params.collapse &&
         JSON.stringify(shown.collection) === JSON.stringify(params.collection) &&
         shown.sourceIds.every((id) => params.sourceIds.includes(id))

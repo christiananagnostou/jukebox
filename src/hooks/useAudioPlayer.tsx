@@ -115,7 +115,7 @@ export interface PlaybackController {
   clearUpcoming(): Promise<void>
   clearPlayback(): Promise<void>
   dispose(): void
-  enqueueSong(song: Song): Promise<void>
+  enqueueSong(song: Song | Song[]): Promise<void>
   handleEnded(): Promise<void>
   handleMediaError(): Promise<void>
   mediaPosition(position: number): number | undefined
@@ -1091,13 +1091,15 @@ export function createPlaybackController(
     },
     enqueueSong: async (song) => {
       await waitForTransition()
-      const entryId = createQueueId()
-      metadata.remember([song])
-      pendingQueueTracks.set(entryId, song.id)
+      const songs = Array.isArray(song) ? song : [song]
+      if (!songs.length) return
+      const entries = songs.map(({ id }) => ({ entryId: createQueueId(), trackId: id }))
+      metadata.remember(songs)
+      for (const entry of entries) pendingQueueTracks.set(entry.entryId, entry.trackId)
       try {
-        await dispatchQueueEdit({ type: 'enqueue', entries: [{ entryId, trackId: song.id }] })
+        await dispatchQueueEdit({ type: 'enqueue', entries })
       } finally {
-        pendingQueueTracks.delete(entryId)
+        for (const entry of entries) pendingQueueTracks.delete(entry.entryId)
       }
     },
     mediaPosition: (position) => {
@@ -1414,7 +1416,7 @@ export function useAudioPlayer(store: Store) {
   const retryPlayback = $(async () => controller.value?.retryPlayback())
   const nextSong = $(async () => controller.value?.nextSong().catch(propagatePreparationError))
   const prevSong = $(async () => controller.value?.prevSong().catch(propagatePreparationError))
-  const enqueueSong = $(async (song: Song) => controller.value?.enqueueSong(song))
+  const enqueueSong = $(async (song: Song | Song[]) => controller.value?.enqueueSong(song))
   const removeQueuedSong = $(async (entryId: string) => controller.value?.removeQueuedSong(entryId))
   const moveQueuedSong = $(async (entryId: string, beforeEntryId?: string | null) =>
     controller.value?.moveQueuedSong(entryId, beforeEntryId)

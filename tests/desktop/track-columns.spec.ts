@@ -118,7 +118,7 @@ test('scrolling a virtual row out of view dismisses its queue action', async ({ 
   ).toHaveLength(0)
 })
 
-test('applies one layout to albums, artist tracks, Jellyfin, every playlist type and simultaneous Listen tables', async ({
+test('applies one layout to albums, artist tracks, Jellyfin, every playlist type and all three Listen views', async ({
   page,
 }) => {
   await mockDesktop(page, {
@@ -203,16 +203,16 @@ test('applies one layout to albums, artist tracks, Jellyfin, every playlist type
     }
   }
   await browse('Listen')
-  const recent = main.getByRole('table', { name: 'Recently Played', exact: true })
-  const most = main.getByRole('table', { name: 'Most Played', exact: true })
-  const never = main.getByRole('table', { name: 'Never Played', exact: true })
-  await check(recent)
-  await expect(recent.getByRole('columnheader', { name: 'Play history' })).toHaveCount(1)
-  await expect(most.getByRole('columnheader', { name: 'Play history' })).toHaveCount(1)
-  await expect(never.getByRole('columnheader', { name: 'Play history' })).toHaveCount(0)
-  await edit(recent).click()
-  await recent.getByRole('checkbox', { name: 'Album', exact: true }).check()
+  await expect(main.getByRole('button', { name: 'Play album' })).toBeEnabled()
+  await check(table)
+  await main.getByRole('link', { name: 'Radio' }).click()
+  await expect(main.getByRole('button', { name: 'Play mix' })).toBeEnabled()
+  await check(table)
+  await edit(table).click()
+  await table.getByRole('checkbox', { name: 'Album', exact: true }).check()
   await page.keyboard.press('Escape')
-  await expect(most.getByRole('columnheader', { name: 'Album', exact: true })).toHaveCount(1)
-  await aligned(most)
+  await main.getByRole('link', { name: 'Rewind' }).click()
+  await expect(main.getByRole('button', { name: 'Replay', exact: true })).toBeEnabled()
+  await expect(table.getByRole('columnheader', { name: 'Album', exact: true })).toHaveCount(1)
+  await aligned(table)
 })
