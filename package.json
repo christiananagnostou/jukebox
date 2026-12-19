@@ -31,7 +31,7 @@
     "@playwright/test": "^1.66.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@tauri-apps/cli": "^2.13.1",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "happy-dom": "^21.0.4",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",
