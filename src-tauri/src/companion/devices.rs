@@ -1,8 +1,9 @@
 //! Only the foreground phone may accept a selection, and only for its current session.
+use super::commands::Action;
 use super::*;
+use crate::playback::PlaybackStatus;
 use crate::{music_source::valid_provider_id, playback::MAX_CONTEXT_TRACKS};
 use axum::extract::Query;
-use sha2::Digest;
 use std::collections::HashMap;
 
 const ONLINE: Duration = Duration::from_secs(10);
@@ -17,7 +18,7 @@ pub(crate) fn routes() -> Router<Companion> {
         )
         .route(
             "/api/v1/playback/command",
-            post(command).layer(DefaultBodyLimit::max(512 * 1024)),
+            post(super::commands::command).layer(DefaultBodyLimit::max(512 * 1024)),
         )
 }
 
@@ -46,248 +47,6 @@ async fn queue(
         return Err(STALE);
     }
     Ok(Json(page))
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Debug)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Action {
-    Play,
-    Pause,
-    Next,
-    Previous,
-    Seek,
-    PlayEntry,
-    PlayItems,
-    PlayNext,
-    Append,
-}
-impl Action {
-    fn uses_items(self) -> bool {
-        matches!(self, Self::PlayItems | Self::PlayNext | Self::Append)
-    }
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Command {
-    request_id: String,
-    session_id: String,
-    revision: u64,
-    generation: u64,
-    entry_id: Option<String>,
-    action: Action,
-    position_ms: Option<u64>,
-    item_ids: Option<Vec<String>>,
-}
-
-struct Applied {
-    device: String,
-    digest: [u8; 32],
-    id: String,
-    result: Result<()>,
-    expires: Instant,
-}
-
-impl Companion {
-    fn check_selection(&self, command: &Command) -> Result<Option<String>> {
-        let (revision, generation, current) = self.playback.transfer_stamp().ok_or(STALE)?;
-        if command.session_id != self.session_id
-            || revision != command.revision
-            || generation != command.generation
-        {
-            return Err(STALE);
-        }
-        Ok(current)
-    }
-
-    async fn control_action(
-        &self,
-        account: &TransferAccount,
-        command: &Command,
-    ) -> Result<AudioAction> {
-        let current = self.check_selection(command)?;
-        let generation = command.generation;
-        let duration = if let Some(id) = &current {
-            let track = self
-                .jellyfin
-                .shared_track(id, account)
-                .await
-                .ok_or(DENIED)?;
-            track.audio.as_ref().map_or(0, |audio| audio.duration_ms)
-        } else {
-            0
-        };
-        if command.action.uses_items() != command.item_ids.is_some()
-            || (command.action == Action::Seek) != command.position_ms.is_some()
-        {
-            return Err(UNPLAYABLE);
-        }
-        if command.action != Action::PlayEntry
-            && command.entry_id.as_ref().is_some_and(|id| {
-                self.playback
-                    .preview(&self.session_id)
-                    .is_none_or(|p| &p.entries[0].0 != id)
-            })
-        {
-            return Err(STALE);
-        }
-        if let Some(ids) = &command.item_ids {
-            if ids.is_empty()
-                || ids.len() > MAX_CONTEXT_TRACKS
-                || ids.iter().any(|i| !valid_provider_id(i))
-            {
-                return Err(UNPLAYABLE);
-            }
-            let raw = ids.iter().map(String::as_str).collect::<Vec<_>>();
-            let (track_ids, duration_ms) = tokio::select! {
-                _=account.grant.cancelled()=>return Err(DENIED),
-                resolved=tokio::time::timeout(Duration::from_secs(8),account.resolve(&raw))=>resolved.ok().flatten().ok_or(UNPLAYABLE)?,
-            };
-            if command.action != Action::PlayItems {
-                if current.is_none() {
-                    return Err(STALE);
-                }
-                return Ok(AudioAction::DeviceQueue {
-                    generation,
-                    track_ids,
-                    batch: random_hex::<16>().map_err(|_| UNPLAYABLE)?,
-                    play_next: command.action == Action::PlayNext,
-                });
-            }
-            if duration_ms == 0 {
-                return Err(UNPLAYABLE);
-            }
-            return Ok(AudioAction::ReceiveTransfer {
-                generation,
-                track_ids,
-                position_ms: 0,
-                duration_ms,
-                paused: false,
-            });
-        }
-        let current = current.ok_or(STALE)?;
-        if command.action == Action::Pause {
-            return Ok(AudioAction::ReleaseTransfer {
-                generation,
-                track_id: current,
-            });
-        }
-        let mut steps = None;
-        if command.action == Action::PlayEntry {
-            let target = command.entry_id.as_deref().ok_or(UNPLAYABLE)?;
-            let list = self
-                .playback
-                .preview_limit(&self.session_id, MAX_CONTEXT_TRACKS + 1)
-                .ok_or(STALE)?;
-            let index = list
-                .entries
-                .iter()
-                .position(|(key, _)| key == target)
-                .filter(|&i| i > 0)
-                .ok_or(STALE)?;
-            if list.entries[1..=index]
-                .iter()
-                .any(|(_, id)| account.item_id(id).is_none())
-            {
-                return Err(DENIED);
-            }
-            steps = Some(index);
-        } else {
-            let preview = self.playback.preview(&self.session_id).ok_or(STALE)?;
-            let target = match command.action {
-                Action::Next => preview
-                    .entries
-                    .get(1)
-                    .map(|e| e.1.clone())
-                    .ok_or(UNPLAYABLE)?,
-                Action::Previous => self.playback.previous_track().ok_or(STALE)?,
-                _ => current,
-            };
-            if account.item_id(&target).is_none() {
-                return Err(DENIED);
-            }
-            if command.position_ms.is_some_and(|ms| {
-                ms >= if preview.duration_ms > 0 {
-                    preview.duration_ms
-                } else {
-                    duration
-                }
-            }) {
-                return Err(UNPLAYABLE);
-            }
-        }
-        Ok(AudioAction::Control {
-            generation,
-            action: command.action,
-            position_ms: command.position_ms,
-            steps,
-        })
-    }
-}
-
-async fn command(
-    State(state): State<Companion>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Result<Json<Response>> {
-    state.account(&state.authorize(&headers).await?).await?;
-    let request: Command = serde_json::from_slice(&body).map_err(|_| UNPLAYABLE)?;
-    if !valid_request_id(&request.request_id) {
-        return Err(UNPLAYABLE);
-    }
-    // Serialize with transfers and remember outcomes even when the request drops.
-    let digest: [u8; 32] =
-        sha2::Sha256::digest(serde_json::to_vec(&request).map_err(|_| UNPLAYABLE)?).into();
-    tokio::spawn(async move {
-        let _output = state.transfers.records.lock().await;
-        let device = state.authorize(&headers).await?;
-        let account = state.account(&device).await?;
-        let mut recent = state.devices.commands.lock().await;
-        recent.retain(|r| r.expires > Instant::now());
-        if let Some(previous) = recent
-            .iter()
-            .find(|r| r.id == request.request_id && r.device == device.id)
-        {
-            if previous.digest != digest {
-                return Err(STALE);
-            }
-            previous.result?;
-        } else {
-            if recent.len() >= 256 {
-                return Err(StatusCode::TOO_MANY_REQUESTS);
-            }
-            if state.devices.network.lock().await.phone.is_some() {
-                return Err(STALE);
-            }
-            let action = state.control_action(&account, &request).await?;
-            state.account(&state.authorize(&headers).await?).await?;
-            state.check_selection(&request)?;
-            if state.devices.network.lock().await.phone.is_some() {
-                return Err(STALE);
-            }
-            let result = state
-                .transfers
-                .render(&device.id, &account.grant, action)
-                .await
-                .map(|_| ());
-            recent.push(Applied {
-                device: device.id.clone(),
-                digest,
-                id: request.request_id,
-                result,
-                expires: Instant::now() + LIFETIME,
-            });
-            result?;
-            state.confirm_output(&device.id, Direction::ToDesktop).await;
-        }
-        drop(recent);
-        state
-            .snapshot(state.authorize(&headers).await?)
-            .await
-            .map(Json)
-    })
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Debug)]
@@ -393,22 +152,74 @@ struct Reply {
     request: Option<Request>,
 }
 
+enum Delivery {
+    Idle,
+    Waiting {
+        request: Box<Request>,
+        issued: Instant,
+    },
+    Failed(&'static str),
+}
+
+impl Delivery {
+    fn expire(&mut self) {
+        if matches!(self, Self::Waiting { issued, .. } if issued.elapsed() >= REQUEST_TTL) {
+            *self = Self::Failed("No response. Open Jukebox on your iPhone.");
+        }
+    }
+
+    fn acknowledge(&mut self, report: &Presence, version: Option<(u64, u64)>) -> Option<Request> {
+        let Self::Waiting { request, .. } = self else {
+            return None;
+        };
+        if report.ack_request_id.as_deref() == Some(&request.request_id) {
+            *self = if report.ack_succeeded == Some(true) {
+                Self::Idle
+            } else {
+                Self::Failed("Couldn’t change playback. Try again.")
+            };
+        } else if report.phone_state != request.phone_state
+            || version != Some((request.revision, request.generation))
+        {
+            *self = Self::Idle;
+        } else {
+            return Some((**request).clone());
+        }
+        None
+    }
+}
+
 struct Phone {
     heartbeat: Presence,
     seen: Instant,
-    pending: Option<(Request, Instant)>,
-    error: Option<&'static str>,
+    delivery: Delivery,
+}
+
+// A selected phone can go offline. Retain that choice until explicitly changed,
+// so dropping a heartbeat can never start the desktop player.
+#[derive(Default)]
+enum Selection {
+    #[default]
+    Automatic,
+    Desktop,
+    Phone(String),
 }
 
 #[derive(Default)]
 struct Network {
     binding: Option<String>,
     phones: HashMap<String, Phone>,
-    phone: Option<String>,
-    desktop_selected: bool,
+    selected: Selection,
 }
 
 impl Network {
+    fn selected_phone(&self) -> Option<&str> {
+        match &self.selected {
+            Selection::Phone(id) => Some(id),
+            _ => None,
+        }
+    }
+
     fn bind(&mut self, binding: Option<&str>) {
         if self.binding.as_deref() != binding {
             *self = Self {
@@ -419,30 +230,78 @@ impl Network {
         self.live();
     }
     fn live(&mut self) {
-        self.phones.retain(|_, p| p.seen.elapsed() < ONLINE);
+        self.phones.retain(|_, phone| {
+            phone.delivery.expire();
+            phone.seen.elapsed() < ONLINE
+        });
     }
-    fn output(&self, id: &str, idle: bool) -> Output {
-        if self.phone.as_deref() == Some(id)
-            || (idle && !self.desktop_selected && self.phone.is_none())
-        {
-            Output::Phone
-        } else {
-            Output::Desktop
+
+    fn output(&self, id: &str, desktop: PlaybackStatus) -> Output {
+        match (&self.selected, desktop) {
+            (_, PlaybackStatus::Playing) => Output::Desktop,
+            (Selection::Automatic, PlaybackStatus::Stopped) => Output::Phone,
+            (Selection::Phone(active), _) if active == id => Output::Phone,
+            _ => Output::Desktop,
         }
     }
+
     fn select(&mut self, id: &str, output: Output) {
-        self.phone = (output == Output::Phone).then(|| id.to_owned());
-        self.desktop_selected = output == Output::Desktop;
+        self.selected = match output {
+            Output::Desktop => Selection::Desktop,
+            Output::Phone if self.selected_phone() == Some(id) => return,
+            Output::Phone => Selection::Phone(id.to_owned()),
+        };
+    }
+
+    fn report(
+        &mut self,
+        id: String,
+        report: Presence,
+        desktop: PlaybackStatus,
+        version: Option<(u64, u64)>,
+    ) -> Reply {
+        if desktop == PlaybackStatus::Playing {
+            self.select(&id, Output::Desktop);
+        } else if self.selected_phone().is_none_or(|active| active == id) {
+            if report.status == Status::Playing {
+                self.select(&id, Output::Phone);
+            } else if desktop == PlaybackStatus::Stopped {
+                if let Some(choice) = report.select_output {
+                    self.select(&id, choice);
+                }
+            }
+        }
+        let output = self.output(&id, desktop);
+        let seen = Instant::now();
+        let request = if let Some(phone) = self.phones.get_mut(&id) {
+            let request = phone.delivery.acknowledge(&report, version);
+            phone.heartbeat = report;
+            phone.seen = seen;
+            request
+        } else {
+            self.phones.insert(
+                id,
+                Phone {
+                    heartbeat: report,
+                    seen,
+                    delivery: Delivery::Idle,
+                },
+            );
+            None
+        };
+        Reply { output, request }
     }
 }
 
 #[derive(Default, Clone)]
 pub(crate) struct Devices {
     network: Arc<Mutex<Network>>,
-    commands: Arc<Mutex<Vec<Applied>>>,
 }
 
 impl Devices {
+    pub(super) async fn phone_selected(&self) -> bool {
+        self.network.lock().await.selected_phone().is_some()
+    }
     pub(super) async fn bind(&self, account: &TransferAccount) -> Result<()> {
         let mut net = self.network.lock().await;
         if account.grant.is_cancelled() {
@@ -454,9 +313,8 @@ impl Devices {
     pub(crate) async fn clear(&self, id: Option<&str>) {
         let mut net = self.network.lock().await;
         net.phones.retain(|key, _| id.is_some_and(|id| key != id));
-        if id.is_none() || net.phone.as_deref() == id {
-            net.phone = None;
-            net.desktop_selected = false;
+        if id.is_none() || net.selected_phone() == id {
+            net.selected = Selection::Automatic;
         }
     }
 }
@@ -471,18 +329,13 @@ impl Companion {
     pub(super) async fn output_for(&self, id: &str) -> Output {
         let mut net = self.devices.network.lock().await;
         net.live();
-        let preview = self.playback.preview(&self.session_id);
-        if preview.as_ref().is_some_and(|p| !p.paused) {
-            return Output::Desktop;
-        }
-        net.output(id, preview.is_none())
+        net.output(id, self.playback.device_state().0)
     }
 
     pub(super) async fn require_output_owner(&self, id: &str, direction: Direction) -> Result<()> {
         let net = self.devices.network.lock().await;
         if net
-            .phone
-            .as_deref()
+            .selected_phone()
             .is_some_and(|active| active != id || direction == Direction::ToPhone)
         {
             return Err(STALE);
@@ -498,8 +351,7 @@ impl Companion {
         };
         net.select(id, output);
         if let Some(phone) = net.phones.get_mut(id) {
-            phone.pending = None;
-            phone.error = None;
+            phone.delivery = Delivery::Idle;
         }
         drop(net);
         self.changed();
@@ -511,8 +363,7 @@ async fn presence(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<Reply>> {
-    let device = state.authorize(&headers).await?;
-    let account = state.account(&device).await?;
+    let (device, account) = state.authorized_account(&headers).await?;
     let report: Presence = serde_json::from_slice(&body).map_err(|_| UNPLAYABLE)?;
     report.validate(&account)?;
     let mut net = state.devices.network.lock().await;
@@ -520,46 +371,11 @@ async fn presence(
         return Err(DENIED);
     }
     net.bind(Some(&account.key));
-    let id = device.id;
-    let preview = state.playback.preview(&state.session_id);
-    let desktop_playing = preview.as_ref().is_some_and(|p| !p.paused);
-    let idle = preview.is_none();
-    let own = net.phone.as_ref().is_none_or(|active| active == &id);
-    if desktop_playing {
-        net.select(&id, Output::Desktop);
-    } else if own && report.status == Status::Playing {
-        net.select(&id, Output::Phone);
-    } else if own && idle && report.status != Status::Playing {
-        if let Some(selection) = report.select_output {
-            net.select(&id, selection);
-        }
-    }
-    let output = net.output(&id, idle);
-    let stamp = state.playback.transfer_stamp();
-    let phone = net.phones.entry(id).or_insert_with(|| Phone {
-        seen: Instant::now(),
-        heartbeat: report.clone(),
-        pending: None,
-        error: None,
-    });
-    if let Some((req, issued)) = &phone.pending {
-        let ack = report.ack_request_id.as_deref() == Some(&req.request_id);
-        let stale = issued.elapsed() >= REQUEST_TTL
-            || report.phone_state != req.phone_state
-            || stamp.is_none_or(|(r, g, _)| r != req.revision || g != req.generation);
-        if ack || stale {
-            if ack && report.ack_succeeded != Some(true) {
-                phone.error = Some("Couldn’t change playback. Try again.");
-            }
-            phone.pending = None;
-        }
-    }
-    phone.heartbeat = report;
-    phone.seen = Instant::now();
-    let request = phone.pending.as_ref().map(|(r, _)| r.clone());
+    let (desktop, version) = state.playback.device_state();
+    let reply = net.report(device.id, report, desktop, version);
     drop(net);
     state.changed();
-    Ok(Json(Reply { output, request }))
+    Ok(Json(reply))
 }
 
 #[derive(Serialize)]
@@ -578,24 +394,19 @@ impl Companion {
         net.bind(binding);
         let mut view = OutputView {
             online: Vec::new(),
-            selected: net.phone.clone(),
+            selected: net.selected_phone().map(str::to_owned),
             pending: None,
             current: None,
             error: None,
         };
-        let selected = net.phone.clone();
-        for (id, phone) in net.phones.iter_mut() {
+        for (id, phone) in &net.phones {
             view.online.push(id.clone());
-            if let Some((_, issued)) = &phone.pending {
-                if issued.elapsed() >= REQUEST_TTL {
-                    phone.pending = None;
-                    phone.error = Some("No response. Open Jukebox on your iPhone.");
-                } else {
-                    view.pending = Some(id.clone());
-                }
+            match phone.delivery {
+                Delivery::Waiting { .. } => view.pending = Some(id.clone()),
+                Delivery::Failed(message) => view.error = Some(message),
+                Delivery::Idle => {}
             }
-            view.error = view.error.or(phone.error);
-            if Some(id) == selected.as_ref() {
+            if Some(id) == view.selected.as_ref() {
                 view.current = Some(phone.heartbeat.clone());
             }
         }
@@ -625,7 +436,11 @@ impl Companion {
             .transfer_account()
             .await
             .ok_or("Connect Jellyfin to use your iPhone.")?;
-        let (revision, generation, current) = self.playback.transfer_stamp().ok_or(CHANGED)?;
+        let TransferStamp {
+            revision,
+            generation,
+            track_id: current,
+        } = self.playback.transfer_stamp().ok_or(CHANGED)?;
         if current
             .as_ref()
             .is_some_and(|id| account.item_id(id).is_none())
@@ -638,13 +453,12 @@ impl Companion {
         }
         net.bind(Some(&account.key));
         if net
-            .phone
-            .as_ref()
-            .is_some_and(|active| active != &choice.id)
+            .selected_phone()
+            .is_some_and(|active| active != choice.id)
         {
             return Err("Switch to this computer first.");
         }
-        let active = net.phone.as_deref() == Some(&choice.id);
+        let active = net.selected_phone() == Some(&choice.id);
         if active && choice.output == Some(Output::Desktop) && !net.phones.contains_key(&choice.id)
         {
             // Explicitly leave an unreachable phone. Never resume the Mac automatically.
@@ -654,11 +468,7 @@ impl Companion {
             return Ok(());
         }
         let phone = net.phones.get_mut(&choice.id).ok_or(OFFLINE)?;
-        if phone
-            .pending
-            .as_ref()
-            .is_some_and(|(_, when)| when.elapsed() < REQUEST_TTL)
-        {
+        if matches!(phone.delivery, Delivery::Waiting { .. }) {
             return Err("Waiting for your iPhone.");
         }
         let direction = match (choice.output, choice.action) {
@@ -716,8 +526,10 @@ impl Companion {
             position_ms: choice.position_ms,
             item_ids,
         };
-        phone.error = None;
-        phone.pending = Some((request, Instant::now()));
+        phone.delivery = Delivery::Waiting {
+            request: Box::new(request),
+            issued: Instant::now(),
+        };
         drop(net);
         self.changed();
         Ok(())
@@ -754,7 +566,7 @@ async fn playback_tracks(
     let current = |initial: bool| async move {
         let mut net = state.devices.network.lock().await;
         net.live();
-        if net.phone.as_ref() != Some(id) || net.binding.as_ref() != Some(account_key) {
+        if net.selected_phone() != Some(id.as_str()) || net.binding.as_ref() != Some(account_key) {
             return None;
         }
         let phone = net.phones.get(id)?;
@@ -778,4 +590,105 @@ async fn playback_tracks(
         return None;
     }
     Some(tracks.iter().map(|t| t.as_ref().clone()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn heartbeat(status: Status) -> Presence {
+        let mut report: Presence = serde_json::from_value(
+            serde_json::from_str::<serde_json::Value>(include_str!("devices-v1.json")).unwrap()
+                ["presence"]
+                .clone(),
+        )
+        .unwrap();
+        report.status = status;
+        report
+    }
+
+    #[test]
+    fn selection_respects_idle_preferences_exclusive_ownership_and_reconnection() {
+        let mut network = Network::default();
+        network.bind(Some("account"));
+        let report = |net: &mut Network, id: &str, status, desktop| {
+            net.report(id.into(), heartbeat(status), desktop, Some((7, 9)))
+                .output
+        };
+        use PlaybackStatus as Mac;
+        assert_eq!(
+            report(&mut network, "one", Status::Stopped, Mac::Stopped),
+            Output::Phone
+        );
+        network.select("one", Output::Desktop);
+        assert_eq!(
+            report(&mut network, "one", Status::Paused, Mac::Stopped),
+            Output::Desktop
+        );
+        assert_eq!(
+            report(&mut network, "one", Status::Playing, Mac::Paused),
+            Output::Phone
+        );
+        network.phones.get_mut("one").unwrap().seen -= ONLINE;
+        network.live();
+        assert!(network.phones.is_empty());
+        assert_eq!(network.selected_phone(), Some("one"));
+        assert_eq!(
+            report(&mut network, "two", Status::Playing, Mac::Paused),
+            Output::Desktop
+        );
+        assert_eq!(
+            report(&mut network, "one", Status::Paused, Mac::Paused),
+            Output::Phone
+        );
+        assert_eq!(
+            report(&mut network, "one", Status::Playing, Mac::Playing),
+            Output::Desktop
+        );
+        network.bind(Some("another"));
+        assert!(network.phones.is_empty());
+        assert_eq!(
+            report(&mut network, "two", Status::Stopped, Mac::Stopped),
+            Output::Phone
+        );
+    }
+
+    #[test]
+    fn phone_request_ends_on_exact_acknowledgement_expiry_or_either_revision_change() {
+        let mut report = heartbeat(Status::Playing);
+        let waiting = || Delivery::Waiting {
+            request: Box::new(Request {
+                request_id: "id".into(),
+                session_id: "session".into(),
+                revision: 7,
+                generation: 9,
+                phone_state: "phone-2".into(),
+                direction: RequestKind::PausePhone,
+                action: None,
+                item_ids: None,
+                position_ms: None,
+            }),
+            issued: Instant::now(),
+        };
+        for version in [None, Some((8, 9)), Some((7, 10))] {
+            let mut delivery = waiting();
+            assert!(delivery.acknowledge(&report, version).is_none());
+            assert!(matches!(delivery, Delivery::Idle));
+        }
+        let version = Some((7, 9));
+        let mut delivery = waiting();
+        report.ack_request_id = Some("wrong".into());
+        assert!(delivery.acknowledge(&report, version).is_some());
+        report.ack_request_id = Some("id".into());
+        report.ack_succeeded = Some(false);
+        assert!(delivery.acknowledge(&report, version).is_none());
+        assert!(matches!(delivery, Delivery::Failed(_)));
+        let mut delivery = waiting();
+        if let Delivery::Waiting { issued, .. } = &mut delivery {
+            *issued -= REQUEST_TTL;
+        }
+        delivery.expire();
+        report.ack_succeeded = Some(true);
+        assert!(delivery.acknowledge(&report, version).is_none());
+        assert!(matches!(delivery, Delivery::Failed(_)));
+    }
 }

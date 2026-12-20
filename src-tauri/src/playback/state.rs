@@ -336,6 +336,7 @@ struct PlaybackRollback {
 
 #[derive(Default)]
 struct PlaybackMachine {
+    checked_prefix: Option<preview::CheckedPrefix>,
     structural_revision: u64,
     generation: u64,
     occurrence: u64,
@@ -1593,17 +1594,21 @@ impl PlaybackSnapshot {
         Ok(self.prune_tracks(|id| id != track_id, true))
     }
 
+    fn previous_from_history(&self) -> Option<&PlaybackSelection> {
+        let current = self.current.as_ref()?;
+        if self.position_ms > PREVIOUS_RESTART_THRESHOLD_MS
+            || (self.queue.len() >= MAX_QUEUE_ENTRIES && current.queue_entry_id.is_some())
+        {
+            return None;
+        }
+        self.history.last()
+    }
+
     fn previous(&mut self) -> bool {
         if self.current.is_none() {
             return false;
         }
-        let queue_full = self.queue.len() >= MAX_QUEUE_ENTRIES
-            && self
-                .current
-                .as_ref()
-                .is_some_and(|entry| entry.queue_entry_id.is_some());
-        if self.position_ms > PREVIOUS_RESTART_THRESHOLD_MS || queue_full || self.history.is_empty()
-        {
+        if self.previous_from_history().is_none() {
             let changed = self.position_ms != 0 || self.error.is_some();
             self.position_ms = 0;
             self.error = None;

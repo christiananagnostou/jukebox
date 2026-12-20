@@ -1,8 +1,10 @@
 //! Playback and queue handoffs are scoped to one pairing and one verified sign-in.
+#[path = "commands.rs"]
+mod commands;
 #[path = "devices.rs"]
 pub(crate) mod devices;
 use super::{now_playing::Playback, random_hex, Companion, UNAVAILABLE};
-use crate::jellyfin::reporting::TransferAccount;
+use crate::{jellyfin::TransferAccount, playback::TransferStamp};
 use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode},
@@ -106,36 +108,35 @@ struct Commit {
     position_ms: Option<u64>,
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Phase {
-    Prepared,
-    Committed,
-    Cancelled,
-    Failed,
-}
-
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Receipt {
     request_id: String,
     direction: Direction,
-    state: Phase,
+    state: &'static str,
     source: Source,
     position_ms: u64,
     next_item_ids: Vec<String>,
     has_more: bool,
 }
 
+enum Phase {
+    Prepared(Vec<String>),
+    Cancelled,
+    Failed { requested: Option<u64> },
+    Committed { requested: Option<u64>, actual: u64 },
+}
+
 struct Record {
     device: String,
     request: Prepare,
-    receipt: Receipt,
+    phase: Phase,
     grant: CancellationToken,
     expires: Instant,
-    track_ids: Vec<String>,
+    position_ms: u64,
     duration_ms: u64,
-    commit_position: Option<u64>,
+    next_item_ids: Vec<String>,
+    has_more: bool,
 }
 
 impl Record {
@@ -147,6 +148,84 @@ impl Record {
             return Err(StatusCode::GONE);
         }
         Ok(())
+    }
+
+    fn receipt(&self) -> Receipt {
+        let (state, position_ms) = match self.phase {
+            Phase::Prepared(_) => ("prepared", self.position_ms),
+            Phase::Cancelled => ("cancelled", self.position_ms),
+            Phase::Failed { .. } => ("failed", self.position_ms),
+            Phase::Committed { actual, .. } => ("committed", actual),
+        };
+        Receipt {
+            request_id: self.request.request_id.clone(),
+            direction: self.request.direction,
+            source: self.request.source.clone(),
+            state,
+            position_ms,
+            next_item_ids: self.next_item_ids.clone(),
+            has_more: self.has_more,
+        }
+    }
+
+    async fn commit(
+        &mut self,
+        state: &Companion,
+        account: &TransferAccount,
+        position: Option<u64>,
+    ) -> Result<Receipt> {
+        let tracks = match &mut self.phase {
+            Phase::Committed { requested, .. } | Phase::Failed { requested }
+                if *requested == position =>
+            {
+                return Ok(self.receipt())
+            }
+            Phase::Prepared(tracks) => tracks,
+            _ => return Err(STALE),
+        };
+        state.validate(&self.request, account).await?;
+        state
+            .require_output_owner(&self.device, self.request.direction)
+            .await?;
+        let generation = self.request.generation;
+        let action = match (self.request.direction, position) {
+            (Direction::ToPhone, None) => AudioAction::ReleaseTransfer {
+                generation,
+                track_id: tracks[0].clone(),
+            },
+            (Direction::ToDesktop, Some(position_ms)) if position_ms < self.duration_ms => {
+                AudioAction::ReceiveTransfer {
+                    paused: self.request.paused,
+                    generation,
+                    track_ids: std::mem::take(tracks),
+                    position_ms,
+                    duration_ms: self.duration_ms,
+                }
+            }
+            _ => return Err(UNPLAYABLE),
+        };
+        // A claimed renderer ticket is never replayable, even if its reply is lost.
+        self.phase = Phase::Failed {
+            requested: position,
+        };
+        if let Ok(actual) = state
+            .transfers
+            .render(&self.device, &self.grant, action)
+            .await
+        {
+            if actual < self.duration_ms {
+                self.phase = Phase::Committed {
+                    requested: position,
+                    actual,
+                };
+                state
+                    .confirm_output(&self.device, self.request.direction)
+                    .await;
+            }
+        }
+        self.expires = Instant::now() + LIFETIME;
+        self.check()?;
+        Ok(self.receipt())
     }
 }
 
@@ -165,7 +244,7 @@ pub(crate) enum AudioAction {
     },
     Control {
         generation: u64,
-        action: devices::Action,
+        action: commands::Action,
         position_ms: Option<u64>,
         steps: Option<usize>,
     },
@@ -200,12 +279,48 @@ type Notify = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 pub(super) struct Transfers {
     // One real audio output. Serialize the short transfer transactions, including
     // retries, without ever holding the playback machine lock over an await.
-    records: Arc<Mutex<Vec<Record>>>,
+    transactions: Arc<Mutex<Transactions>>,
     audio: Arc<Mutex<Option<PendingAudio>>>,
     notify: Option<Notify>,
 }
 
+#[derive(Default)]
+struct Transactions {
+    records: Vec<Record>,
+    commands: Vec<commands::Applied>,
+}
+
+async fn resolve_queue(account: &TransferAccount, ids: &[&str]) -> Result<(Vec<String>, u64)> {
+    if ids
+        .iter()
+        .any(|id| !crate::music_source::valid_provider_id(id))
+    {
+        return Err(UNPLAYABLE);
+    }
+    tokio::select! {
+        biased;
+        _ = account.grant.cancelled() => Err(DENIED),
+        result = tokio::time::timeout(Duration::from_secs(8), account.resolve(ids)) => result.ok().flatten().ok_or(UNPLAYABLE),
+    }
+}
+
 impl Companion {
+    fn selection(&self, session: &str, revision: u64, generation: u64) -> Result<TransferStamp> {
+        self.playback
+            .transfer_stamp()
+            .filter(|stamp| session == self.session_id && stamp.matches(revision, generation))
+            .ok_or(STALE)
+    }
+
+    async fn authorized_account(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<(DeviceGrant, TransferAccount)> {
+        let device = self.authorize(headers).await?;
+        let account = self.account(&device).await?;
+        Ok((device, account))
+    }
+
     pub(crate) fn with_renderer(mut self, app: tauri::AppHandle) -> Self {
         self.transfers.notify = Some(Arc::new(move |event, ticket| {
             app.emit_to(crate::MAIN_WINDOW, event, ticket).is_ok()
@@ -234,8 +349,8 @@ impl Companion {
         let account = self.account(device).await?;
         let playback = self.now_playing(&account, offset, limit).await;
         let mut transfer = None;
-        if let Some((revision, generation, ref track)) = stamp {
-            let allowed = match (&playback, track) {
+        if let Some(version) = &stamp {
+            let allowed = match (&playback, &version.track_id) {
                 (Playback::Stopped { .. }, None) => true,
                 (Playback::Active(_), Some(id)) => account.item_id(id).is_some(),
                 _ => false,
@@ -244,8 +359,8 @@ impl Companion {
             {
                 transfer = Some(Capability {
                     session_id: self.session_id.clone(),
-                    revision,
-                    generation,
+                    revision: version.revision,
+                    generation: version.generation,
                     server_id: account.server_id,
                     user_id: account.user_id,
                 });
@@ -277,22 +392,14 @@ impl Companion {
         {
             return Err(DENIED);
         }
-        let (revision, generation, track) = self.playback.transfer_stamp().ok_or(STALE)?;
-        if request.session_id != self.session_id
-            || request.revision != revision
-            || request.generation != generation
-        {
-            return Err(STALE);
-        }
-        if let Some(id) = track {
+        let selected = self.selection(&request.session_id, request.revision, request.generation)?;
+        if let Some(id) = selected.track_id {
             if account.item_id(&id).is_none()
                 || self.jellyfin.shared_track(&id, account).await.is_none()
             {
                 return Err(DENIED);
             }
-            if self.playback.transfer_stamp().map(|s| s.1) != Some(generation) {
-                return Err(STALE);
-            }
+            self.selection(&request.session_id, request.revision, request.generation)?;
         }
         Ok(())
     }
@@ -307,15 +414,9 @@ impl Companion {
         self.require_output_owner(&device, request.direction)
             .await?;
         let Source::Jellyfin { item_id, .. } = &request.source;
-        let mut receipt = Receipt {
-            request_id: request.request_id.clone(),
-            direction: request.direction,
-            state: Phase::Prepared,
-            source: request.source.clone(),
-            position_ms: 0,
-            next_item_ids: vec![],
-            has_more: false,
-        };
+        let mut has_more = false;
+        let next_item_ids: Vec<String>;
+        let position_ms;
         let (track_ids, duration_ms) = match request.direction {
             Direction::ToPhone => {
                 if request.position_ms.is_some() || request.next_item_ids.is_some() {
@@ -331,25 +432,20 @@ impl Companion {
                 {
                     return Err(STALE);
                 }
-                receipt.position_ms = preview.position_ms;
+                position_ms = preview.position_ms;
                 if preview.duration_ms <= preview.position_ms {
                     return Err(UNPLAYABLE);
                 }
-                for (_, id) in &preview.entries[1..] {
-                    if receipt.next_item_ids.len() == MAX_NEXT {
-                        receipt.has_more = true;
-                        break;
-                    }
-                    let Some(raw) = account.item_id(id) else {
-                        receipt.has_more = true;
-                        break;
-                    };
-                    if self.jellyfin.shared_track(id, account).await.is_none() {
-                        receipt.has_more = true;
-                        break;
-                    }
-                    receipt.next_item_ids.push(raw.to_owned());
-                }
+                let upcoming = &preview.entries[1..];
+                let ids = upcoming.iter().take(MAX_NEXT).map(|(_, id)| id.as_str());
+                next_item_ids = self
+                    .jellyfin
+                    .shared_tracks(account, ids)
+                    .await
+                    .into_iter()
+                    .map(|(id, _)| id.to_owned())
+                    .collect();
+                has_more = next_item_ids.len() < upcoming.len();
                 (vec![current.clone()], preview.duration_ms)
             }
             Direction::ToDesktop => {
@@ -364,17 +460,8 @@ impl Companion {
                     .chain(next)
                     .map(String::as_str)
                     .collect();
-                if raw
-                    .iter()
-                    .any(|id| !crate::music_source::valid_provider_id(id))
-                {
-                    return Err(UNPLAYABLE);
-                }
-                let position_ms = request.position_ms.ok_or(UNPLAYABLE)?;
-                let (tracks, duration) = tokio::select! {
-                    _ = account.grant.cancelled() => return Err(DENIED),
-                    result = tokio::time::timeout(Duration::from_secs(8), account.resolve(&raw)) => result.ok().flatten().ok_or(UNPLAYABLE)?,
-                };
+                position_ms = request.position_ms.ok_or(UNPLAYABLE)?;
+                let (tracks, duration) = resolve_queue(account, &raw).await?;
                 if position_ms >= duration {
                     return Err(UNPLAYABLE);
                 }
@@ -389,8 +476,7 @@ impl Companion {
                         },
                     )
                     .await?;
-                receipt.next_item_ids.clone_from(next);
-                receipt.position_ms = position_ms;
+                next_item_ids = next.clone();
                 (tracks, duration)
             }
         };
@@ -398,12 +484,13 @@ impl Companion {
         Ok(Record {
             device,
             request,
-            receipt,
-            track_ids,
+            phase: Phase::Prepared(track_ids),
+            next_item_ids,
+            has_more,
+            position_ms,
             duration_ms,
             expires: Instant::now() + LIFETIME,
             grant: account.grant.clone(),
-            commit_position: None,
         })
     }
 }
@@ -419,9 +506,12 @@ impl Transfers {
         {
             pending.cancelled.cancel();
         }
-        self.records
-            .lock()
-            .await
+        let mut transactions = self.transactions.lock().await;
+        transactions
+            .records
+            .retain(|r| id.is_some_and(|d| d != r.device));
+        transactions
+            .commands
             .retain(|r| id.is_some_and(|d| d != r.device));
     }
 
@@ -479,7 +569,7 @@ impl Transfers {
             | AudioAction::Control { generation, .. }
             | AudioAction::ReceiveTransfer { generation, .. }
             | AudioAction::ReleaseTransfer { generation, .. } => {
-                (playback.transfer_stamp()?.1 == *generation).then_some(action)
+                (playback.transfer_stamp()?.generation == *generation).then_some(action)
             }
         }
     }
@@ -508,13 +598,13 @@ async fn prepare(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<Receipt>> {
-    let device = state.authorize(&headers).await?;
-    let account = state.account(&device).await?;
+    let (device, account) = state.authorized_account(&headers).await?;
     let request: Prepare = serde_json::from_slice(&body).map_err(|_| UNPLAYABLE)?;
     if !valid_request_id(&request.request_id) {
         return Err(UNPLAYABLE);
     }
-    let mut records = state.transfers.records.lock().await;
+    let mut transactions = state.transfers.transactions.lock().await;
+    let records = &mut transactions.records;
     if let Some(prior) = records
         .iter()
         .find(|r| r.device == device.id && r.request.request_id == request.request_id)
@@ -523,15 +613,15 @@ async fn prepare(
         if prior.request != request {
             return Err(STALE);
         }
-        return Ok(Json(prior.receipt.clone()));
+        return Ok(Json(prior.receipt()));
     }
     records.retain(|r| r.expires > Instant::now() && !r.grant.is_cancelled());
     if records.len() >= 64 {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let record = state.stage(device.id, &account, request).await?;
-    state.account(&state.authorize(&headers).await?).await?;
-    let response = record.receipt.clone();
+    state.authorized_account(&headers).await?;
+    let response = record.receipt();
     records.push(record);
     Ok(Json(response))
 }
@@ -551,10 +641,11 @@ async fn lookup(
     Path(id): Path<String>,
 ) -> Result<Json<Receipt>> {
     let device = state.authorize(&headers).await?;
-    let mut records = state.transfers.records.lock().await;
+    let mut transactions = state.transfers.transactions.lock().await;
+    let records = &mut transactions.records;
     state.account(&device).await?;
-    let record = find(&mut records, &device.id, &id)?;
-    Ok(Json(record.receipt.clone()))
+    let record = find(records, &device.id, &id)?;
+    Ok(Json(record.receipt()))
 }
 
 async fn cancel(
@@ -564,13 +655,13 @@ async fn cancel(
 ) -> Result<StatusCode> {
     let device = state.authorize(&headers).await?;
     state.account(&device).await?;
-    let mut records = state.transfers.records.lock().await;
-    let record = find(&mut records, &device.id, &id)?;
-    if record.receipt.state == Phase::Committed {
-        return Err(STALE);
-    }
-    if record.receipt.state == Phase::Prepared {
-        record.receipt.state = Phase::Cancelled;
+    let mut transactions = state.transfers.transactions.lock().await;
+    let records = &mut transactions.records;
+    let record = find(records, &device.id, &id)?;
+    match record.phase {
+        Phase::Committed { .. } => return Err(STALE),
+        Phase::Prepared(_) => record.phase = Phase::Cancelled,
+        _ => {}
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -580,61 +671,17 @@ async fn commit(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<Receipt>> {
-    let device = state.authorize(&headers).await?;
-    state.account(&device).await?;
+    state.authorized_account(&headers).await?;
     let request: Commit = serde_json::from_slice(&body).map_err(|_| UNPLAYABLE)?;
     // A lost HTTP response must not cancel the audio operation or let it run twice.
     tokio::spawn(async move {
-        let mut records = state.transfers.records.lock().await;
-        let account = state.account(&state.authorize(&headers).await?).await?;
-        let record = find(&mut records, &device.id, &request.request_id)?;
-        if record.receipt.state != Phase::Prepared {
-            if record.commit_position != request.position_ms
-                || record.receipt.state == Phase::Cancelled
-            {
-                return Err(STALE);
-            }
-            return Ok(Json(record.receipt.clone()));
-        }
-        state.validate(&record.request, &account).await?;
-        state
-            .require_output_owner(&device.id, record.request.direction)
-            .await?;
-        let generation = record.request.generation;
-        let action = match (record.receipt.direction, request.position_ms) {
-            (Direction::ToPhone, None) => AudioAction::ReleaseTransfer {
-                generation,
-                track_id: record.track_ids[0].clone(),
-            },
-            (Direction::ToDesktop, Some(position_ms)) if position_ms < record.duration_ms => {
-                AudioAction::ReceiveTransfer {
-                    paused: record.request.paused,
-                    generation,
-                    track_ids: record.track_ids.clone(),
-                    position_ms,
-                    duration_ms: record.duration_ms,
-                }
-            }
-            _ => return Err(UNPLAYABLE),
-        };
-        record.commit_position = request.position_ms;
-        record.receipt.state = Phase::Failed;
-        if let Ok(position) = state
-            .transfers
-            .render(&device.id, &record.grant, action)
+        let mut transactions = state.transfers.transactions.lock().await;
+        let (device, account) = state.authorized_account(&headers).await?;
+        let record = find(&mut transactions.records, &device.id, &request.request_id)?;
+        record
+            .commit(&state, &account, request.position_ms)
             .await
-        {
-            if position < record.duration_ms {
-                record.receipt.state = Phase::Committed;
-                record.receipt.position_ms = position;
-                state
-                    .confirm_output(&device.id, record.receipt.direction)
-                    .await;
-            }
-        }
-        record.expires = Instant::now() + LIFETIME;
-        record.check()?;
-        Ok(Json(record.receipt.clone()))
+            .map(Json)
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?

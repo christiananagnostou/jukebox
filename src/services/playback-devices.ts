@@ -4,6 +4,7 @@ import type { PlaybackViewState, Store } from '~/App'
 import { jellyfinSong, type JellyfinItem } from '~/jellyfin/model'
 import { getErrorMessage } from '~/utils/Errors'
 
+import type { SessionEvent } from './jellyfin'
 import { invoke } from './native-command'
 import { createPlaybackViewState, readyPlaybackTrack } from './playback-view'
 
@@ -63,114 +64,143 @@ export async function sendPhoneCommand(
   }
 }
 
-// Keep the native decoder's snapshot intact. The phone projection is temporary
-// and must never be saved as a local queue or observed by the Mac audio clock.
-export function bindPlaybackDevices(store: Store, local: PlaybackViewState) {
-  let disposed = false
-  let revision = 0
-  let expiry: ReturnType<typeof setTimeout> | undefined
+type DeviceStore = Pick<Store, 'devices' | 'playback'>
+type QueueRead = { device: string; item: string | null; next: string[]; retryAt?: number }
+const CONNECTION_ERROR = 'Check your device connection.'
+
+// The native decoder, saved queue and playhead always belong to the Mac.
+function phoneProjection(store: DeviceStore, local: PlaybackViewState) {
+  let queue: QueueRead | undefined
   let tick: ReturnType<typeof setInterval> | undefined
-  let selection = ''
-  let changingSession = false
-  let refreshing = false
-  let dirty = false
   let anchor = 0
-  const reset = () => {
-    selection = ''
+
+  function stopClock() {
     clearInterval(tick)
     tick = undefined
+  }
+
+  function reset() {
+    stopClock()
+    queue = undefined
     store.playback = local
   }
-  const project = (status: DeviceStatus) => {
-    const { selected, current, pending, online } = status.output
-    store.devices = status
-    clearTimeout(expiry)
-    if (online.length) expiry = setTimeout(refresh, pending ? 8100 : 10100)
-    if (!selected) return reset()
-    const playing = current?.status === 'playing'
-    const item = current?.status !== 'stopped' && current?.itemId
-    const key = JSON.stringify([selected, item, current?.nextItemIds])
-    if (key !== selection) {
-      selection = key
-      store.playback = createPlaybackViewState()
-      if (item && current) {
-        const epoch = revision
-        const view = store.playback
-        void invoke<JellyfinItem[] | null>('phone_playback_tracks', { id: selected, phoneState: current.phoneState })
-          .then((tracks) => {
-            if (disposed || revision !== epoch || key !== selection || view !== store.playback || !tracks?.length)
-              return
-            const context = tracks.map((track) => readyPlaybackTrack(jellyfinSong(track)))
-            Object.assign(store.playback, {
-              current: context[0],
-              context,
-              currentContextIndex: 0,
-              upcomingIndices: context.slice(1).map((_, i) => i + 1),
-            })
-          })
-          .catch(() => undefined)
-      }
-    }
-    const view = store.playback
-    view.duration = (current?.durationMs ?? 0) / 1000
-    view.currentTime = Math.min(view.duration, (current?.positionMs ?? 0) / 1000)
-    view.isPaused = !playing
-    anchor = performance.now() - view.currentTime * 1000
-    if (!playing) {
-      clearInterval(tick)
-      tick = undefined
-    } else if (!tick) {
-      tick = setInterval(() => {
-        const now = store.playback
-        now.currentTime = Math.min(now.duration, (performance.now() - anchor) / 1000)
-      }, 250)
-    }
-  }
-  async function refresh() {
-    if (disposed || changingSession) return
-    if (refreshing) {
-      dirty = true
+
+  async function load(selection: QueueRead, phoneState: string) {
+    const tracks = await invoke<JellyfinItem[] | null>('phone_playback_tracks', {
+      id: selection.device,
+      phoneState,
+    }).catch(() => null)
+    if (selection !== queue) return
+    if (!tracks?.length) {
+      selection.retryAt = performance.now() + 2000
       return
     }
-    refreshing = true
+    const context = tracks.map((track) => readyPlaybackTrack(jellyfinSong(track)))
+    Object.assign(store.playback, {
+      current: context[0],
+      context,
+      currentContextIndex: 0,
+      upcomingIndices: Array.from({ length: context.length - 1 }, (_, i) => i + 1),
+    })
+  }
+
+  function updateQueue(device: string, current: PhonePlayback | null) {
+    const item = current?.status === 'stopped' ? null : (current?.itemId ?? null)
+    const next = current?.nextItemIds ?? []
+    const previous = queue
+    const sameTrack = previous && device === previous.device && item === previous.item
+    if (sameTrack && next.length === previous.next.length && next.every((id, i) => id === previous.next[i])) {
+      if (previous.retryAt === undefined || performance.now() < previous.retryAt) return
+    }
+    if (!sameTrack) {
+      store.playback = createPlaybackViewState()
+    } else if (store.playback.current) {
+      store.playback.context = [store.playback.current]
+      store.playback.upcomingIndices = []
+    }
+    queue = { device, item, next }
+    if (item && current) void load(queue, current.phoneState)
+  }
+
+  function project({ selected, current }: DeviceOutput) {
+    if (!selected) return reset()
+    updateQueue(selected, current)
+    const view = store.playback
+    if (view.error === CONNECTION_ERROR) view.error = ''
+    view.duration = (current?.durationMs ?? 0) / 1000
+    view.currentTime = Math.min(view.duration, (current?.positionMs ?? 0) / 1000)
+    view.isPaused = current?.status !== 'playing'
+    if (view.isPaused) return stopClock()
+    anchor = performance.now() - view.currentTime * 1000
+    tick ??= setInterval(() => {
+      const now = store.playback
+      now.currentTime = Math.min(now.duration, (performance.now() - anchor) / 1000)
+    }, 250)
+  }
+
+  function offline() {
+    if (!queue) return
+    stopClock()
+    store.playback.isPaused = true
+    store.playback.error = CONNECTION_ERROR
+  }
+  return { project, offline, reset }
+}
+
+// A read belongs to exactly one session. Notifications received during the
+// same read schedule one more check, regardless of the burst size.
+type ReadState = 'idle' | 'changing' | 'disposed' | { queued: boolean }
+
+export function bindPlaybackDevices(store: DeviceStore, local: PlaybackViewState) {
+  const phone = phoneProjection(store, local)
+  let state: ReadState = 'idle'
+  let expiry: ReturnType<typeof setTimeout> | undefined
+
+  async function refresh() {
+    if (typeof state === 'object') {
+      state.queued = true
+      return
+    }
+    if (state !== 'idle') return
+    const read = { queued: false }
+    state = read
     if (store.devices === null) store.devices = undefined
-    const epoch = revision
     try {
       const status = await deviceStatus()
-      if (!disposed && epoch === revision) project(status)
+      if (state !== read) return
+      store.devices = status
+      phone.project(status.output)
+      clearTimeout(expiry)
+      if (status.output.online.length) expiry = setTimeout(refresh, status.output.pending ? 8100 : 10100)
     } catch {
-      if (disposed || epoch !== revision) return
+      if (state !== read) return
       if (!store.devices) store.devices = null
-      else if (store.devices.output.selected) {
-        clearInterval(tick)
-        tick = undefined
-        store.playback.isPaused = true
-        store.playback.error = 'Check your device connection.'
-      }
+      else phone.offline()
     } finally {
-      refreshing = false
-      if (dirty) {
-        dirty = false
-        void refresh()
+      if (state === read) {
+        state = 'idle'
+        if (read.queued) void refresh()
       }
     }
+  }
+  function reset(next: 'changing' | 'idle' | 'disposed') {
+    state = next
+    clearTimeout(expiry)
+    store.devices = undefined
+    phone.reset()
   }
   const subscription = listen('companion://devices', refresh)
   void subscription.then(refresh, refresh)
   return {
     refresh,
-    sessionChanged(event: 'changing' | 'settled' | 'expired') {
-      revision++
-      changingSession = event === 'changing'
-      clearTimeout(expiry)
-      store.devices = undefined
-      reset()
-      if (!changingSession) void refresh()
+    sessionChanged(event: SessionEvent) {
+      if (state === 'disposed') return
+      reset(event === 'changing' ? 'changing' : 'idle')
+      if (state === 'idle') void refresh()
     },
     dispose() {
-      disposed = true
-      clearTimeout(expiry)
-      clearInterval(tick)
+      if (state === 'disposed') return
+      reset('disposed')
       void subscription.then((off) => off()).catch(() => undefined)
     },
   }

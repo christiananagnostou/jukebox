@@ -2531,6 +2531,44 @@ pub(crate) async fn companion_track(
     (state, id)
 }
 
+pub(crate) async fn index_companion_tracks(
+    state: &mut JellyfinState,
+    library: crate::library::LibraryState,
+    root: &str,
+    count: u32,
+) -> Vec<String> {
+    let session = state.session().await.unwrap();
+    let catalog = state
+        .catalog
+        .get_or_insert_with(|| catalog::Catalog::new(library));
+    let source = session.source_id(root);
+    let draft = catalog.begin(&source).await.unwrap();
+    let mut ids = Vec::new();
+    for start in (0..count).step_by(200) {
+        let rows = (start..(start + 200).min(count))
+            .map(|i| {
+                let track = Item {
+                    id: format!("{i:032x}"),
+                    name: format!("Track {root} {i}"),
+                    kind: "Audio".into(),
+                    run_time_ticks: Some(2_000_000_000),
+                    ..Default::default()
+                };
+                let item = music_item(&session, root, "tracks", track);
+                ids.push(item.id.clone());
+                catalog::IndexedItem {
+                    item,
+                    disc_number: 1,
+                }
+            })
+            .collect::<Vec<_>>();
+        catalog.stage(draft, &rows).await.unwrap();
+    }
+    catalog.publish(&source, draft).await.unwrap();
+    state.catalog_libraries(&session, false).await.unwrap();
+    ids
+}
+
 fn remember_companion_track(session: &Session, track: &serde_json::Value) -> String {
     let source = &track["source"];
     let item = Item {
@@ -2701,6 +2739,15 @@ async fn synthetic_pair_server(cancel: CancellationToken) -> Url {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
     let router = Router::new()
+        .route(
+            "/UserViews",
+            get(|| async {
+                Json(serde_json::json!({"Items":[
+                    {"Id":"a1","CollectionType":"music"},
+                    {"Id":"b2","CollectionType":"music"}
+                ]}))
+            }),
+        )
         .route(
             "/Users/Me",
             get(|| async {

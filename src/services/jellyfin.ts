@@ -26,7 +26,7 @@ import type { JellyfinDestination } from './library-destination'
 import type { PlaylistPage, PlaylistPageQuery, PlaylistSummary } from './playlist-client'
 export * from '~/jellyfin/model'
 
-type SessionEvent = 'changing' | 'settled' | 'expired'
+export type SessionEvent = 'changing' | 'settled' | 'expired'
 type ConnectionChange = { state: 'idle' | 'changing'; revision: number }
 let connection: ConnectionChange = { state: 'idle', revision: 0 }
 const sessionListeners = new Set<(event: SessionEvent) => void>()

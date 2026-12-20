@@ -3,14 +3,25 @@ import { listen } from '@tauri-apps/api/event'
 import { invoke } from './native-command'
 import type { PlaybackCommand } from './playback-client'
 
+type Control = { type: 'control'; generation: number } & (
+  | { action: 'next' | 'previous' | 'play' }
+  | { action: 'seek'; positionMs: number }
+  | { action: 'playEntry'; steps: number }
+)
+
+export function playbackCommand(control: Control): PlaybackCommand {
+  switch (control.action) {
+    case 'playEntry':
+      return { type: 'skipTo', generation: control.generation, steps: control.steps }
+    case 'seek':
+      return { type: 'seek', positionMs: control.positionMs }
+    default:
+      return { type: control.action }
+  }
+}
+
 export type CompanionAudio =
-  | {
-      type: 'control'
-      generation: number
-      action: 'next' | 'previous' | 'seek' | 'play' | 'playEntry'
-      positionMs: number | null
-      steps: number | null
-    }
+  | Control
   | { type: 'preload'; trackId: string; positionMs: number }
   | { type: 'releaseTransfer'; trackId: string; generation: number }
   | Extract<PlaybackCommand, { type: 'receiveTransfer' | 'deviceQueue' }>
@@ -31,10 +42,13 @@ export function bindCompanionAudio(run: (action: CompanionAudio, signal: AbortSi
       // A failed transfer stays failed. The sender decides what to do next.
     } finally {
       active.delete(ticket)
-      await invoke('finish_companion_audio', { ticket, positionMs }).catch(() => undefined)
+      await invoke('finish_companion_audio', { ticket, positionMs: request.signal.aborted ? null : positionMs }).catch(
+        () => undefined
+      )
     }
   })
   return () => {
+    if (disposed) return
     disposed = true
     for (const request of active.values()) request.abort()
     for (const subscription of [cancel, commands]) void subscription.then((off) => off()).catch(() => undefined)

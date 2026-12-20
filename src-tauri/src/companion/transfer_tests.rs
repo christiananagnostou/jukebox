@@ -1,6 +1,8 @@
 use super::*;
 use crate::{
-    jellyfin::integration_tests::companion_track, library::LibraryState, playback::PlaybackState,
+    jellyfin::integration_tests::{companion_track, index_companion_tracks},
+    library::LibraryState,
+    playback::PlaybackState,
 };
 use axum::{
     body::{to_bytes, Body},
@@ -50,7 +52,7 @@ async fn fixture() -> (Companion, Arc<PlaybackState>) {
                     position_ms,
                     steps,
                 } => {
-                    use devices::Action;
+                    use commands::Action;
                     let command = match action {
                         Action::PlayEntry => {
                             json!({"type":"skipTo","steps":steps,"generation":generation})
@@ -61,7 +63,7 @@ async fn fixture() -> (Companion, Arc<PlaybackState>) {
                     audio.test_command(command);
                     if audio.reader().transfer_stamp().is_none() {
                         audio.test_command(json!({"type":"commitTransition"}));
-                        let id = audio.reader().transfer_stamp().unwrap().2.unwrap();
+                        let id = audio.reader().transfer_stamp().unwrap().track_id.unwrap();
                         let duration = if id.ends_with(&"4".repeat(32)) {
                             197000
                         } else {
@@ -210,14 +212,14 @@ fn transfer_contract_is_device_bound_exactly_once_and_preserves_repeats() {
 fn a_late_audio_ticket_cannot_touch_the_renderer_after_a_local_seek() {
     block_on(async {
         let (state, player) = fixture().await;
-        let (_, generation, track) = state.playback.transfer_stamp().unwrap();
+        let stamp = state.playback.transfer_stamp().unwrap();
         let (reply, _receiver) = oneshot::channel();
         *state.transfers.audio.lock().await = Some(PendingAudio {
             device: "phone".into(),
             ticket: "queued".into(),
             action: Some(AudioAction::ReleaseTransfer {
-                generation,
-                track_id: track.unwrap(),
+                generation: stamp.generation,
+                track_id: stamp.track_id.unwrap(),
             }),
             reply,
             cancelled: CancellationToken::new(),
@@ -228,7 +230,10 @@ fn a_late_audio_ticket_cannot_touch_the_renderer_after_a_local_seek() {
             .take("queued", &state.playback)
             .await
             .is_none());
-        assert_eq!(state.playback.preview("test").unwrap().position_ms, 16000);
+        assert_eq!(
+            state.playback.preview_limit("test", 5).unwrap().position_ms,
+            16000
+        );
     });
 }
 
@@ -238,7 +243,7 @@ fn outgoing_queue_stops_at_the_first_private_item_or_the_limit() {
         for count in [1, MAX_NEXT, MAX_NEXT + 1] {
             let (state, player) = fixture().await;
             let (token, _) = pair(&state).await;
-            let (_, _, track) = state.playback.transfer_stamp().unwrap();
+            let track = state.playback.transfer_stamp().unwrap().track_id;
             let mut entries: Vec<_> = (0..count)
                 .map(|i| json!({"entryId":format!("item{i}"),"trackId":track}))
                 .collect();
@@ -320,7 +325,7 @@ fn stale_forged_expired_cancelled_or_revoked_transfers_cannot_pause() {
                     StatusCode::UNAUTHORIZED
                 }
                 "expired" => {
-                    state.transfers.records.lock().await[0].expires = Instant::now();
+                    state.transfers.transactions.lock().await.records[0].expires = Instant::now();
                     StatusCode::GONE
                 }
                 "cancel" => {
@@ -807,5 +812,258 @@ fn phone_output_cannot_be_taken_by_a_different_paired_phone() {
             call(&state, &first, "GET", "playback", Value::Null).await.1["output"],
             "phone"
         );
+    });
+}
+
+#[test]
+#[ignore = "Timing probe for the companion's 10,000-track queue"]
+fn benchmark_companion_queue() {
+    block_on(async {
+        let (mut state, player) = fixture().await;
+        let (_, id) = pair(&state).await;
+        let account = state.jellyfin.transfer_account().await.unwrap();
+        let device = DeviceGrant {
+            id,
+            transfer_account: Some(account.key),
+        };
+        let current = state.playback.transfer_stamp().unwrap().track_id.unwrap();
+        let indexed =
+            index_companion_tracks(&mut state.jellyfin, state.library.clone(), "a1", 10_000).await;
+        for (label, ids) in [("stream", vec![current; 10_000]), ("catalog", indexed)] {
+            let mut first = Vec::new();
+            let mut jumped = Vec::new();
+            let mut samples = Vec::new();
+            let mut previous = Vec::new();
+            let mut output = Vec::new();
+            for i in 0..16 {
+                player.test_command(
+                    json!({"type":"replaceContext","trackIds":ids,"startIndex":0,"autoplay":true}),
+                );
+                player.test_command(json!({"type":"commitTransition"}));
+                let start = Instant::now();
+                let _ = state.page(&device, 0, 99).await.unwrap();
+                let beginning = start.elapsed();
+                let start = Instant::now();
+                let initial = state.page(&device, 9900, 99).await.unwrap();
+                let jump = start.elapsed();
+                let start = Instant::now();
+                let page = state.page(&device, 9900, 99).await.unwrap();
+                let took = start.elapsed();
+                let result = serde_json::to_value(page).unwrap();
+                assert_eq!(result, serde_json::to_value(initial).unwrap());
+                assert_eq!(result["upNext"].as_array().unwrap().len(), 99);
+                assert_eq!(
+                    result["upNext"][98]["source"]["itemId"],
+                    ids[9999].rsplit('_').next().unwrap()
+                );
+                assert_eq!(result["hasMore"], false);
+                let start = Instant::now();
+                for _ in 0..20 {
+                    std::hint::black_box(state.playback.previous_track());
+                }
+                let back = start.elapsed() / 20;
+                let start = Instant::now();
+                for _ in 0..100 {
+                    std::hint::black_box(state.output_for(&device.id).await);
+                }
+                let status = start.elapsed() / 100;
+                if i > 0 {
+                    first.push(beginning);
+                    jumped.push(jump);
+                    samples.push(took);
+                    previous.push(back);
+                    output.push(status);
+                }
+            }
+            for (op, mut values) in [
+                ("first page", first),
+                ("direct jump to last page", jumped),
+                ("warm last page", samples),
+                ("previous", previous),
+                ("output", output),
+            ] {
+                values.sort();
+                eprintln!(
+                    "companion {label} {op} median over 15 samples: {:?}",
+                    values[7]
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn queue_and_handoff_preserve_root_scoped_repeats_and_stop_at_missing_metadata() {
+    block_on(async {
+        let (mut state, player) = fixture().await;
+        let (token, _) = pair(&state).await;
+        let first = state.playback.transfer_stamp().unwrap().track_id.unwrap();
+        let a = index_companion_tracks(&mut state.jellyfin, state.library.clone(), "a1", 3).await;
+        let b = index_companion_tracks(&mut state.jellyfin, state.library.clone(), "b2", 1).await;
+        // A matching raw item in a different root is not a substitute.
+        let missing = a[1].replace("_a1_", "_b2_");
+        let ids = [&first, &a[0], &b[0], &a[0], &missing, &a[2]];
+        player.test_command(
+            json!({"type":"replaceContext","trackIds":ids,"startIndex":0,"autoplay":true}),
+        );
+        player.test_command(json!({"type":"commitTransition"}));
+        player.test_command(json!({"type":"updateDuration","durationMs":246000}));
+        let page = call(&state, &token, "GET", "playback/queue", Value::Null)
+            .await
+            .1;
+        let upcoming = page["upNext"].as_array().unwrap();
+        assert_eq!(
+            upcoming
+                .iter()
+                .map(|item| &item["title"])
+                .collect::<Vec<_>>(),
+            ["Track a1 0", "Track b2 0", "Track a1 0"]
+        );
+        assert_ne!(upcoming[0]["entryId"], upcoming[2]["entryId"]);
+        assert_eq!(page["hasMore"], false);
+        let prepare = request(&state, &token, "toPhone").await;
+        let response = call(&state, &token, "POST", "transfer/prepare", prepare)
+            .await
+            .1;
+        assert_eq!(response["nextItemIds"], json!(vec!["0".repeat(32); 3]));
+        assert_eq!(response["hasMore"], true);
+
+        let account = state.jellyfin.transfer_account().await.unwrap();
+        let blocked =
+            index_companion_tracks(&mut state.jellyfin, state.library.clone(), "c3", 1).await;
+        let ids = [a[0].as_str(), &blocked[0], &a[1]];
+        assert_eq!(state.jellyfin.shared_tracks(&account, ids).await.len(), 1);
+        account.grant.cancel();
+        assert!(state.jellyfin.shared_tracks(&account, ids).await.is_empty());
+    });
+}
+
+#[test]
+fn a_validated_page_offset_never_survives_a_new_account_or_a_private_queue_edit() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        let original = state.jellyfin.transfer_account().await.unwrap();
+        let (second, _) = fixture().await;
+        let other = second.jellyfin.transfer_account().await.unwrap();
+        assert_ne!(original.key, other.key);
+        let page = |account: &TransferAccount| {
+            state
+                .playback
+                .preview_page("session", 1, 2, account)
+                .unwrap()
+                .entries
+        };
+        assert_eq!(page(&original).len(), 2);
+        assert_eq!(page(&other).len(), 1);
+        assert_eq!(page(&original).len(), 2);
+        player.test_command(
+            json!({"type":"enqueue","entries":[{"entryId":"hidden","trackId":"local"}]}),
+        );
+        assert_eq!(page(&original).len(), 1);
+        player.test_command(json!({"type":"clearUpcoming"}));
+        assert_eq!(page(&original).len(), 2);
+    });
+}
+
+#[test]
+fn pages_and_skips_match_the_committed_play_order_across_private_boundaries() {
+    block_on(async {
+        let (state, player) = fixture().await;
+        let account = state.jellyfin.transfer_account().await.unwrap();
+        let track = state.playback.transfer_stamp().unwrap().track_id.unwrap();
+        let shared = |id: &str| account.item_id(id).is_some();
+        let page = |offset, limit| {
+            state
+                .playback
+                .preview_page("session", offset, limit, &account)
+                .unwrap()
+        };
+        for repeat in ["off", "all", "one"] {
+            player.test_command(json!({"type":"setRepeat","repeatMode":repeat}));
+            for private in 0..5 {
+                let entries = (0..4)
+                    .map(|n| {
+                        json!({
+                            "entryId":format!("queued-{private}-{n}"),
+                            "trackId": if n == private { "private" } else { track.as_str() }
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                player.test_command(json!({"type":"enqueue","entries":entries}));
+                let full = page(0, 12).entries;
+                let boundary = full
+                    .iter()
+                    .position(|entry| !shared(&entry.1))
+                    .unwrap_or(full.len());
+                for offset in 0..=full.len() {
+                    for limit in 1..=5 {
+                        let partial = page(offset, limit).entries;
+                        assert_eq!(partial[0], full[0]);
+                        assert!(partial.len() <= limit);
+                        let expected = full
+                            .iter()
+                            .skip(1 + offset)
+                            .take(limit - 1)
+                            .take_while(|(_, id)| shared(id));
+                        let visible = partial.iter().skip(1).take_while(|(_, id)| shared(id));
+                        if offset >= boundary {
+                            assert_eq!(partial.len(), 1)
+                        } else {
+                            assert!(visible.eq(expected))
+                        }
+                    }
+                }
+                for (index, (key, _)) in full.iter().enumerate().skip(1) {
+                    assert_eq!(
+                        state.playback.steps_to_entry("session", key, shared),
+                        Some((index, index < boundary))
+                    );
+                }
+                let playback =
+                    serde_json::to_value(state.now_playing(&account, 4, 3).await).unwrap();
+                if private < 4 {
+                    assert_eq!(playback["upNext"], json!([]));
+                }
+                player.test_command(json!({"type":"clearUpcoming"}));
+            }
+        }
+    });
+}
+
+#[test]
+fn failed_commits_are_terminal_and_cannot_be_retried_with_a_different_position() {
+    block_on(async {
+        let (mut state, player) = fixture().await;
+        let (token, _) = pair(&state).await;
+        let prepare = request(&state, &token, "toDesktop").await;
+        assert_eq!(
+            call(&state, &token, "POST", "transfer/prepare", prepare.clone())
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let before = player.reader().transfer_stamp();
+        let original = state.transfers.notify.replace(Arc::new(|_, _| false));
+        let commit = contract()["toDesktop"]["commit"].clone();
+        let result = call(&state, &token, "POST", "transfer/commit", commit.clone()).await;
+        assert_eq!(result.1["state"], "failed");
+        state.transfers.notify = original;
+        assert_eq!(
+            call(&state, &token, "POST", "transfer/commit", commit.clone()).await,
+            result
+        );
+        assert_eq!(
+            call(&state, &token, "POST", "transfer/prepare", prepare).await,
+            result
+        );
+        let mut different = commit;
+        different["positionMs"] = json!(0);
+        assert_eq!(
+            call(&state, &token, "POST", "transfer/commit", different)
+                .await
+                .0,
+            STALE
+        );
+        assert_eq!(before, player.reader().transfer_stamp());
     });
 }
