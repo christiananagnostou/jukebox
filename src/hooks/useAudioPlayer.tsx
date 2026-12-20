@@ -4,7 +4,7 @@ import type { PlaybackPreparation, PlaybackSource, Song, Store } from '~/App'
 import { parseJellyfinId } from '~/jellyfin/model'
 import { BrowserAudioTransport, type AudioTransport } from '~/services/audio-transport'
 import { CatalogOrderChanged, readCatalogContinuation, type CatalogContinuation } from '~/services/catalog-continuation'
-import { bindCompanionAudio, preflightAudio, type CompanionAudio } from '~/services/companion-audio'
+import { bindCompanionAudio, playbackCommand, preflightAudio, type CompanionAudio } from '~/services/companion-audio'
 import {
   EQUALIZER_STORAGE_KEY,
   equalizerPreset,
@@ -891,14 +891,17 @@ export function createPlaybackController(
     refreshVisibleMetadata()
   }
 
-  const withIntent = async (operation: (signal: AbortSignal) => Promise<void>) => {
+  const withIntent = async (operation: (signal: AbortSignal) => Promise<void>, remote?: AbortSignal) => {
     intent?.abort()
     const request = new AbortController()
     intent = request
+    const signal = remote ? AbortSignal.any([remote, request.signal]) : request.signal
     try {
-      await operation(request.signal)
+      await operation(signal)
+      // Superseded local clicks finish quietly. A phone needs an explicit failure.
+      if (remote) signal.throwIfAborted()
     } catch (error) {
-      if (!request.signal.aborted) throw error
+      if (remote || !signal.aborted) throw error
     } finally {
       if (intent === request) intent = undefined
     }
@@ -1103,17 +1106,7 @@ export function createPlaybackController(
         return mirroredSnapshot?.positionMs ?? 0
       }
       if (action.type === 'control') {
-        const command: PlaybackCommand =
-          action.action === 'playEntry'
-            ? { type: 'skipTo', generation: action.generation, steps: action.steps ?? 0 }
-            : action.action === 'seek'
-              ? { type: 'seek', positionMs: action.positionMs ?? 0 }
-              : { type: action.action }
-        await withIntent(async (local) => {
-          const combined = AbortSignal.any([signal, local])
-          await runTransition(command, combined)
-          if (combined.aborted) throw failed()
-        })
+        await withIntent((combined) => runTransition(playbackCommand(action), combined), signal)
         if (
           !mirroredSnapshot?.current ||
           mirroredSnapshot.error ||
@@ -1153,18 +1146,18 @@ export function createPlaybackController(
         return action.positionMs
       }
       const epoch = mirroredSnapshot?.context.epoch
-      await withIntent(async (local) => {
-        const combined = AbortSignal.any([signal, local])
-        await runTransition(action, combined, {
-          trackIds: action.trackIds,
-          index: 0,
-          song,
-          songs: [song],
-          remoteGeneration: generation,
-          url,
-        })
-        if (combined.aborted) throw failed()
-      })
+      await withIntent(
+        (combined) =>
+          runTransition(action, combined, {
+            trackIds: action.trackIds,
+            index: 0,
+            song,
+            songs: [song],
+            remoteGeneration: generation,
+            url,
+          }),
+        signal
+      )
       if (
         mirroredSnapshot?.context.epoch === epoch ||
         mirroredSnapshot?.current?.trackId !== trackId ||

@@ -47,6 +47,9 @@ mod catalog;
 #[path = "jellyfin_catalog_sync.rs"]
 mod catalog_sync;
 pub(crate) use catalog_sync::GroupCatalogAccess;
+#[path = "jellyfin_companion.rs"]
+mod companion;
+pub(crate) use companion::TransferAccount;
 #[path = "jellyfin_credentials.rs"]
 mod credentials;
 #[path = "jellyfin_details.rs"]

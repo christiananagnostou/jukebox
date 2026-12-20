@@ -1,5 +1,5 @@
 use super::Companion;
-use crate::jellyfin::reporting::TransferAccount;
+use crate::jellyfin::TransferAccount;
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -60,27 +60,21 @@ impl Companion {
         limit: usize,
     ) -> Playback {
         let stopped = Playback::Stopped { status: "stopped" };
-        let Some(preview) = self
-            .playback
-            .preview_limit(&self.session_id, offset + limit + 2)
+        let Some(preview) =
+            self.playback
+                .preview_page(&self.session_id, offset, limit + 2, account)
         else {
             return stopped;
         };
-        let mut entries = Vec::with_capacity(limit + 2);
-        // Stop at the first private entry even if the requested page starts later.
-        for (index, (entry_id, id)) in preview.entries.into_iter().enumerate() {
-            let Some(item_id) = account.item_id(&id) else {
-                break;
-            };
-            if index > 0 && index <= offset {
-                continue;
-            }
-            let Some(metadata) = self.jellyfin.shared_track(&id, account).await else {
-                break;
-            };
+        let tracks = self
+            .jellyfin
+            .shared_tracks(account, preview.entries.iter().map(|(_, id)| id.as_str()))
+            .await;
+        let mut entries = Vec::with_capacity(tracks.len());
+        for ((entry_id, _), (item_id, metadata)) in preview.entries.iter().zip(tracks) {
             let title = display_text(&metadata.name);
             entries.push(Entry {
-                entry_id,
+                entry_id: entry_id.clone(),
                 title: if title.is_empty() {
                     "Untitled track".into()
                 } else {

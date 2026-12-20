@@ -457,6 +457,25 @@ describe('native-backed playback controller', () => {
     expect(store.playback.isPaused).toBe(true)
     expect((await bridge.getSnapshot()).positionMs).toBe(113625)
   })
+  it('reports a superseded phone command as failed and keeps the newer desktop selection', async () => {
+    const { controller, transport, store } = setup()
+    await controller.playTracks([song('first'), song('second')], 0)
+    const held = deferred()
+    transport.queuePlay(held.promise)
+    const command = controller.transfer(
+      { type: 'control', action: 'next', generation: 1 },
+      new AbortController().signal
+    )
+    const cancelled = expect(command).rejects.toThrow()
+    await flushPromises()
+    expect(transport.playCalls).toBe(2)
+    await controller.playTracks([song('replacement')], 0)
+    held.resolve()
+    await cancelled
+    expect(store.playback.current?.id).toBe('replacement')
+    expect(store.playback.error).toBe('')
+  })
+
   it('does not commit or replay audio when a phone transfer fails to decode', async () => {
     const remote = song('jf_0123456789abcdef0123456789abcdef_a1_f1', {
       jellyfinAudio: { durationMs: 246000, transcodes: true },

@@ -273,7 +273,7 @@ fn contract_uses_occurrences_and_committed_queue_revisions_only() {
 fn private_files_stop_the_preview_at_the_first_unshared_entry() {
     block_on(async {
         let (state, player) = fixture().await;
-        let id = state.playback.transfer_stamp().unwrap().2.unwrap();
+        let id = state.playback.transfer_stamp().unwrap().track_id.unwrap();
         player.test_command(json!({"type":"clearUpcoming"}));
         player.test_command(json!({"type":"replaceContext","trackIds":[id,"local-id",id],"autoplay":true,"startIndex":0}));
         player.test_command(json!({"type":"commitTransition"}));
@@ -357,7 +357,7 @@ fn preview_is_bounded_on_long_queues_and_edits_do_not_restart_the_current_occurr
     block_on(async {
         let (state, player) = fixture().await;
         let initial = read(&state).await;
-        let track = state.playback.transfer_stamp().unwrap().2.unwrap();
+        let track = state.playback.transfer_stamp().unwrap().track_id.unwrap();
         let entries: Vec<_> = (0..9999)
             .map(|index| json!({"entryId":format!("manual-{index}"),"trackId":track}))
             .collect();
@@ -373,7 +373,7 @@ fn preview_is_bounded_on_long_queues_and_edits_do_not_restart_the_current_occurr
         assert_eq!(
             state
                 .playback
-                .preview(&state.session_id)
+                .preview_limit(&state.session_id, 5)
                 .unwrap()
                 .entries
                 .len(),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::jellyfin::reporting::TransferAccount;
+use crate::jellyfin::TransferAccount;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
