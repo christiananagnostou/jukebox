@@ -12,8 +12,8 @@ use sqlx::SqliteConnection;
 use std::collections::HashSet;
 
 type Result<T> = std::result::Result<T, StatusCode>;
-const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
-const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+pub(super) const INVALID: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+pub(super) const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 pub(super) fn routes() -> Router<Companion> {
     Router::new()
@@ -40,33 +40,50 @@ struct Day {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ListeningDevice {
-    device_id: String,
+    pub(crate) device_id: String,
     name: String,
     kind: &'static str,
     days: Vec<Day>,
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Snapshot {
     devices: Vec<ListeningDevice>,
+    rankings_enabled: bool,
+    rankings_shared: bool,
+}
+
+pub(super) fn is_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+pub(super) fn validate_identity(
+    account: &TransferAccount,
+    server: &str,
+    user: &str,
+    device: &str,
+) -> Result<()> {
+    if server != account.server_id || user != account.user_id {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !is_id(device) {
+        return Err(INVALID);
+    }
+    if device == account.listening_id() {
+        return Err(StatusCode::CONFLICT);
+    }
+    Ok(())
 }
 
 impl Upload {
     fn validate(&self, account: &TransferAccount) -> Result<()> {
-        if self.server_id != account.server_id || self.user_id != account.user_id {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        if self.device_id.len() != 32
-            || !self
-                .device_id
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || self.days.len() > 366
-        {
+        validate_identity(account, &self.server_id, &self.user_id, &self.device_id)?;
+        if self.days.len() > 366 {
             return Err(INVALID);
-        }
-        if self.device_id == account.listening_id() {
-            return Err(StatusCode::CONFLICT);
         }
         let mut dates = HashSet::new();
         for day in &self.days {
@@ -120,19 +137,8 @@ async fn merge(
             return Err(StatusCode::CONFLICT);
         }
     }
-    let days = serde_json::to_string(&upload.days).map_err(|_| INVALID)?;
-    // Round-trip dates through SQLite to reject impossible month/day pairs.
-    let invalid = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM (SELECT value->>'date' AS d FROM json_each(?))
-            WHERE date(d,'+0 days') IS NOT d OR d > date('now','localtime','+1 day'))",
-    )
-    .bind(&days)
-    .fetch_one(&mut *db)
-    .await
-    .map_err(|_| UNAVAILABLE)?;
-    if invalid {
-        return Err(INVALID);
-    }
+    let days = validated_rows(db, &upload.days).await?;
+    let expired = expire_items(db, pairing).await?;
     let deleted = sqlx::query(
         "DELETE FROM companion_listening_days WHERE pairing=? AND day < date('now','localtime','-364 days')",
     )
@@ -152,7 +158,39 @@ async fn merge(
     .execute(db)
     .await
     .map_err(|_| UNAVAILABLE)?;
-    Ok(assigned.is_none() || added.rows_affected() > 0 || deleted.rows_affected() > 0)
+    Ok(assigned.is_none() || added.rows_affected() > 0 || deleted.rows_affected() > 0 || expired)
+}
+
+pub(super) async fn expire_items(db: &mut SqliteConnection, pairing: &str) -> Result<bool> {
+    let removed = sqlx::query(
+        "DELETE FROM companion_listening_items WHERE pairing=? AND day<date('now','localtime','-364 days')",
+    )
+    .bind(pairing)
+    .execute(db)
+    .await
+    .map_err(|_| UNAVAILABLE)?;
+    Ok(removed.rows_affected() > 0)
+}
+
+pub(super) async fn validated_rows(
+    db: &mut SqliteConnection,
+    rows: &[impl Serialize],
+) -> Result<String> {
+    let rows = serde_json::to_string(rows).map_err(|_| INVALID)?;
+    // Round-trip dates through SQLite to reject impossible month/day pairs.
+    let invalid = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM (SELECT value->>'date' AS d FROM json_each(?))
+            WHERE d NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
+               OR date(d,'+0 days') IS NOT d OR d > date('now','localtime','+1 day'))",
+    )
+    .bind(&rows)
+    .fetch_one(db)
+    .await
+    .map_err(|_| UNAVAILABLE)?;
+    if invalid {
+        return Err(INVALID);
+    }
+    Ok(rows)
 }
 
 // The native chart and the paired response read one authoritative snapshot.
@@ -224,13 +262,31 @@ async fn sync(
         .await
         .map_err(|_| UNAVAILABLE)?;
     let changed = merge(&mut db, &account.key, &grant.id, &upload).await?;
+    let (rankings_enabled, rankings_shared): (bool, bool) =
+        sqlx::query_as("SELECT rankings_enabled,rankings_shared FROM companion_devices WHERE id=?")
+            .bind(&grant.id)
+            .fetch_one(&mut *db)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+    let stamp = sqlx::query(
+        "UPDATE companion_devices SET listening_synced_at=unixepoch()
+         WHERE id=? AND (listening_synced_at IS NULL OR abs(unixepoch()-listening_synced_at)>=60)",
+    )
+    .bind(&grant.id)
+    .execute(&mut *db)
+    .await
+    .map_err(|_| UNAVAILABLE)?;
     let devices = devices(&mut db, &account).await.map_err(|_| UNAVAILABLE)?;
     if account.grant.is_cancelled() {
         return Err(StatusCode::FORBIDDEN);
     }
     db.commit().await.map_err(|_| UNAVAILABLE)?;
-    if changed {
+    if changed || stamp.rows_affected() > 0 {
         state.listening_changed();
     }
-    Ok(Json(Snapshot { devices }))
+    Ok(Json(Snapshot {
+        devices,
+        rankings_enabled,
+        rankings_shared,
+    }))
 }

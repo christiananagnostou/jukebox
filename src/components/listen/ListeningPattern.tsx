@@ -9,7 +9,7 @@ const times = Array.from({ length: 24 }, (_, hour) => {
   return date.toLocaleTimeString(undefined, { hour: 'numeric' })
 })
 
-export const ListeningPattern = component$<{ hours: number[] }>((props) => {
+export const ListeningPattern = component$<{ hours: number[]; device?: string }>((props) => {
   const cursor = useSignal<number>()
   const peak = useComputed$(() => Math.max(...props.hours))
   const active = cursor.value ?? props.hours.indexOf(peak.value)
@@ -18,7 +18,7 @@ export const ListeningPattern = component$<{ hours: number[] }>((props) => {
   return (
     <section class="listening-pattern" aria-label="When you listen">
       <div class="listening-caption">
-        <h2>When you listen</h2>
+        <h2>When you listen{props.device && ' on this ' + props.device}</h2>
         <span>
           {cursor.value == null ? 'Peak hour · ' : ''}
           {describe(active)}

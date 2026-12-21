@@ -9,6 +9,7 @@ import { invoke } from './native-command'
 import { createPlaybackViewState, readyPlaybackTrack } from './playback-view'
 
 export interface PairedDevice {
+  rankingsEnabled?: boolean
   id: string
   name: string
 }

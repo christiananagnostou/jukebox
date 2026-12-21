@@ -305,7 +305,7 @@ test('a remembered iPhone can come online and go offline without a new pairing',
   await expect(unpair).toBeEnabled()
   const session = (await recordedCalls(page))
     .filter((call) =>
-      /^(set_remote_access_enabled|start_tailscale_serve|stop_tailscale_serve|revoke_companion|begin_companion_pairing)$/.test(
+      /^(set_remote_access_enabled|start_tailscale_serve|stop_tailscale_serve|revoke_companion|begin_companion_pairing|set_companion_rankings)$/.test(
         call.command
       )
     )
@@ -328,7 +328,10 @@ test('a shared HTTPS endpoint survives going offline and reconnecting with a pai
   await expect(add).toBeEnabled()
   await expect(page.getByText('Connected', { exact: true })).toBeVisible()
   await expect(page.getByText(/Another iPhone|Connection details|Check status|Tailscale|local server/i)).toHaveCount(0)
-  await expect(page.getByRole('switch')).toHaveCount(1)
+  const controls = page.getByRole('region', { name: 'Playback devices controls' })
+  await expect(controls.getByRole('switch')).toHaveCount(1)
+  const rankings = page.getByRole('switch', { name: 'Share rankings with iPhone' })
+  await expect(rankings).not.toBeChecked()
   await access.press('Space')
   await expect(access).not.toBeChecked()
   await expect(unpair).toBeEnabled()
@@ -339,6 +342,7 @@ test('a shared HTTPS endpoint survives going offline and reconnecting with a pai
   await expect(access).toBeChecked()
   await expect(add).toBeEnabled()
   await expect(unpair).toBeEnabled()
+  await expect(rankings).not.toBeChecked()
   const calls = await recordedCalls(page)
   expect(calls.filter((c) => c.command === 'set_remote_access_enabled').map((c) => c.args.enabled)).toEqual([
     false,
@@ -346,7 +350,9 @@ test('a shared HTTPS endpoint survives going offline and reconnecting with a pai
   ])
   expect(
     calls.some((c) =>
-      /^(start_tailscale_serve|stop_tailscale_serve|revoke_companion|begin_companion_pairing)$/.test(c.command)
+      /^(start_tailscale_serve|stop_tailscale_serve|revoke_companion|begin_companion_pairing|set_companion_rankings)$/.test(
+        c.command
+      )
     )
   ).toBe(false)
   await add.press('Enter')
@@ -514,4 +520,23 @@ test('A targeted retry recovers a failed device lookup without reloading or star
   const calls = await recordedCalls(page)
   expect(calls.filter((c) => c.command === 'companion_status')).toHaveLength(2)
   expect(calls.some((c) => /^(start_tailscale_serve|begin_companion_pairing)$/.test(c.command))).toBe(false)
+})
+
+test('sharing song rankings is a separate per-device opt-in and leaves playback paired', async ({ page }) => {
+  await mockDesktop(page, { playbackPhone: true })
+  await page.goto('/remote/')
+  const toggle = page.getByRole('switch', { name: 'Share rankings with iPhone' })
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await expect(page.getByText(/Turn on Share rankings/)).toBeVisible()
+  await toggle.press('Space')
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByRole('button', { name: 'Unpair iPhone' })).toBeEnabled()
+  const calls = await recordedCalls(page)
+  expect(calls.filter((c) => c.command === 'set_companion_rankings').map((c) => c.args)).toEqual([
+    { id: 'phone', enabled: true },
+    { id: 'phone', enabled: false },
+  ])
+  expect(calls.some((c) => c.command === 'revoke_companion')).toBe(false)
 })

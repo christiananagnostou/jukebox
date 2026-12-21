@@ -224,6 +224,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             companion::cancel_companion_pairing,
             companion::companion_status,
             companion::revoke_companion,
+            companion::set_companion_rankings,
             companion::transfer::devices::request_playback_device,
             companion::transfer::devices::phone_playback_tracks,
             companion::transfer::take_companion_audio,

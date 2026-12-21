@@ -78,6 +78,7 @@ export type NativeCommand =
   | 'resolve_playback_tracks'
   | 'revoke_companion'
   | 'search_jellyfin_playlist_contents'
+  | 'set_companion_rankings'
   | 'set_library_root_enabled'
   | 'set_remote_access_enabled'
   | 'set_settings'

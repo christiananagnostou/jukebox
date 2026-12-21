@@ -1,12 +1,12 @@
 use super::*;
 
-fn upload(date: &str, ms: i64) -> Value {
+pub(super) fn upload(date: &str, ms: i64) -> Value {
     let pair = devices_contract()["pair"].clone();
     json!({"serverId": pair["serverId"], "userId": pair["userId"], "deviceId": "e".repeat(32),
         "days":[{"date":date, "listenedMs":ms}]})
 }
 
-async fn sync(state: &Companion, token: &str, body: Value) -> (StatusCode, Value) {
+pub(super) async fn sync(state: &Companion, token: &str, body: Value) -> (StatusCode, Value) {
     call(state, token, "POST", "listening/sync", body).await
 }
 
