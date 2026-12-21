@@ -22,7 +22,7 @@ export default component$(() => {
   const actions = useContext(StoreActionsContext)
   const connection = useDeviceConnection()
   const { state, change } = connection
-  const { state: pairing, pair, remove, copy } = usePhonePairing(connection)
+  const { state: pairing, pair, remove, copy, shareRankings } = usePhonePairing(connection)
   const devices = store.devices?.devices ?? []
   const signedIn = store.devices?.signedIn
   const { status, busy } = state
@@ -210,28 +210,45 @@ export default component$(() => {
       )}
 
       {devices.length > 0 && (
-        <section class="settings-control-group" aria-label="Paired devices">
+        <div aria-label="Paired devices" role="region">
           {devices.map((device) => (
-            <div key={device.id} class="settings-control-row">
-              <div>
-                <h2>
-                  <NavigationIcon name="phone" />
-                  {device.name}
-                </h2>
-                <p>{online && store.devices?.output.online.includes(device.id) ? 'Connected' : 'Paired'}</p>
+            <section key={device.id} class="settings-control-group">
+              <div class="settings-control-row">
+                <div>
+                  <h2>
+                    <NavigationIcon name="phone" />
+                    {device.name}
+                  </h2>
+                  <p>{online && store.devices?.output.online.includes(device.id) ? 'Connected' : 'Paired'}</p>
+                </div>
+                <button
+                  type="button"
+                  class="workspace-secondary-action"
+                  disabled={pairing.busy}
+                  aria-label={'Unpair ' + device.name}
+                  onClick$={() => remove(device.id)}
+                >
+                  Unpair
+                </button>
               </div>
-              <button
-                type="button"
-                class="workspace-secondary-action"
-                disabled={pairing.busy}
-                aria-label={'Unpair ' + device.name}
-                onClick$={() => remove(device.id)}
-              >
-                Unpair
-              </button>
-            </div>
+              <div class="settings-control-row">
+                <div>
+                  <h2>Share rankings</h2>
+                  <p>
+                    Share daily Jellyfin song IDs, play counts and time with paired devices for up to a year. Turn this
+                    on in both apps. Local files stay private.
+                  </p>
+                </div>
+                <Switch
+                  label={'Share rankings with ' + device.name}
+                  checked={!!device.rankingsEnabled}
+                  disabled={pairing.busy}
+                  onToggle$={() => shareRankings(device.id, !device.rankingsEnabled)}
+                />
+              </div>
+            </section>
           ))}
-        </section>
+        </div>
       )}
       {pairing.message && (
         <p class="settings-message" role="status">

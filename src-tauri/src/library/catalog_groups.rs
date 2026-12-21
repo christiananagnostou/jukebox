@@ -1,5 +1,6 @@
 mod data;
 mod index;
+mod insights;
 mod listen;
 
 use std::cmp::Ordering;
@@ -809,18 +810,12 @@ impl LibraryState {
             }
         };
         let (ordered, overview) = if let Some(request) = &query.listen {
-            let (rows, mut overview) = request.read(&mut connection, &index.index, &query).await?;
-            if let Some(summary) = &mut overview {
-                if let Some(account) = access
-                    .as_ref()
-                    .and_then(GroupCatalogAccess::listening_account)
-                {
-                    summary.devices =
-                        crate::companion::listening::devices(&mut connection, &account)
-                            .await
-                            .map_err(|_| LibraryError::database())?;
-                }
-            }
+            let account = access
+                .as_ref()
+                .and_then(GroupCatalogAccess::listening_account);
+            let (rows, overview) = request
+                .read(&mut connection, &index.index, &query, account.as_ref())
+                .await?;
             (
                 Arc::new(OrderedCatalog {
                     rows,

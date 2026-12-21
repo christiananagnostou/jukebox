@@ -18,6 +18,7 @@ use tokio::sync::Mutex;
 pub(crate) mod listening;
 mod now_playing;
 mod pairing;
+mod rankings;
 pub(crate) mod transfer;
 
 const PAIRING_TIME: Duration = Duration::from_secs(120);
@@ -73,6 +74,7 @@ struct PairResponse {
 struct Device {
     id: String,
     name: String,
+    rankings_enabled: bool,
 }
 
 #[derive(Serialize)]
@@ -190,7 +192,7 @@ impl Companion {
             })
             .map(|invite| invite.id.clone());
         let devices = sqlx::query_as(
-            "SELECT id,name FROM companion_devices WHERE transfer_account=? ORDER BY rowid",
+            "SELECT id,name,rankings_enabled FROM companion_devices WHERE transfer_account=? ORDER BY rowid",
         )
         .bind(binding)
         .fetch_all(&self.library.pool())
@@ -272,6 +274,7 @@ impl Companion {
             .route("/api/v1/playback", get(playback))
             .layer(DefaultBodyLimit::max(1024))
             .merge(listening::routes())
+            .merge(rankings::routes())
             .merge(transfer::routes())
             .merge(transfer::devices::routes())
             .layer(axum::middleware::map_response(
@@ -390,6 +393,15 @@ pub(crate) async fn cancel_companion_pairing(
 ) -> Result<(), &'static str> {
     state.cancel(Some(&id)).await;
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn set_companion_rankings(
+    state: tauri::State<'_, Companion>,
+    id: String,
+    enabled: bool,
+) -> Result<(), &'static str> {
+    state.set_rankings(&id, enabled).await
 }
 
 #[tauri::command]

@@ -32,6 +32,7 @@ type DesktopFixtureOptions = {
   failOpenLogs?: boolean
   playbackPhone?: boolean
   pairedListening?: boolean
+  rankingSync?: boolean
   firstDeviceStatus?: 'pending' | 'failed'
   failServe?: boolean
   holdFirstCollection?: boolean
@@ -380,7 +381,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     })
     let serving = false
     let pairingId: string | null = null
-    const phone = { id: 'phone', name: 'iPhone', connected: true }
+    const phone = { id: 'phone', name: 'iPhone', connected: true, rankingsEnabled: !!options.rankingSync }
     let devices = options.playbackPhone ? [phone] : []
     let phoneSelected = false
     let phonePaused = false
@@ -850,35 +851,107 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                   through: first ? 11 : 22 + i,
                 }
               }).filter((day) => day.date <= listen.end && day.plays && Math.floor(day.date / 10000) !== 2025)
+              const paired = options.pairedListening && includesRemote
+              const rankingSync = paired && options.rankingSync
+              const previous =
+                rankingSync && listen.start === 20261201
+                  ? Array.from({ length: 10 }, (_, i) => ({ date: 20261101 + i, jellyfinMs: 20 * 60000 }))
+                  : []
               const top = days.length ? items.slice(0, 5) : []
-              const leaders = ['artist', 'album', 'track'].flatMap((kind) =>
-                top.map((_, i) => ({ kind, listenedMs: (5 - i) * 60000, previousMs: 120000, plays: 5 - i }))
-              )
+              const ranked: typeof items = []
+              const leaders: {
+                kind: string
+                listenedMs: number
+                previousMs: number
+                plays: number
+                gapDays: number
+              }[] = []
+              const scopes: Record<string, unknown> = {}
+              const addScope = (id: string, rows: typeof items, count: number) => {
+                const start = leaders.length
+                for (const kind of ['artist', 'album', 'track', 'discovery', 'rediscovery']) {
+                  rows.forEach((item, i) => {
+                    if (kind === 'discovery' && i !== rows.length - 1) return
+                    if (kind === 'rediscovery' && i !== 0) return
+                    ranked.push(item)
+                    leaders.push({
+                      kind,
+                      listenedMs: (count - i) * 60000,
+                      previousMs: 120000,
+                      plays: count - i,
+                      gapDays: kind === 'rediscovery' ? 38 : 0,
+                    })
+                  })
+                }
+                scopes[id] = {
+                  start,
+                  end: leaders.length,
+                  artists: rows.length,
+                  albums: rows.length,
+                  tracks: rows.length,
+                  plays: rows.reduce((total, _, index) => total + count - index, 0),
+                  discoveries: 1,
+                  rediscoveries: 1,
+                }
+              }
+              const remoteTop = days.length ? items.filter((row) => row.copies[0].sourceId !== 'local').slice(0, 3) : []
+              if (rankingSync) {
+                const artists = ['Mira Sol', 'Paper City', 'Northline']
+                const albums = ['Night Ferry', 'First Light', 'Blue Hour']
+                remoteTop.forEach((item, index) => {
+                  if ('track' in item) {
+                    item.track = { ...item.track, artist: artists[index], album: albums[index] }
+                    item.artistId = groupId('artist', true, index)
+                    item.albumId = groupId('album', true, index)
+                  }
+                })
+              }
+              addScope('all', paired ? remoteTop : top, rankingSync ? 9 : 5)
+              if (paired) {
+                addScope('a'.repeat(32), remoteTop, 5)
+                addScope(
+                  'local',
+                  top.filter((row) => row.copies[0].sourceId === 'local'),
+                  6
+                )
+                if (rankingSync) addScope('b'.repeat(32), remoteTop.toReversed(), 4)
+              }
               const hours = Array.from({ length: 168 }, (_, i) => (i % 24 < 7 ? 0 : ((i * 3) % 13) * 60000))
               const overview = {
-                devices:
-                  options.pairedListening && includesRemote
-                    ? [
-                        {
-                          deviceId: 'a'.repeat(32),
-                          name: 'Mac',
-                          kind: 'desktop',
-                          days: days.map(({ date, jellyfinMs }) => ({
-                            date: String(date).replace(/^(....)(..)(..)$/, '$1-$2-$3'),
-                            listenedMs: jellyfinMs,
-                          })),
-                        },
-                        {
-                          deviceId: 'b'.repeat(32),
-                          name: 'iPhone',
-                          kind: 'phone',
-                          days: [6, 0, 4, 0, 8, 13, 9, 0, 0, 5, 0, 0, 7, 16, 0, 3, 8, 9].map((minutes, i) => ({
-                            date: '2026-12-' + String(i + 1).padStart(2, '0'),
-                            listenedMs: minutes * 60000,
-                          })),
-                        },
-                      ]
-                    : undefined,
+                scopes,
+                phones: paired
+                  ? [
+                      {
+                        deviceId: 'b'.repeat(32),
+                        syncedAt: Date.now() - 30000,
+                        enabled: !!rankingSync,
+                        shared: !!rankingSync,
+                        partial: false,
+                      },
+                    ]
+                  : [],
+                devices: paired
+                  ? [
+                      {
+                        deviceId: 'a'.repeat(32),
+                        name: 'Mac',
+                        kind: 'desktop',
+                        days: [...previous, ...days].map(({ date, jellyfinMs }) => ({
+                          date: String(date).replace(/^(....)(..)(..)$/, '$1-$2-$3'),
+                          listenedMs: jellyfinMs,
+                        })),
+                      },
+                      {
+                        deviceId: 'b'.repeat(32),
+                        name: 'iPhone',
+                        kind: 'phone',
+                        days: [6, 0, 4, 0, 8, 13, 9, 0, 0, 5, 0, 0, 7, 16, 0, 3, 8, 9].map((minutes, i) => ({
+                          date: '2026-12-' + String(i + 1).padStart(2, '0'),
+                          listenedMs: minutes * 60000,
+                        })),
+                      },
+                    ]
+                  : undefined,
                 days,
                 hours,
                 previousMs: 160 * 60000,
@@ -886,7 +959,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                 tracks: top.length,
                 leaders,
               }
-              return { ...page, overview, items: [...top, ...top, ...top], total: leaders.length }
+              return { ...page, overview, items: ranked, total: leaders.length }
             }
             return {
               items: items.slice(offset, offset + limit),
@@ -1541,6 +1614,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             emitFixtureEvent('companion://devices', '')
             return
           }
+          case 'set_companion_rankings':
+            devices = devices.map((d) => (d.id === args.id ? { ...d, rankingsEnabled: !!args.enabled } : d))
+            emitFixtureEvent('companion://devices', '')
+            return
           case 'revoke_companion':
             devices = devices.filter((device) => device.id !== args.id)
             phoneSelected = false

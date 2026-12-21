@@ -79,59 +79,130 @@ function chartDate(period: Period, date: number) {
   return period === 'Year' ? Math.floor(date / 100) * 100 + 1 : date
 }
 
-// The shared chart and iPhone count exactly the same Jellyfin counters. Local
-// files belong to the desktop view, where replay and rankings also include them.
+export function durationParts(ms: number) {
+  const seconds = Math.round(ms / 1000)
+  if (ms > 0 && seconds < 600) {
+    const minutes = Math.floor(seconds / 60)
+    return [
+      ...(minutes ? [{ value: minutes, unit: 'm' }] : []),
+      ...(seconds % 60 || !minutes ? [{ value: Math.max(1, seconds % 60), unit: 's' }] : []),
+    ]
+  }
+  const minutes = Math.round(ms / 60000)
+  const hours = Math.floor(minutes / 60)
+  return [
+    ...(hours ? [{ value: hours, unit: 'h' }] : []),
+    ...(minutes % 60 || !hours ? [{ value: minutes % 60, unit: 'm' }] : []),
+  ]
+}
+export const shortTime = (ms: number) =>
+  durationParts(ms)
+    .map(({ value, unit }) => value + unit)
+    .join(' ')
+
+export function syncFreshness(stamp: number | undefined, now: number) {
+  if (!stamp || stamp > now + 60000) return 'Sync time unknown'
+  const minutes = Math.floor((now - stamp) / 60000)
+  if (minutes < 1) return 'Synced now'
+  if (minutes < 60) return 'Synced ' + minutes + 'm ago'
+  if (minutes < 1440) return 'Synced ' + Math.floor(minutes / 60) + 'h ago'
+  return 'Synced ' + Math.floor(minutes / 1440) + 'd ago'
+}
+
+function elapsed(range: Range, from: number) {
+  if (range.period === 'Year') return Math.floor(range.end / 100) - Math.floor(from / 100) + 1
+  return 1 + Math.round((calendarDay(range.end).getTime() - calendarDay(from).getTime()) / 86400000)
+}
+
+export type ListeningStats = ReturnType<typeof listeningSummary>
+export type ListeningRange = Range
+
 export function listeningSummary(range: Range, today: number, overview?: ListeningOverview, selectedId?: string) {
   const firstSharedDay = dayKey(calendarDay(today, -364))
   const shared = range.end < firstSharedDay ? [] : (overview?.devices ?? [])
   const selected = shared.find((d) => d.deviceId === selectedId)
-  const desktop = overview?.days ?? []
-  const includeFiles = selected?.kind === 'desktop'
+  const privateFiles = shared.length > 0 && selectedId === 'local'
+  const paired = shared.length > 0 && !privateFiles
+  const scopeId = privateFiles ? 'local' : (selected?.deviceId ?? 'all')
+  const phones = overview?.phones ?? []
   const days = new Map<number, ChartDay>()
+  const history = new Map<number, number>()
   let previous = 0
+  const add = (date: number, local: number, remote: number, plays = 0) => {
+    const ms = local + remote
+    if (!ms || date > today) return
+    if (date >= firstSharedDay) history.set(date, (history.get(date) ?? 0) + ms)
+    if (date >= range.query.previousStart && date <= range.query.previousEnd) previous += ms
+    if (date < range.start || date > range.end) return
+    const day = days.get(date) ?? { date, localMs: 0, remoteMs: 0, plays: 0 }
+    day.localMs += local
+    day.remoteMs += remote
+    day.plays += plays
+    days.set(date, day)
+  }
   const devices = shared.map(({ deviceId, kind, name, days: counters }) => {
-    const included = !selected || selected.deviceId === deviceId
     const buckets: Record<number, number> = {}
     let total = 0
-    const add = (date: number, ms: number) => {
-      if (!ms || date < range.start || date > range.end) return
-      const key = chartDate(range.period, date)
-      buckets[key] = (buckets[key] ?? 0) + ms
-      total += ms
-      if (!included) return
-      const day = days.get(date) ?? { date, localMs: 0, remoteMs: 0, plays: 0 }
-      if (kind === 'desktop') day.localMs += ms
-      else day.remoteMs += ms
-      days.set(date, day)
-    }
-    for (const counter of counters) {
-      const date = Number(counter.date.replaceAll('-', ''))
-      add(date, counter.listenedMs)
-      if (included && date >= range.query.previousStart && date <= range.query.previousEnd)
-        previous += counter.listenedMs
-    }
-    if (kind === 'desktop' && includeFiles) {
-      for (const day of desktop) add(day.date, day.localMs + (day.date < firstSharedDay ? day.jellyfinMs : 0))
+    for (const { date: key, listenedMs: ms } of counters) {
+      const date = Number(key.replaceAll('-', ''))
+      if (date < firstSharedDay || date > today || ms <= 0) continue
+      if (paired && (!selected || selected.deviceId === deviceId))
+        add(date, kind === 'desktop' ? ms : 0, kind === 'phone' ? ms : 0)
+      if (date >= range.start && date <= range.end) {
+        const day = chartDate(range.period, date)
+        buckets[day] = (buckets[day] ?? 0) + ms
+        total += ms
+      }
     }
     const duplicate = shared.some((d) => d.name === name && d.deviceId !== deviceId)
-    return { deviceId, kind, name: duplicate ? name + ' · ' + deviceId.slice(-4) : name, total, buckets }
+    const sync = phones.find((p) => p.deviceId === deviceId)
+    return { deviceId, kind, name: duplicate ? name + ' · ' + deviceId.slice(-4) : name, total, buckets, sync }
   })
-  const entries = shared.length
-    ? [...days.values()].sort((a, b) => a.date - b.date)
-    : desktop.map(({ date, localMs, jellyfinMs, plays }) => ({ date, localMs, remoteMs: jellyfinMs, plays }))
+  const desktop = overview?.days ?? []
+  if (!paired) {
+    for (const d of desktop) add(d.date, d.localMs, privateFiles ? 0 : d.jellyfinMs, d.plays)
+    for (const d of overview?.recent ?? []) {
+      const ms = d.localMs + (privateFiles ? 0 : d.jellyfinMs)
+      if (ms && d.date >= firstSharedDay && d.date <= today) history.set(d.date, ms)
+    }
+    previous = (privateFiles ? overview?.previousLocalMs : overview?.previousMs) ?? 0
+  } else if (range.query.previousStart < firstSharedDay) previous = 0
+  const entries = [...days.values()].sort((a, b) => a.date - b.date)
   const stats = activity(range, entries)
-  if (!shared.length || includeFiles) previous = overview?.previousMs ?? 0
-  else if (range.query.previousStart < firstSharedDay) previous = 0
+  const sortedDays = entries
+    .map((d) => ({ date: d.date, ms: d.localMs + d.remoteMs }))
+    .sort((a, b) => b.ms - a.ms || a.date - b.date)
+  const record = [...history.entries()].sort(([a, x], [b, y]) => y - x || a - b)[0]
+  const combinedPeak = devices.length
+    ? Math.max(...stats.bars.map((b) => devices.reduce((sum, d) => sum + (d.buckets[b.date] ?? 0), 0)))
+    : 0
+  const synced = phones.filter((p) => selected?.kind !== 'phone' || p.deviceId === selected.deviceId)
+  const syncTime = synced.length ? Math.min(...synced.map((p) => p.syncedAt ?? 0)) : undefined
   return {
     ...stats,
+    tick: chartTick(Math.max(stats.peak.ms, paired ? combinedPeak : 0)),
     count: entries.length,
     devices,
-    selectedId: selected?.deviceId,
+    scope: overview?.scopes?.[scopeId],
+    selectedId: scopeId === 'all' ? undefined : scopeId,
+    privateFiles,
     phoneOnly: selected?.kind === 'phone',
-    includeFiles,
     comparison: timeChange(stats.total, previous),
-    localFiles: desktop.reduce((sum, day) => sum + day.localMs, 0),
+    localFiles: desktop.reduce((sum, d) => sum + d.localMs, 0),
+    average: stats.total / elapsed(range, paired ? Math.max(range.start, firstSharedDay) : range.start),
+    peakDay: sortedDays[0],
+    topDays: sortedDays.slice(0, 3),
+    record: record ? { date: record[0], ms: record[1] } : undefined,
+    syncTime,
+    sharedRankings: synced.some((p) => p.shared),
+    awaitingPhone: synced.length > 0 && synced.every((p) => p.enabled && !p.shared),
+    incomplete: (!selected || selected.kind === 'phone') && synced.some((p) => p.partial || !p.shared),
   }
+}
+
+function chartTick(peak: number) {
+  const minutes = [1, 3, 5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 7200, 14400, 28800]
+  return (minutes.find((m) => m * 120000 >= peak) ?? Math.ceil(peak / 120000)) * 60000
 }
 
 export function activity(range: Range, days: ChartDay[]) {
@@ -170,9 +241,5 @@ export function activity(range: Range, days: ChartDay[]) {
   const peak = bars.reduce((a, b) => (a.ms >= b.ms ? a : b))
   const local = bars.reduce((sum, b) => sum + b.localMs, 0)
   const remote = bars.reduce((sum, b) => sum + b.remoteMs, 0)
-  const stepMinutes = [
-    1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 7200, 14400, 28800,
-  ]
-  const tick = (stepMinutes.find((m) => m * 60000 * 3 >= peak.ms) ?? Math.ceil(peak.ms / 180000)) * 60000
-  return { bars, local, remote, total: local + remote, peak, streak, tick }
+  return { bars, local, remote, total: local + remote, peak, streak, tick: chartTick(peak.ms) }
 }

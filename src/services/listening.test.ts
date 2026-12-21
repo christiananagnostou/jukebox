@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest'
 
 import {
   activity,
+  shortTime,
+  syncFreshness,
   calendarDay,
   dayKey,
   listeningRange,
@@ -56,7 +58,7 @@ describe('listening history calendar', () => {
     expect(year.peak.date).toBe(20240301)
     for (const stats of [year, week]) {
       expect(stats).toMatchObject({ local: 40000, remote: 360000, total: 400000, streak: 3 })
-      expect(stats.tick * 3).toBeGreaterThanOrEqual(stats.peak.ms)
+      expect(stats.tick * 2).toBeGreaterThanOrEqual(stats.peak.ms)
     }
     expect(days[0].localMs).toBe(10000)
   })
@@ -120,9 +122,14 @@ describe('listening by device', () => {
     expect(combined.devices.map((d) => d.total)).toEqual([125000, 85000])
     expect(combined.bars[6]).toMatchObject({ ms: 210000, localMs: 125000, remoteMs: 85000 })
     expect(listeningSummary(range, today, overview, 'mac')).toMatchObject({
-      total: 365000,
+      total: 125000,
       remote: 0,
-      includeFiles: true,
+      privateFiles: false,
+    })
+    expect(listeningSummary(range, today, overview, 'local')).toMatchObject({
+      total: 240000,
+      remote: 0,
+      privateFiles: true,
     })
     expect(listeningSummary(range, today, overview, 'phone-aaa1')).toMatchObject({
       total: 85000,
@@ -135,6 +142,32 @@ describe('listening by device', () => {
       devices: [],
     })
     expect(overview.days).toEqual([{ date: 20261207, localMs: 240000, jellyfinMs: 125000, plays: 3, through: 4 }])
+  })
+
+  it('only points to iPhone consent after enabling the matching pairing on the desktop', () => {
+    const sync = { deviceId: 'phone-aaa1', enabled: true, shared: false, partial: false, syncedAt: null }
+    const data = (phone: typeof sync) => listeningSummary(range, today, { ...overview, phones: [phone] })
+    expect(data(sync)).toMatchObject({ awaitingPhone: true, sharedRankings: false })
+    expect(data({ ...sync, enabled: false }).awaitingPhone).toBe(false)
+    expect(data({ ...sync, shared: true })).toMatchObject({
+      awaitingPhone: false,
+      sharedRankings: true,
+      incomplete: false,
+    })
+    expect(data({ ...sync, shared: true, partial: true }).incomplete).toBe(true)
+  })
+
+  it('keeps chart scales stable, averages elapsed days and reports real records and freshness', () => {
+    const stats = listeningSummary(range, today, overview)
+    expect(stats.average).toBe(210000 / 18)
+    expect(stats.record).toEqual({ date: 20261207, ms: 210000 })
+    expect(stats.tick).toEqual(listeningSummary(range, today, overview, 'phone-aaa1').tick)
+    expect(shortTime(71000)).toBe('1m 11s')
+    expect(shortTime(3600000)).toBe('1h')
+    expect(syncFreshness(undefined, 100000)).toBe('Sync time unknown')
+    expect(syncFreshness(100000, 130000)).toBe('Synced now')
+    expect(syncFreshness(100000, 220000)).toBe('Synced 2m ago')
+    expect(syncFreshness(100000, 100000 + 86400000)).toBe('Synced 1d ago')
   })
 
   it('separates identically named phones, merges calendar days and omits incomplete comparisons', () => {

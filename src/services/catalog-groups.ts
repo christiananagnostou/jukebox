@@ -64,7 +64,8 @@ export interface ListeningDay {
 }
 
 export interface ListeningLeader {
-  kind: 'artist' | 'album' | 'track'
+  kind: 'artist' | 'album' | 'track' | 'discovery' | 'rediscovery'
+  gapDays: number
   listenedMs: number
   previousMs: number
   plays: number
@@ -77,7 +78,23 @@ export interface ListeningDevice {
   days: { date: string; listenedMs: number }[]
 }
 
+export interface ListeningScope {
+  start: number
+  end: number
+  artists: number
+  albums: number
+  tracks: number
+  plays: number
+  discoveries: number
+  rediscoveries: number
+}
+
 export interface ListeningOverview {
+  scopes?: Record<string, ListeningScope>
+  phones?: { deviceId: string; syncedAt: number | null; enabled: boolean; shared: boolean; partial: boolean }[]
+  recent?: ListeningDay[]
+  previousLocalMs?: number
+  localHours?: number[]
   devices?: ListeningDevice[]
   days: ListeningDay[]
   hours: number[]

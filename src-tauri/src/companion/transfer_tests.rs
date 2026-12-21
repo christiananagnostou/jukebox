@@ -14,6 +14,8 @@ use tower::ServiceExt;
 
 #[path = "listening_tests.rs"]
 mod listening_tests;
+#[path = "rankings_tests.rs"]
+mod rankings_tests;
 
 fn contract() -> Value {
     serde_json::from_str(include_str!("companion-transfer.json")).unwrap()
@@ -115,7 +117,9 @@ async fn call(
     let response = s.router().oneshot(request).await.unwrap();
     let status = response.status();
     assert_eq!(response.headers()["cache-control"], "no-store");
-    let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    let body = to_bytes(response.into_body(), 2 * 1024 * 1024)
+        .await
+        .unwrap();
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 fn devices_contract() -> Value {
@@ -429,7 +433,10 @@ async fn seed_listening(state: &Companion) -> String {
             source_kind,ended_at,listened_ms,open_slot)
             VALUES (?1,?2,'Private title','','','context',datetime('now'),?3,NULL)",
         )
-        .bind(format!("{source}_00"))
+        .bind(format!(
+            "{source}_{}",
+            if ms == 100000 { "a" } else { "b" }.repeat(32)
+        ))
         .bind(source)
         .bind(ms)
         .execute(&pool)
@@ -450,6 +457,14 @@ fn serve_synthetic_transfers() {
     block_on(async {
         let (mut state, player) = fixture().await;
         seed_listening(&state).await;
+        // The synthetic phone can exercise the opt-in without a desktop UI.
+        sqlx::query(
+            "CREATE TRIGGER synthetic_consent AFTER INSERT ON companion_devices
+                 BEGIN UPDATE companion_devices SET rankings_enabled=1 WHERE id=NEW.id; END",
+        )
+        .execute(&state.library.pool())
+        .await
+        .unwrap();
         if let Some(path) = std::env::var_os("JUKEBOX_STOCK_TEST") {
             state.jellyfin =
                 crate::jellyfin::integration_tests::stock_pair_test(std::path::Path::new(&path))

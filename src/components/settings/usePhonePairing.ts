@@ -88,6 +88,23 @@ export function usePhonePairing({ state: connection, change }: ReturnType<typeof
     }
   })
 
+  const shareRankings = $(async (id: string, enabled: boolean) => {
+    if (state.busy) return
+    state.busy = true
+    state.error = ''
+    state.message = ''
+    try {
+      await invoke<void>('set_companion_rankings', { id, enabled })
+      state.message = enabled
+        ? 'Turn on Share rankings on iPhone by tapping the sync status in Listening.'
+        : 'Shared rankings cleared on this computer.'
+    } catch {
+      state.error = 'Could not change sharing. Try again.'
+    } finally {
+      state.busy = false
+    }
+  })
+
   const remove = $(async (deviceId?: string) => {
     if (state.busy) return
     state.busy = true
@@ -121,5 +138,5 @@ export function usePhonePairing({ state: connection, change }: ReturnType<typeof
     }
   })
 
-  return { state, pair, remove, copy }
+  return { state, pair, remove, copy, shareRankings }
 }
