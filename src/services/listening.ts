@@ -117,6 +117,13 @@ function elapsed(range: Range, from: number) {
 export type ListeningStats = ReturnType<typeof listeningSummary>
 export type ListeningRange = Range
 
+function rankingStatus(phones: NonNullable<ListeningOverview['phones']>) {
+  if (phones.some((p) => p.shared)) return phones.some((p) => p.partial || !p.shared) ? 'partial' : 'shared'
+  if (phones.some((p) => p.managedByPhone && p.enabled)) return 'pending'
+  if (phones.some((p) => !p.managedByPhone)) return 'legacy'
+  return 'private'
+}
+
 export function listeningSummary(range: Range, today: number, overview?: ListeningOverview, selectedId?: string) {
   const firstSharedDay = dayKey(calendarDay(today, -364))
   const shared = range.end < firstSharedDay ? [] : (overview?.devices ?? [])
@@ -194,9 +201,7 @@ export function listeningSummary(range: Range, today: number, overview?: Listeni
     topDays: sortedDays.slice(0, 3),
     record: record ? { date: record[0], ms: record[1] } : undefined,
     syncTime,
-    sharedRankings: synced.some((p) => p.shared),
-    awaitingPhone: synced.length > 0 && synced.every((p) => p.enabled && !p.shared),
-    incomplete: (!selected || selected.kind === 'phone') && synced.some((p) => p.partial || !p.shared),
+    rankingStatus: paired && selected?.kind !== 'desktop' ? rankingStatus(synced) : 'private',
   }
 }
 

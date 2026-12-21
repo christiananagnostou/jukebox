@@ -91,7 +91,14 @@ export interface ListeningScope {
 
 export interface ListeningOverview {
   scopes?: Record<string, ListeningScope>
-  phones?: { deviceId: string; syncedAt: number | null; enabled: boolean; shared: boolean; partial: boolean }[]
+  phones?: {
+    deviceId: string
+    syncedAt: number | null
+    managedByPhone?: boolean
+    enabled: boolean
+    shared: boolean
+    partial: boolean
+  }[]
   recent?: ListeningDay[]
   previousLocalMs?: number
   localHours?: number[]

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { finishSourceDiscovery, finishSourceQuery, mockDesktop, recordedCalls, setPairedListening } from './fixtures'
+import { finishSourceDiscovery, finishSourceQuery, mockDesktop, recordedCalls, setPairedListening, setPhoneHistory } from './fixtures'
 
 async function commands(page: Page, type: string) {
   return (await recordedCalls(page)).flatMap((call) => {
@@ -210,8 +210,29 @@ test('an open Listen page reflects a first sync, revocation and a fresh pairing'
   await expect(main.getByRole('button', { name: 'Replay day' })).toHaveCount(0)
 })
 
+test('Listen responds to the phone choice without losing the selected device or daily time', async ({ page }) => {
+  await mockDesktop(page, { exposeSources: true, pairedListening: true, phoneManagedHistory: true, rankingSync: true })
+  await page.goto('/')
+  const main = page.getByRole('main')
+  const phone = main.getByRole('button', { name: /iPhone/ })
+  const songs = main.getByRole('region', { name: 'Top songs' })
+  const total = main.locator('.listening-metric strong')
+  await phone.click()
+  await expect(songs).toContainText('Track 3')
+  await expect(total).toHaveText('1h28m')
+  await setPhoneHistory(page, false)
+  await expect(main.getByRole('heading', { name: 'Top days' })).toBeVisible()
+  await expect(songs).toHaveCount(0)
+  await expect(main.getByText(/song history|share song rankings|sync status/i)).toHaveCount(0)
+  await expect(phone).toHaveAttribute('aria-pressed', 'true')
+  await expect(total).toHaveText('1h28m')
+  await setPhoneHistory(page, true)
+  await expect(songs).toContainText('Track 3')
+  await expect(total).toHaveText('1h28m')
+})
+
 test('paired time matches iPhone and filtering never replays phone-only listening', async ({ page }) => {
-  await mockDesktop(page, { exposeSources: true, pairedListening: true })
+  await mockDesktop(page, { exposeSources: true, pairedListening: true, phoneManagedHistory: true })
   await page.goto('/')
   const main = page.getByRole('main')
   const controls = main.getByRole('group', { name: 'Listening devices' })
@@ -221,6 +242,7 @@ test('paired time matches iPhone and filtering never replays phone-only listenin
   const total = main.locator('.listening-metric strong')
   await expect(all).toHaveAttribute('aria-pressed', 'true')
   await expect(total).toHaveText('4h5m')
+  await expect(main.getByText(/song history|share song rankings|sync status/i)).toHaveCount(0)
   await expect(mac).toContainText('2h 37m')
   await expect(phone).toContainText('1h 28m')
   await expect(main.locator('.listening-breakdown')).toContainText('2h 22m from local files')
@@ -233,6 +255,7 @@ test('paired time matches iPhone and filtering never replays phone-only listenin
   const before = await requests()
   await phone.press('Enter')
   await expect(total).toHaveText('1h28m')
+  await expect(main.getByText(/song history|share song rankings|sync status/i)).toHaveCount(0)
   await expect(main.getByRole('heading', { name: 'Top songs' })).toHaveCount(0)
   await day(page, 20261207).click()
   await expect(main.getByText('Replay is available for listening on this computer.')).toBeVisible()

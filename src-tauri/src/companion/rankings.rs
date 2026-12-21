@@ -78,7 +78,7 @@ impl Companion {
         let changed = sqlx::query(
             "UPDATE companion_devices SET rankings_enabled=?1,
              rankings_shared=rankings_shared AND ?1, rankings_partial=rankings_partial AND ?1
-             WHERE id=?2 AND transfer_account=?3",
+             WHERE id=?2 AND transfer_account=?3 AND NOT rankings_managed_by_phone",
         )
         .bind(enabled)
         .bind(id)
@@ -257,8 +257,8 @@ async fn sync(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|_| UNAVAILABLE)?;
-    let (id, allowed, shared): (Option<String>, bool, bool) = sqlx::query_as(
-        "SELECT listening_id,rankings_enabled,rankings_shared FROM companion_devices
+    let (id, enabled, shared, managed): (Option<String>, bool, bool, bool) = sqlx::query_as(
+        "SELECT listening_id,rankings_enabled,rankings_shared,rankings_managed_by_phone FROM companion_devices
          WHERE id=? AND transfer_account=?",
     )
     .bind(&grant.id)
@@ -270,7 +270,16 @@ async fn sync(
     if id.as_deref() != Some(&upload.device_id) {
         return Err(StatusCode::CONFLICT);
     }
-    let (changed, reply) = if allowed && upload.enabled {
+    let choice_changed = managed && enabled != upload.enabled;
+    if choice_changed {
+        sqlx::query("UPDATE companion_devices SET rankings_enabled=? WHERE id=?")
+            .bind(upload.enabled)
+            .bind(&grant.id)
+            .execute(&mut *db)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+    }
+    let (changed, reply) = if (managed || enabled) && upload.enabled {
         let changed = merge(&mut db, &grant.id, &upload).await?;
         (
             changed,
@@ -301,7 +310,10 @@ async fn sync(
         return Err(StatusCode::FORBIDDEN);
     }
     db.commit().await.map_err(|_| UNAVAILABLE)?;
-    if changed {
+    if choice_changed {
+        state.changed();
+    }
+    if changed || choice_changed {
         state.listening_changed();
     }
     Ok(Json(reply))

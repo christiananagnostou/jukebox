@@ -1,6 +1,17 @@
 use super::*;
 use crate::jellyfin::TransferAccount;
 
+// Older desktops reject new JSON fields but ignore this optional header.
+pub(super) fn history_choice(headers: &HeaderMap) -> Result<Option<bool>, StatusCode> {
+    let mut values = headers.get_all("x-jukebox-share-rankings").iter();
+    match (values.next().map(|v| v.as_bytes()), values.next()) {
+        (None, None) => Ok(None),
+        (Some(b"true"), None) => Ok(Some(true)),
+        (Some(b"false"), None) => Ok(Some(false)),
+        _ => Err(StatusCode::BAD_REQUEST),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChallengeRequest {

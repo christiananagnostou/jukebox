@@ -26,12 +26,9 @@ export function usePhonePairing({ state: connection, change }: ReturnType<typeof
     const route = track(() => connection.status)
     if (!status?.signedIn || route.kind !== 'online' || invitation.origin !== route.address) {
       void cancel(invitation.id).catch(() => undefined)
-      state.invitation = undefined
-      state.message = ''
-    } else if (status.devices.some((device) => !invitation.knownIds.includes(device.id))) {
-      state.invitation = undefined
-      state.message = 'iPhone paired.'
-    }
+    } else if (status.devices.every((device) => invitation.knownIds.includes(device.id))) return
+    state.invitation = undefined
+    state.message = ''
   })
 
   useVisibleTask$(
@@ -95,9 +92,7 @@ export function usePhonePairing({ state: connection, change }: ReturnType<typeof
     state.message = ''
     try {
       await invoke<void>('set_companion_rankings', { id, enabled })
-      state.message = enabled
-        ? 'Turn on Share rankings on iPhone by tapping the sync status in Listening.'
-        : 'Shared rankings cleared on this computer.'
+      if (!enabled) state.message = 'Shared rankings cleared on this computer.'
     } catch {
       state.error = 'Could not change sharing. Try again.'
     } finally {

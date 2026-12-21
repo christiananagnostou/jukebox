@@ -149,7 +149,7 @@ const ListeningHistory = component$<{ today: number }>((props) => {
   const current = span.last >= props.today
   const name = stats.devices.find((d) => d.deviceId === stats.selectedId)?.name
   const computer = desktop?.name ?? 'Desktop'
-  const sharedRankings = stats.sharedRankings && !stats.privateFiles && stats.selectedId !== desktop?.deviceId
+  const sharedRankings = stats.rankingStatus === 'shared' || stats.rankingStatus === 'partial'
   const hours = overview?.hours.map((ms, i) =>
     !shared ? ms : stats.privateFiles ? (overview.localHours?.[i] ?? 0) : ms - (overview.localHours?.[i] ?? 0)
   )
@@ -263,23 +263,15 @@ const ListeningHistory = component$<{ today: number }>((props) => {
                 </div>
               )}
               <Rankings state={state} range={span} stats={stats} />
-              {shared &&
-                !stats.privateFiles &&
-                stats.selectedId !== desktop?.deviceId &&
-                (!sharedRankings || stats.incomplete) && (
-                  <p class="listening-note">
-                    {stats.awaitingPhone ? (
-                      'On iPhone, open Listening and tap the sync status to share rankings.'
-                    ) : (
-                      <>
-                        {sharedRankings
-                          ? 'Rankings include only shared songs available in your catalog. '
-                          : 'Share song rankings on both devices to include phone plays. '}
-                        <Link href="/remote/">Playback devices</Link>
-                      </>
-                    )}
-                  </p>
-                )}
+              {stats.rankingStatus === 'partial' && (
+                <p class="listening-note">Rankings include only shared songs available in your catalog.</p>
+              )}
+              {stats.rankingStatus === 'pending' && <p class="listening-note">Waiting for song history from iPhone.</p>}
+              {stats.rankingStatus === 'legacy' && (
+                <p class="listening-note">
+                  Manage song history for earlier pairings in <Link href="/remote/">Playback devices</Link>.
+                </p>
+              )}
               {!stats.phoneOnly && hours?.some((ms) => ms > 0) && (
                 <ListeningPattern hours={hours} device={desktop?.name} />
               )}

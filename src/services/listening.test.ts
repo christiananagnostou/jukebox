@@ -144,17 +144,37 @@ describe('listening by device', () => {
     expect(overview.days).toEqual([{ date: 20261207, localMs: 240000, jellyfinMs: 125000, plays: 3, through: 4 }])
   })
 
-  it('only points to iPhone consent after enabling the matching pairing on the desktop', () => {
-    const sync = { deviceId: 'phone-aaa1', enabled: true, shared: false, partial: false, syncedAt: null }
-    const data = (phone: typeof sync) => listeningSummary(range, today, { ...overview, phones: [phone] })
-    expect(data(sync)).toMatchObject({ awaitingPhone: true, sharedRankings: false })
-    expect(data({ ...sync, enabled: false }).awaitingPhone).toBe(false)
-    expect(data({ ...sync, shared: true })).toMatchObject({
-      awaitingPhone: false,
-      sharedRankings: true,
-      incomplete: false,
-    })
-    expect(data({ ...sync, shared: true, partial: true }).incomplete).toBe(true)
+  it('distinguishes a declined pairing choice from a pending upload and a legacy permission', () => {
+    const phone = { deviceId: 'phone-aaa1', enabled: false, shared: false, partial: false, syncedAt: null }
+    const status = (changes: { managedByPhone?: boolean; enabled?: boolean; shared?: boolean; partial?: boolean }) =>
+      listeningSummary(range, today, { ...overview, phones: [{ ...phone, ...changes }] }).rankingStatus
+    expect(status({})).toBe('legacy')
+    expect(status({ enabled: true })).toBe('legacy')
+    expect(status({ managedByPhone: true })).toBe('private')
+    expect(status({ managedByPhone: true, enabled: true })).toBe('pending')
+    expect(status({ managedByPhone: true, enabled: true, shared: true })).toBe('shared')
+    expect(status({ enabled: true, shared: true, partial: true })).toBe('partial')
+  })
+
+  it('reports sharing only for the selected devices in a mixed household', () => {
+    const phone = {
+      deviceId: 'phone-aaa1',
+      enabled: false,
+      managedByPhone: true,
+      shared: false,
+      partial: false,
+      syncedAt: null,
+    }
+    const mixed = {
+      ...overview,
+      devices: [...overview.devices, { ...overview.devices[1], deviceId: 'phone-bbb2' }],
+      phones: [phone, { ...phone, deviceId: 'phone-bbb2', managedByPhone: false, enabled: true, shared: true }],
+    }
+    expect(listeningSummary(range, today, mixed).rankingStatus).toBe('partial')
+    for (const id of ['mac', 'local', 'phone-aaa1']) {
+      expect(listeningSummary(range, today, mixed, id).rankingStatus).toBe('private')
+    }
+    expect(listeningSummary(range, today, mixed, 'phone-bbb2').rankingStatus).toBe('shared')
   })
 
   it('keeps chart scales stable, averages elapsed days and reports real records and freshness', () => {

@@ -45,6 +45,7 @@ struct Day {
 struct Phone {
     device_id: String,
     synced_at: Option<i64>,
+    managed_by_phone: bool,
     enabled: bool,
     shared: bool,
     partial: bool,
@@ -92,7 +93,8 @@ impl Overview {
         }
         self.phones = sqlx::query_as(
             "SELECT listening_id AS device_id,listening_synced_at*1000 AS synced_at,
-             rankings_enabled AS enabled, rankings_shared AS shared, rankings_partial AS partial
+             rankings_managed_by_phone AS managed_by_phone, rankings_enabled AS enabled,
+             rankings_shared AS shared, rankings_partial AS partial
              FROM companion_devices WHERE transfer_account=? AND listening_id IS NOT NULL ORDER BY rowid",
         )
         .bind(&account.key)

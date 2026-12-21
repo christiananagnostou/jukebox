@@ -52,6 +52,8 @@ struct Snapshot {
     devices: Vec<ListeningDevice>,
     rankings_enabled: bool,
     rankings_shared: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    rankings_managed_by_phone: bool,
 }
 
 pub(super) fn is_id(value: &str) -> bool {
@@ -262,12 +264,14 @@ async fn sync(
         .await
         .map_err(|_| UNAVAILABLE)?;
     let changed = merge(&mut db, &account.key, &grant.id, &upload).await?;
-    let (rankings_enabled, rankings_shared): (bool, bool) =
-        sqlx::query_as("SELECT rankings_enabled,rankings_shared FROM companion_devices WHERE id=?")
-            .bind(&grant.id)
-            .fetch_one(&mut *db)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
+    let (enabled, rankings_shared, rankings_managed_by_phone): (bool, bool, bool) = sqlx::query_as(
+        "SELECT rankings_enabled,rankings_shared,rankings_managed_by_phone
+         FROM companion_devices WHERE id=?",
+    )
+    .bind(&grant.id)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(|_| UNAVAILABLE)?;
     let stamp = sqlx::query(
         "UPDATE companion_devices SET listening_synced_at=unixepoch()
          WHERE id=? AND (listening_synced_at IS NULL OR abs(unixepoch()-listening_synced_at)>=60)",
@@ -286,7 +290,9 @@ async fn sync(
     }
     Ok(Json(Snapshot {
         devices,
-        rankings_enabled,
+        // The wire flag grants permission to upload. Shared means a snapshot arrived.
+        rankings_enabled: enabled || rankings_managed_by_phone,
         rankings_shared,
+        rankings_managed_by_phone,
     }))
 }
