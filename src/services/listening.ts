@@ -1,4 +1,4 @@
-import type { ListeningDay, ListenQuery } from './catalog-groups'
+import type { ListeningOverview, ListenQuery } from './catalog-groups'
 
 export const periods = ['Week', 'Month', 'Year'] as const
 export type Period = (typeof periods)[number]
@@ -44,7 +44,7 @@ export function listeningRange(period: Period, anchor: number, today: number) {
       previousEnd = dayKey(previous)
     }
   }
-  const query: ListenQuery = { kind: 'overview', start, end, previousStart, previousEnd }
+  const query = { kind: 'overview', start, end, previousStart, previousEnd } satisfies ListenQuery
   const label =
     period === 'Week'
       ? formatDay(start, {
@@ -72,18 +72,80 @@ export function timeChange(ms: number, previous: number) {
   return percent ? (percent > 0 ? '+' : '') + percent + '%' : 'Even'
 }
 
-export function activity(range: ReturnType<typeof listeningRange>, days: ListeningDay[]) {
+type Range = ReturnType<typeof listeningRange>
+type ChartDay = { date: number; localMs: number; remoteMs: number; plays: number }
+
+function chartDate(period: Period, date: number) {
+  return period === 'Year' ? Math.floor(date / 100) * 100 + 1 : date
+}
+
+// The shared chart and iPhone count exactly the same Jellyfin counters. Local
+// files belong to the desktop view, where replay and rankings also include them.
+export function listeningSummary(range: Range, today: number, overview?: ListeningOverview, selectedId?: string) {
+  const firstSharedDay = dayKey(calendarDay(today, -364))
+  const shared = range.end < firstSharedDay ? [] : (overview?.devices ?? [])
+  const selected = shared.find((d) => d.deviceId === selectedId)
+  const desktop = overview?.days ?? []
+  const includeFiles = selected?.kind === 'desktop'
+  const days = new Map<number, ChartDay>()
+  let previous = 0
+  const devices = shared.map(({ deviceId, kind, name, days: counters }) => {
+    const included = !selected || selected.deviceId === deviceId
+    const buckets: Record<number, number> = {}
+    let total = 0
+    const add = (date: number, ms: number) => {
+      if (!ms || date < range.start || date > range.end) return
+      const key = chartDate(range.period, date)
+      buckets[key] = (buckets[key] ?? 0) + ms
+      total += ms
+      if (!included) return
+      const day = days.get(date) ?? { date, localMs: 0, remoteMs: 0, plays: 0 }
+      if (kind === 'desktop') day.localMs += ms
+      else day.remoteMs += ms
+      days.set(date, day)
+    }
+    for (const counter of counters) {
+      const date = Number(counter.date.replaceAll('-', ''))
+      add(date, counter.listenedMs)
+      if (included && date >= range.query.previousStart && date <= range.query.previousEnd)
+        previous += counter.listenedMs
+    }
+    if (kind === 'desktop' && includeFiles) {
+      for (const day of desktop) add(day.date, day.localMs + (day.date < firstSharedDay ? day.jellyfinMs : 0))
+    }
+    const duplicate = shared.some((d) => d.name === name && d.deviceId !== deviceId)
+    return { deviceId, kind, name: duplicate ? name + ' · ' + deviceId.slice(-4) : name, total, buckets }
+  })
+  const entries = shared.length
+    ? [...days.values()].sort((a, b) => a.date - b.date)
+    : desktop.map(({ date, localMs, jellyfinMs, plays }) => ({ date, localMs, remoteMs: jellyfinMs, plays }))
+  const stats = activity(range, entries)
+  if (!shared.length || includeFiles) previous = overview?.previousMs ?? 0
+  else if (range.query.previousStart < firstSharedDay) previous = 0
+  return {
+    ...stats,
+    count: entries.length,
+    devices,
+    selectedId: selected?.deviceId,
+    phoneOnly: selected?.kind === 'phone',
+    includeFiles,
+    comparison: timeChange(stats.total, previous),
+    localFiles: desktop.reduce((sum, day) => sum + day.localMs, 0),
+  }
+}
+
+export function activity(range: Range, days: ChartDay[]) {
   const { period, start, last } = range
-  const buckets = new Map<number, ListeningDay>()
+  const buckets = new Map<number, ChartDay>()
   let streak = 0,
     run = 0,
     previous = 0
   for (const day of days) {
-    const key = period === 'Year' ? Math.floor(day.date / 100) * 100 + 1 : day.date
+    const key = chartDate(period, day.date)
     const bucket = buckets.get(key)
     if (bucket) {
       bucket.localMs += day.localMs
-      bucket.jellyfinMs += day.jellyfinMs
+      bucket.remoteMs += day.remoteMs
       bucket.plays += day.plays
     } else buckets.set(key, { ...day, date: key })
     run = previous && dayKey(calendarDay(previous, 1)) === day.date ? run + 1 : 1
@@ -95,7 +157,7 @@ export function activity(range: ReturnType<typeof listeningRange>, days: Listeni
     const date = period === 'Year' ? start + i * 100 : dayKey(calendarDay(start, i))
     const day = buckets.get(date)
     const localMs = day?.localMs ?? 0
-    const remoteMs = day?.jellyfinMs ?? 0
+    const remoteMs = day?.remoteMs ?? 0
     const label =
       period === 'Year'
         ? formatDay(date, { month: 'short' })

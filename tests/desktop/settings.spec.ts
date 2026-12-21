@@ -399,6 +399,7 @@ test('Jellyfin links to the one place to share and manage paired phones', async 
   await page.locator('#paired-iphones').getByRole('link', { name: 'Playback devices' }).click()
   await expect(page.getByRole('button', { name: 'Pair iPhone' })).toBeVisible()
   await expect(page.getByText(/Local files stay/)).toBeVisible()
+  await expect(page.getByText(/share daily listening time/)).toBeVisible()
   await expect(page.getByRole('switch', { name: 'Share Jellyfin playback' })).toHaveCount(0)
 })
 

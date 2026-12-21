@@ -75,9 +75,12 @@ export function useGroupedCatalog(options: {
   const pager = useSignal<NoSerialize<OffsetPager<GroupItem, GroupWindow, PageMetadata>>>()
   const observed = useSignal<{ request: string; revision: string }>()
   const range = useSignal({ start: 0, end: 0 })
-  const sources = useComputed$(() =>
-    store.musicSources.preference.state === 'ready' ? resolveMusicScope(store.musicSources).sources : []
-  )
+  const sources = useComputed$(() => {
+    if (store.musicSources.preference.state !== 'ready') return []
+    const selected = resolveMusicScope(store.musicSources).sources
+    const listen = options.listen?.value
+    return listen?.kind === 'day' && listen.sourceKind ? selected.filter((s) => s.kind === listen.sourceKind) : selected
+  })
   const query = useComputed$<GroupQuery>(() => {
     const view = options.view
     const collection = options.collection

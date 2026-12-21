@@ -54,6 +54,17 @@ pub(crate) struct GroupCatalogAccess {
     session: Session,
     pub(crate) sources: Vec<MusicLibrary>,
     pub(crate) unavailable: bool,
+    all_libraries: bool,
+}
+
+impl GroupCatalogAccess {
+    pub(crate) fn listening_account(&self) -> Option<super::TransferAccount> {
+        // Paired totals have no library or track IDs to filter a partial selection.
+        if self.unavailable || !self.all_libraries {
+            return None;
+        }
+        self.session.transfer_account()
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -93,6 +104,7 @@ impl JellyfinState {
         self.finish(&session, Ok(())).await?;
         Ok(GroupCatalogAccess {
             session,
+            all_libraries: sources.len() == available.len(),
             sources,
             unavailable,
         })

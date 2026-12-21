@@ -7,6 +7,7 @@ import type { SmartPlaylistDefinition, SmartPlaylistQuery } from '../../src/serv
 
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
 type FixtureWindow = Window & {
+  setPairedListening: (enabled: boolean) => void
   emitFixtureEvent: (event: string, payload: unknown) => void
   jukeboxCalls: RecordedCall[]
   finishRouteCheck?: () => void
@@ -30,6 +31,7 @@ type DesktopFixtureOptions = {
   pairingUrl?: string
   failOpenLogs?: boolean
   playbackPhone?: boolean
+  pairedListening?: boolean
   firstDeviceStatus?: 'pending' | 'failed'
   failServe?: boolean
   holdFirstCollection?: boolean
@@ -854,6 +856,29 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
               )
               const hours = Array.from({ length: 168 }, (_, i) => (i % 24 < 7 ? 0 : ((i * 3) % 13) * 60000))
               const overview = {
+                devices:
+                  options.pairedListening && includesRemote
+                    ? [
+                        {
+                          deviceId: 'a'.repeat(32),
+                          name: 'Mac',
+                          kind: 'desktop',
+                          days: days.map(({ date, jellyfinMs }) => ({
+                            date: String(date).replace(/^(....)(..)(..)$/, '$1-$2-$3'),
+                            listenedMs: jellyfinMs,
+                          })),
+                        },
+                        {
+                          deviceId: 'b'.repeat(32),
+                          name: 'iPhone',
+                          kind: 'phone',
+                          days: [6, 0, 4, 0, 8, 13, 9, 0, 0, 5, 0, 0, 7, 16, 0, 3, 8, 9].map((minutes, i) => ({
+                            date: '2026-12-' + String(i + 1).padStart(2, '0'),
+                            listenedMs: minutes * 60000,
+                          })),
+                        },
+                      ]
+                    : undefined,
                 days,
                 hours,
                 previousMs: 160 * 60000,
@@ -1559,6 +1584,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     }
 
     Object.assign(window, {
+      setPairedListening: (enabled: boolean) => {
+        options.pairedListening = enabled
+        emitFixtureEvent('companion://listening', '')
+      },
       emitFixtureEvent,
       jukeboxCalls: calls,
       expireJellyfinOnNextRead: () => {
@@ -1581,6 +1610,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
 
 export function publishCatalog(page: Page) {
   return page.evaluate(() => (window as FixtureWindow).emitFixtureEvent('jellyfin-catalog://changed', 'published'))
+}
+
+export function setPairedListening(page: Page, enabled: boolean) {
+  return page.evaluate((enabled) => (window as FixtureWindow).setPairedListening(enabled), enabled)
 }
 
 export function recordedCalls(page: Page) {

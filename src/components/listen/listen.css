@@ -98,6 +98,58 @@
   font-size: var(--type-label);
   color: var(--app-text-secondary);
 }
+.listening-devices {
+  flex-wrap: wrap;
+  height: auto;
+  max-width: 100%;
+}
+.listening-devices button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-height-row);
+  min-width: 0;
+  padding-inline: var(--space-5);
+  color: var(--app-text-secondary);
+  font-size: var(--type-body);
+  white-space: nowrap;
+}
+.listening-devices button:hover {
+  background: var(--app-row-hover);
+}
+.listening-devices svg {
+  color: var(--series);
+  flex: none;
+}
+.listening-devices .truncate {
+  max-width: 18ch;
+}
+.listening-devices span:last-child,
+.listening-desktop span,
+.listening-no-time {
+  color: var(--app-text-muted);
+  font-size: var(--type-label);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.listening-desktop {
+  margin-top: var(--space-10);
+  font-weight: 600;
+  font-size: var(--type-reading);
+}
+.listening-desktop span {
+  margin-left: var(--space-4);
+}
+.listening-desktop + .listening-ranks {
+  margin-top: var(--space-8);
+}
+.listening-no-time {
+  padding-block: var(--space-24);
+  text-align: center;
+}
+.listening-facts + .listening-note {
+  margin-top: var(--space-8);
+}
 .listening-chart [data-kind='local'] {
   --series: var(--app-accent-strong);
 }

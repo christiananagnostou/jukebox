@@ -1,5 +1,6 @@
 import { $, component$, useComputed$, useContext, useSignal, useVisibleTask$ } from '@builder.io/qwik'
 import type { DocumentHead } from '@builder.io/qwik-city'
+import { listen } from '@tauri-apps/api/event'
 
 import { CatalogTrackTable, useCatalogTracks } from '~/components/library'
 import { GroupedCatalogFeedback } from '~/components/library/GroupedCatalogFeedback'
@@ -15,33 +16,40 @@ import { useGroupedCatalog } from '~/hooks/useGroupedCatalog'
 import { StoreContext } from '~/routes/layout'
 import type { ListeningDay } from '~/services/catalog-groups'
 import {
-  activity,
   dayKey,
   formatDay,
   listeningRange,
   listeningTime,
   periods,
   shiftPeriod,
-  timeChange,
+  listeningSummary,
   type Period,
 } from '~/services/listening'
 import { musicScope } from '~/services/music-sources'
 
 import '~/components/listen/listen.css'
 
-const DayTracks = component$<{ day: ListeningDay }>((props) => {
+const DayTracks = component$<{ day: ListeningDay; desktop?: string; jellyfinOnly: boolean }>((props) => {
   // Freeze the day's last entry so playing it can't grow its own queue or move the cursor.
   const day = useSignal(props.day).value
   const tracks = useCatalogTracks({
-    listen: useSignal({ kind: 'day' as const, date: day.date, through: day.through }),
+    listen: useSignal({
+      kind: 'day' as const,
+      date: day.date,
+      through: day.through,
+      sourceKind: props.jellyfinOnly ? ('jellyfin' as const) : undefined,
+    }),
   })
+  const plays = props.jellyfinOnly ? tracks.reportedCount.value : day.plays
   return (
     <>
       <div class="listening-day-head">
         <div aria-live="polite">
           <h2>{formatDay(day.date)}</h2>
           <p>
-            {day.plays === 1 ? '1 listen' : day.plays + ' listens'} · {listeningTime(day.localMs + day.jellyfinMs)}
+            {props.desktop && props.desktop + ' · '}
+            {plays !== undefined && (plays === 1 ? '1 listen · ' : plays + ' listens · ')}
+            {listeningTime(day.jellyfinMs + (props.jellyfinOnly ? 0 : day.localMs))}
           </p>
         </div>
         <ListenActions tracks={tracks} label="Replay day" />
@@ -60,7 +68,22 @@ const ListeningHistory = component$<{ today: number }>((props) => {
   const range = useComputed$(() => listeningRange(period.value, anchor.value ?? props.today, props.today))
   const catalog = useGroupedCatalog({ view: 'tracks', listen: useComputed$(() => range.value.query) })
   const { state, reportedCount, query, refresh } = catalog
-  const graph = useComputed$(() => activity(range.value, state.metadata?.overview?.days ?? []))
+  const deviceId = useSignal<string>()
+  const graph = useComputed$(() => listeningSummary(range.value, props.today, state.metadata?.overview, deviceId.value))
+  const chooseDevice = $((id?: string) => {
+    deviceId.value = id
+    selected.value = undefined
+    hover.value = undefined
+  })
+  useVisibleTask$(({ cleanup }) => {
+    const subscription = listen('companion://listening', async () => {
+      await refresh()
+      if (deviceId.value && !state.metadata?.overview?.devices?.some((d) => d.deviceId === deviceId.value)) {
+        await chooseDevice()
+      }
+    }).catch((error) => console.error('Could not subscribe to paired listening changes.', error))
+    cleanup(() => void subscription.then((unsubscribe) => unsubscribe?.()))
+  })
   useVisibleTask$(({ track, cleanup }) => {
     if (track(() => store.playback.isPaused) || !track(() => range.value.end === props.today)) return
     const timer = setInterval(() => {
@@ -106,9 +129,19 @@ const ListeningHistory = component$<{ today: number }>((props) => {
   const stats = graph.value
   const year = period.value === 'Year'
   const overview = state.metadata?.overview
-  const day = year ? undefined : overview?.days.find((d) => d.date === selected.value)
-  const highlighted = stats.bars.find((b) => b.ms && b.date === (hover.value ?? (year ? selected.value : undefined)))
-  const comparison = timeChange(stats.total, overview?.previousMs ?? 0)
+  const shared = stats.devices.length > 0
+  const desktop = stats.devices.find((d) => d.kind === 'desktop')
+  const detail = year ? undefined : stats.bars.find((bar) => bar.ms && bar.date === selected.value)
+  const jellyfinOnly = shared && !stats.includeFiles
+  const day =
+    detail && !stats.phoneOnly
+      ? overview?.days.find((d) => d.date === detail.date && (!jellyfinOnly || d.jellyfinMs > 0))
+      : undefined
+  const ranked = !stats.phoneOnly && !!overview?.tracks
+  const highlighted = stats.bars.find(
+    (b) => b.ms && b.date === (hover.value ?? (year || shared ? selected.value : undefined))
+  )
+  const comparison = stats.comparison
   const current = span.last >= props.today
   return (
     <>
@@ -158,11 +191,12 @@ const ListeningHistory = component$<{ today: number }>((props) => {
         </div>
       </div>
       <GroupedCatalogFeedback state={state} query={query.value} onRetry$={refresh} />
-      {stats.total > 0 && overview ? (
+      {(stats.total > 0 || shared) && overview ? (
         <div class="listening-body" data-detail={day ? 'true' : undefined}>
           <section class="listening-chart" aria-label="Listening time">
             <div class="listening-caption">
               <div class="listening-metric">
+                {jellyfinOnly && <MusicSourceIcon kind="jellyfin" />}
                 <strong>{highlighted ? highlighted.title : listeningTime(stats.total)}</strong>
                 <span>
                   {highlighted
@@ -172,78 +206,124 @@ const ListeningHistory = component$<{ today: number }>((props) => {
                       : 'listened'}
                 </span>
               </div>
-              <div class="listening-legend">
-                {stats.local > 0 && (
-                  <span data-kind="local">
-                    <MusicSourceIcon kind="local" />
-                    {listeningTime(highlighted?.localMs ?? stats.local)}
-                  </span>
-                )}
-                {stats.remote > 0 && (
-                  <span data-kind="remote">
-                    <MusicSourceIcon kind="jellyfin" />
-                    {listeningTime(highlighted?.remoteMs ?? stats.remote)}
-                  </span>
-                )}
-              </div>
-            </div>
-            <div class="listening-plot" role="group" aria-label={year ? 'Listening by month' : 'Listening by day'}>
-              <div class="listening-axis" aria-hidden="true">
-                {[3, 2, 1, 0].map((i) => (
-                  <span key={i}>{i ? listeningTime(i * stats.tick) : '0'}</span>
-                ))}
-              </div>
-              <div class="listening-bars" data-period={period.value} onMouseLeave$={() => (hover.value = undefined)}>
-                {stats.bars.map((bar, i) => {
-                  const name = `${bar.title} · ${listeningTime(bar.ms)}`
-                  return (
+              {shared ? (
+                <div class="toolbar-views listening-devices" role="group" aria-label="Listening devices">
+                  <button type="button" aria-pressed={!stats.selectedId} onClick$={() => chooseDevice()}>
+                    All devices
+                  </button>
+                  {stats.devices.map((device) => (
                     <button
-                      key={bar.date}
                       type="button"
-                      aria-label={name}
-                      data-listen-date={bar.date}
-                      aria-pressed={bar.date === selected.value}
-                      disabled={!bar.ms}
-                      data-future={bar.date > span.end ? 'true' : undefined}
-                      tabIndex={bar.date === (selected.value ?? stats.peak.date) ? 0 : -1}
-                      onFocus$={() => (hover.value = bar.date)}
-                      onBlur$={() => (hover.value = undefined)}
-                      onMouseEnter$={() => (hover.value = bar.date)}
-                      onClick$={() => open(bar.date)}
+                      key={device.deviceId}
+                      title={device.name}
+                      aria-pressed={device.deviceId === stats.selectedId}
+                      data-kind={device.kind === 'desktop' ? 'local' : 'remote'}
+                      onClick$={() => chooseDevice(device.deviceId)}
                     >
-                      <span class="listening-column">
-                        {bar.remoteMs > 0 && (
-                          <i data-kind="remote" style={{ height: (100 * bar.remoteMs) / (stats.tick * 3) + '%' }} />
-                        )}
-                        {bar.localMs > 0 && (
-                          <i data-kind="local" style={{ height: (100 * bar.localMs) / (stats.tick * 3) + '%' }} />
-                        )}
-                      </span>
-                      <span class="listening-date" data-minor={i % 5 !== 0 ? 'true' : undefined}>
-                        {bar.label}
-                      </span>
+                      <NavigationIcon name={device.kind === 'desktop' ? 'computer' : 'phone'} />
+                      <span class="truncate">{device.name}</span>
+                      <span>{listeningTime(highlighted ? (device.buckets[highlighted.date] ?? 0) : device.total)}</span>
                     </button>
-                  )
-                })}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                <div class="listening-legend">
+                  {stats.local > 0 && (
+                    <span data-kind="local">
+                      <MusicSourceIcon kind="local" />
+                      {listeningTime(highlighted?.localMs ?? stats.local)}
+                    </span>
+                  )}
+                  {stats.remote > 0 && (
+                    <span data-kind="remote">
+                      <MusicSourceIcon kind="jellyfin" />
+                      {listeningTime(highlighted?.remoteMs ?? stats.remote)}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
+            {stats.total > 0 ? (
+              <div class="listening-plot" role="group" aria-label={year ? 'Listening by month' : 'Listening by day'}>
+                <div class="listening-axis" aria-hidden="true">
+                  {[3, 2, 1, 0].map((i) => (
+                    <span key={i}>{i ? listeningTime(i * stats.tick) : '0'}</span>
+                  ))}
+                </div>
+                <div class="listening-bars" data-period={period.value} onMouseLeave$={() => (hover.value = undefined)}>
+                  {stats.bars.map((bar, i) => {
+                    const name = `${bar.title} · ${listeningTime(bar.ms)}`
+                    return (
+                      <button
+                        key={bar.date}
+                        type="button"
+                        aria-label={name}
+                        data-listen-date={bar.date}
+                        aria-pressed={bar.date === selected.value}
+                        disabled={!bar.ms}
+                        data-future={bar.date > span.end ? 'true' : undefined}
+                        tabIndex={bar.date === (selected.value ?? stats.peak.date) ? 0 : -1}
+                        onFocus$={() => (hover.value = bar.date)}
+                        onBlur$={() => (hover.value = undefined)}
+                        onMouseEnter$={() => (hover.value = bar.date)}
+                        onClick$={() => open(bar.date)}
+                      >
+                        <span class="listening-column">
+                          {bar.remoteMs > 0 && (
+                            <i data-kind="remote" style={{ height: (100 * bar.remoteMs) / (stats.tick * 3) + '%' }} />
+                          )}
+                          {bar.localMs > 0 && (
+                            <i data-kind="local" style={{ height: (100 * bar.localMs) / (stats.tick * 3) + '%' }} />
+                          )}
+                        </span>
+                        <span class="listening-date" data-minor={i % 5 !== 0 ? 'true' : undefined}>
+                          {bar.label}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            ) : (
+              <p class="listening-no-time">
+                {!stats.selectedId && stats.localFiles > 0
+                  ? `No Jellyfin listening this period. Select ${desktop?.name} to see ${listeningTime(stats.localFiles)} from local files.`
+                  : 'No listening time for this selection.'}
+              </p>
+            )}
           </section>
-          {day ? (
-            <button type="button" class="listening-back" onClick$={() => (selected.value = undefined)}>
-              <NavigationIcon name="chevron" />
-              Back to overview
-            </button>
-          ) : (
+          {detail ? (
+            <>
+              {!day && (
+                <div class="listening-day-head">
+                  <div aria-live="polite">
+                    <h2>
+                      {detail.title} · {listeningTime(detail.ms)}
+                    </h2>
+                    <p>Only listening time is shared between devices.</p>
+                  </div>
+                </div>
+              )}
+              <button type="button" class="listening-back" onClick$={() => (selected.value = undefined)}>
+                <NavigationIcon name="chevron" />
+                Back to overview
+              </button>
+            </>
+          ) : stats.total > 0 ? (
             <>
               <div class="listening-facts">
+                {ranked && !shared && (
+                  <>
+                    <span>
+                      <strong>{overview.tracks}</strong> {overview.tracks === 1 ? 'song' : 'songs'}
+                    </span>
+                    <span>
+                      <strong>{overview.artists}</strong> {overview.artists === 1 ? 'artist' : 'artists'}
+                    </span>
+                  </>
+                )}
                 <span>
-                  <strong>{overview.tracks}</strong> {overview.tracks === 1 ? 'song' : 'songs'}
-                </span>
-                <span>
-                  <strong>{overview.artists}</strong> {overview.artists === 1 ? 'artist' : 'artists'}
-                </span>
-                <span>
-                  <strong>{overview.days.length}</strong> {overview.days.length === 1 ? 'day' : 'days'} listening
+                  <strong>{stats.count}</strong> {stats.count === 1 ? 'day' : 'days'} listening
                 </span>
                 {stats.streak > 1 && (
                   <span>
@@ -259,19 +339,42 @@ const ListeningHistory = component$<{ today: number }>((props) => {
                   <NavigationIcon name="chevron" />
                 </button>
               </div>
-              <Rankings state={state} />
-              <ListeningPattern hours={overview.hours} />
-              <p class="listening-note">
-                Ranked by time listened in Jukebox. Each listen counts toward the day it started. History keeps the
-                latest 10,000 plays.
-              </p>
+
+              {ranked && (
+                <>
+                  {shared && (
+                    <h2 class="listening-desktop">
+                      On this {desktop?.name}{' '}
+                      <span>
+                        {stats.localFiles > 0 && listeningTime(stats.localFiles) + ' from local files · '}
+                        {overview.tracks} {overview.tracks === 1 ? 'song' : 'songs'} · {overview.artists}{' '}
+                        {overview.artists === 1 ? 'artist' : 'artists'}
+                      </span>
+                    </h2>
+                  )}
+                  <Rankings state={state} />
+                  <ListeningPattern hours={overview.hours} />
+                  <p class="listening-note">
+                    Ranked by time listened in Jukebox. Each listen counts toward the day it started. History keeps the
+                    latest 10,000 plays.
+                  </p>
+                </>
+              )}
+              {shared && (
+                <p class="listening-note">
+                  Paired devices share daily Jellyfin totals for the last 365 days. Track lists and rankings stay on
+                  each device.
+                </p>
+              )}
             </>
-          )}
+          ) : null}
         </div>
       ) : reportedCount.value === 0 ? (
         <EmptyState message={`No listening history for ${span.label}.`} />
       ) : null}
-      {day && <DayTracks key={day.date} day={day} />}
+      {day && (
+        <DayTracks key={day.date + '/' + jellyfinOnly} day={day} desktop={desktop?.name} jellyfinOnly={jellyfinOnly} />
+      )}
     </>
   )
 })
