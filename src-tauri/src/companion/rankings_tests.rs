@@ -14,7 +14,151 @@ async fn rankings(state: &Companion, token: &str, body: Value) -> (StatusCode, V
 }
 
 #[test]
-fn both_devices_must_agree_and_either_can_purge_without_unpairing() {
+fn migration_preserves_existing_pairings_and_never_delegates_their_permission() {
+    block_on(async {
+        let pool = crate::database::empty_test_pool().await;
+        for migration in crate::database::NATIVE_MIGRATOR
+            .iter()
+            .take_while(|m| m.version < 28)
+        {
+            sqlx::raw_sql(migration.sql.clone())
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::raw_sql(
+            "INSERT INTO companion_devices(id,name,token_digest,rankings_enabled,rankings_shared)
+             VALUES ('off','Phone',randomblob(32),0,0),('waiting','Phone',randomblob(32),1,0),
+                    ('on','Phone',randomblob(32),1,1);
+             INSERT INTO companion_listening_items
+             VALUES ('on',date('now'),lower(hex(randomblob(16))),60000,1);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/0028_phone_managed_rankings.sql"
+        ))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let rows = sqlx::query_as::<_, (bool, bool, bool, i64)>(
+            "SELECT rankings_managed_by_phone,rankings_enabled,rankings_shared,
+                (SELECT count(*) FROM companion_listening_items WHERE pairing=d.id)
+             FROM companion_devices d ORDER BY rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (false, false, false, 0),
+                (false, true, false, 0),
+                (false, true, true, 1)
+            ]
+        );
+    });
+}
+
+#[test]
+fn phone_choice_requires_one_unambiguous_value_and_a_verified_pairing() {
+    block_on(async {
+        let (state, _) = fixture().await;
+        let invite = state.invite("https://example.test").await.unwrap();
+        let code = invite.uri.split_once('#').unwrap().1;
+        let valid = crate::companion::tests::challenge(&state, code).await;
+        for values in [
+            &["yes"][..],
+            &["false,true"],
+            &["true", "false"],
+            &["true", "true"],
+            &[""],
+        ] {
+            let result =
+                call_with_history(&state, code, "POST", "pair", valid.clone(), values).await;
+            assert_eq!(result.0, StatusCode::BAD_REQUEST);
+        }
+        let mut invalid = valid.clone();
+        invalid["userId"] = "f".repeat(32).into();
+        for body in [invalid, valid] {
+            assert_eq!(
+                call_with_history(&state, code, "POST", "pair", body, &["true"])
+                    .await
+                    .0,
+                DENIED
+            );
+        }
+        assert!(state.status().await.unwrap().devices.is_empty());
+    });
+}
+
+#[test]
+fn phone_manages_history_after_either_pairing_choice_and_keeps_daily_totals() {
+    block_on(async {
+        for choice in [false, true] {
+            let (state, playback) = fixture().await;
+            let today = seed_listening(&state).await;
+            let (token, id) = pair_with_choice(&state, Some(choice)).await;
+            let reopened = Companion::new(
+                state.library.clone(),
+                state.jellyfin.clone(),
+                playback.reader(),
+            )
+            .unwrap();
+            let device = || async { reopened.status().await.unwrap().devices.pop().unwrap() };
+            let daily = || sync(&reopened, &token, upload(&today, 85000));
+            assert!(device().await.rankings_managed_by_phone);
+            assert_eq!(device().await.rankings_enabled, choice);
+            assert!(reopened.set_rankings(&id, !choice).await.is_err());
+            let initial = daily().await.1;
+            assert_eq!(initial["rankingsManagedByPhone"], true);
+            assert_eq!(initial["rankingsEnabled"], true);
+            assert_eq!(initial["rankingsShared"], false);
+
+            let mut upload = report(&today);
+            let mut invalid = upload.clone();
+            invalid["items"][0]["date"] = "2026-02-29".into();
+            assert_eq!(rankings(&reopened, &token, invalid).await.0, UNPLAYABLE);
+            assert_eq!(device().await.rankings_enabled, choice);
+            let mut wrong_device = upload.clone();
+            wrong_device["deviceId"] = "f".repeat(32).into();
+            assert_eq!(rankings(&reopened, &token, wrong_device).await.0, STALE);
+            assert_eq!(device().await.rankings_enabled, choice);
+            for on in [choice, !choice, true, false, false] {
+                upload["enabled"] = on.into();
+                upload["items"] = if on {
+                    report(&today)["items"].clone()
+                } else {
+                    json!([])
+                };
+                let (status, response) = rankings(&reopened, &token, upload.clone()).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(response["enabled"], on);
+                assert_eq!(
+                    response["devices"].as_array().unwrap().len(),
+                    usize::from(on)
+                );
+                assert_eq!(device().await.rankings_enabled, on);
+                let totals = daily().await.1;
+                assert_eq!(totals["devices"], initial["devices"]);
+                assert_eq!(totals["rankingsShared"], on);
+                assert_eq!(totals["rankingsManagedByPhone"], true);
+                let rows =
+                    sqlx::query_scalar::<_, i64>("SELECT count(*) FROM companion_listening_items")
+                        .fetch_one(&state.library.pool())
+                        .await
+                        .unwrap();
+                assert_eq!(rows, i64::from(on));
+            }
+            reopened.revoke(&id).await.unwrap();
+            assert_eq!(daily().await.0, StatusCode::UNAUTHORIZED);
+        }
+    });
+}
+
+#[test]
+fn legacy_devices_must_both_agree_and_either_can_purge_without_unpairing() {
     block_on(async {
         let (state, _) = fixture().await;
         let today = seed_listening(&state).await;
@@ -23,9 +167,23 @@ fn both_devices_must_agree_and_either_can_purge_without_unpairing() {
         let totals = || sync(&state, &token, upload(&today, 85000));
         assert_eq!(rankings(&state, &token, body.clone()).await.0, STALE);
         let initial = totals().await.1;
+        assert!(initial.get("rankingsManagedByPhone").is_none());
         assert_eq!(initial["rankingsEnabled"], false);
         assert_eq!(initial["rankingsShared"], false);
         let disabled = json!({"enabled":false,"devices":[]});
+        assert_eq!(
+            call_with_history(
+                &state,
+                &token,
+                "POST",
+                "listening/rankings",
+                body.clone(),
+                &["true"]
+            )
+            .await
+            .1,
+            disabled
+        );
         assert_eq!(rankings(&state, &token, body.clone()).await.1, disabled);
         let stored = || async {
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM companion_listening_items")

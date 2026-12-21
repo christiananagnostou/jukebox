@@ -107,13 +107,26 @@ async fn call(
     path: &str,
     body: Value,
 ) -> (StatusCode, Value) {
-    let request = Request::builder()
+    call_with_history(s, token, method, path, body, &[]).await
+}
+
+async fn call_with_history(
+    s: &Companion,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Value,
+    history: &[&str],
+) -> (StatusCode, Value) {
+    let mut request = Request::builder()
         .method(method)
         .uri(format!("/api/v1/{path}"))
         .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
+        .header("content-type", "application/json");
+    for value in history {
+        request = request.header("X-Jukebox-Share-Rankings", *value);
+    }
+    let request = request.body(Body::from(body.to_string())).unwrap();
     let response = s.router().oneshot(request).await.unwrap();
     let status = response.status();
     assert_eq!(response.headers()["cache-control"], "no-store");
@@ -126,19 +139,27 @@ fn devices_contract() -> Value {
     serde_json::from_str(include_str!("devices-v1.json")).unwrap()
 }
 async fn pair(state: &Companion) -> (String, String) {
+    pair_with_choice(state, None).await
+}
+async fn pair_with_choice(state: &Companion, choice: Option<bool>) -> (String, String) {
     let invitation = state.invite("https://example.test").await.unwrap();
-    let token = call(
+    let code = invitation.uri.split_once('#').unwrap().1;
+    let value = choice.map(|on| if on { "true" } else { "false" });
+    let (status, response) = call_with_history(
         state,
-        invitation.uri.split_once('#').unwrap().1,
+        code,
         "POST",
         "pair",
-        crate::companion::tests::challenge(state, invitation.uri.split_once('#').unwrap().1).await,
+        crate::companion::tests::challenge(state, code).await,
+        value.as_slice(),
     )
-    .await
-    .1["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        response.get("rankingsManagedByPhone").cloned(),
+        choice.map(|_| Value::Bool(true))
+    );
+    let token = response["token"].as_str().unwrap().to_owned();
     let id = state.status().await.unwrap().devices.pop().unwrap().id;
     (token, id)
 }
@@ -457,14 +478,6 @@ fn serve_synthetic_transfers() {
     block_on(async {
         let (mut state, player) = fixture().await;
         seed_listening(&state).await;
-        // The synthetic phone can exercise the opt-in without a desktop UI.
-        sqlx::query(
-            "CREATE TRIGGER synthetic_consent AFTER INSERT ON companion_devices
-                 BEGIN UPDATE companion_devices SET rankings_enabled=1 WHERE id=NEW.id; END",
-        )
-        .execute(&state.library.pool())
-        .await
-        .unwrap();
         if let Some(path) = std::env::var_os("JUKEBOX_STOCK_TEST") {
             state.jellyfin =
                 crate::jellyfin::integration_tests::stock_pair_test(std::path::Path::new(&path))

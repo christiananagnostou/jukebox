@@ -1,4 +1,4 @@
-import { component$, useContext } from '@builder.io/qwik'
+import { component$, Fragment, useContext } from '@builder.io/qwik'
 import { Link, type DocumentHead } from '@builder.io/qwik-city'
 
 import { PairingCode } from '~/components/settings/PairingCode'
@@ -180,10 +180,11 @@ export default component$(() => {
               <NavigationIcon name="phone" />
               Pair iPhone
             </h2>
-            <p>On iPhone, open Profile → Playback devices → Scan QR code.</p>
+            <p>On iPhone, tap your profile → Playback devices → Scan QR code.</p>
             <p>
               Confirm <bdi>{new URL(pairing.invitation.origin).host}</bdi> within two minutes.
             </p>
+            <p>Daily Jellyfin totals sync automatically. Choose whether to include song history on iPhone.</p>
             <div class="settings-action-row">
               <button
                 type="button"
@@ -210,16 +211,20 @@ export default component$(() => {
       )}
 
       {devices.length > 0 && (
-        <div aria-label="Paired devices" role="region">
+        <div class="settings-control-group" aria-label="Paired devices" role="region" aria-live="polite">
           {devices.map((device) => (
-            <section key={device.id} class="settings-control-group">
+            <Fragment key={device.id}>
               <div class="settings-control-row">
                 <div>
                   <h2>
                     <NavigationIcon name="phone" />
                     {device.name}
                   </h2>
-                  <p>{online && store.devices?.output.online.includes(device.id) ? 'Connected' : 'Paired'}</p>
+                  <p>
+                    {online && store.devices?.output.online.includes(device.id) ? 'Connected' : 'Paired'}
+                    {device.rankingsManagedByPhone &&
+                      (device.rankingsEnabled ? ' · Daily totals and song history' : ' · Daily totals only')}
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -231,23 +236,30 @@ export default component$(() => {
                   Unpair
                 </button>
               </div>
-              <div class="settings-control-row">
-                <div>
-                  <h2>Share rankings</h2>
-                  <p>
-                    Share daily Jellyfin song IDs, play counts and time with paired devices for up to a year. Turn this
-                    on in both apps. Local files stay private.
-                  </p>
+              {!device.rankingsManagedByPhone && (
+                <div class="settings-control-row">
+                  <div>
+                    <h2>Share rankings</h2>
+                    <p>
+                      This pairing needs permission in both apps to share Jellyfin song IDs, play counts and time for up
+                      to a year. Pair again to manage song history from iPhone alone.
+                    </p>
+                  </div>
+                  <Switch
+                    label={'Share rankings with ' + device.name}
+                    checked={!!device.rankingsEnabled}
+                    disabled={pairing.busy}
+                    onToggle$={() => shareRankings(device.id, !device.rankingsEnabled)}
+                  />
                 </div>
-                <Switch
-                  label={'Share rankings with ' + device.name}
-                  checked={!!device.rankingsEnabled}
-                  disabled={pairing.busy}
-                  onToggle$={() => shareRankings(device.id, !device.rankingsEnabled)}
-                />
-              </div>
-            </section>
+              )}
+            </Fragment>
           ))}
+          {devices.some((device) => device.rankingsManagedByPhone || device.rankingsEnabled) && (
+            <p class="settings-message">
+              To change this on iPhone, tap your profile → Playback devices → Include song history.
+            </p>
+          )}
         </div>
       )}
       {pairing.message && (

@@ -67,6 +67,8 @@ struct PairRequest {
 struct PairResponse {
     token: String,
     device_name: &'static str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    rankings_managed_by_phone: bool,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -75,6 +77,7 @@ struct Device {
     id: String,
     name: String,
     rankings_enabled: bool,
+    rankings_managed_by_phone: bool,
 }
 
 #[derive(Serialize)]
@@ -192,7 +195,8 @@ impl Companion {
             })
             .map(|invite| invite.id.clone());
         let devices = sqlx::query_as(
-            "SELECT id,name,rankings_enabled FROM companion_devices WHERE transfer_account=? ORDER BY rowid",
+            "SELECT id,name,rankings_enabled,rankings_managed_by_phone
+             FROM companion_devices WHERE transfer_account=? ORDER BY rowid",
         )
         .bind(binding)
         .fetch_all(&self.library.pool())
@@ -302,6 +306,7 @@ async fn pair(
     }
     let request: PairRequest =
         serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let history = pairing::history_choice(&headers)?;
     let name = request.device_name.trim();
     if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
         return Err(StatusCode::BAD_REQUEST);
@@ -322,13 +327,15 @@ async fn pair(
     let id = random_hex::<16>().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     *pending = None;
     let result = sqlx::query(
-        "INSERT INTO companion_devices(id,name,token_digest,transfer_account)
-         SELECT ?1,?2,?3,?4 WHERE (SELECT COUNT(*) FROM companion_devices WHERE transfer_account=?4)<16",
+        "INSERT INTO companion_devices(id,name,token_digest,transfer_account,rankings_enabled,rankings_managed_by_phone)
+         SELECT ?1,?2,?3,?4,?5,?6 WHERE (SELECT COUNT(*) FROM companion_devices WHERE transfer_account=?4)<16",
     )
     .bind(id)
     .bind(name)
     .bind(digest(&token).as_slice())
     .bind(key)
+    .bind(history.unwrap_or(false))
+    .bind(history.is_some())
     .execute(&state.library.pool())
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -339,6 +346,7 @@ async fn pair(
     Ok(Json(PairResponse {
         token,
         device_name: "Jukebox Desktop",
+        rankings_managed_by_phone: history.is_some(),
     }))
 }
 

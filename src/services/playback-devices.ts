@@ -10,6 +10,7 @@ import { createPlaybackViewState, readyPlaybackTrack } from './playback-view'
 
 export interface PairedDevice {
   rankingsEnabled?: boolean
+  rankingsManagedByPhone?: boolean
   id: string
   name: string
 }

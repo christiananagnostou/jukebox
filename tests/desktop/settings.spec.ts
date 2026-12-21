@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { mockDesktop, recordedCalls } from './fixtures'
+import { mockDesktop, recordedCalls, setPhoneHistory } from './fixtures'
 
 test('settings surfaces window behavior and goes directly to the relevant library sections', async ({ page }) => {
   await mockDesktop(page, { exposeSources: true, pausedLocal: true })
@@ -409,8 +409,8 @@ test('Jellyfin links to the one place to share and manage paired phones', async 
   await expect(page.getByRole('switch', { name: 'Share Jellyfin playback' })).toHaveCount(0)
 })
 
-test('pairing grants the same account playback control and unpair revokes it', async ({ page }) => {
-  await mockDesktop(page, { serveUrl: 'https://music.example.test:8443' })
+test('pairing grants same-account playback and respects a daily-only choice without a second prompt', async ({ page }) => {
+  await mockDesktop(page, { serveUrl: 'https://music.example.test:8443', phoneManagedHistory: true })
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: (text: string) => sessionStorage.setItem('copied', text) },
@@ -425,6 +425,7 @@ test('pairing grants the same account playback control and unpair revokes it', a
   expect((await recordedCalls(page)).some((call) => call.command === 'begin_companion_pairing')).toBe(false)
   await pair.press('Enter')
   await expect(code).toBeVisible()
+  await expect(page.getByText(/Daily Jellyfin totals sync automatically/)).toContainText('include song history on iPhone')
   await expect(browser).toHaveCount(0)
   await page.getByRole('button', { name: 'Copy pairing link' }).click()
   await expect(page.getByText('Pairing link copied.')).toBeVisible()
@@ -447,6 +448,10 @@ test('pairing grants the same account playback control and unpair revokes it', a
   await expect(browser).toHaveCount(0)
   await expect(code).toHaveCount(0)
   await expect(page.getByText(/can control Jellyfin playback/)).toBeVisible()
+  const devices = page.getByRole('region', { name: 'Paired devices' })
+  await expect(devices.getByText('Connected · Daily totals only')).toBeVisible()
+  await expect(devices.getByText(/Playback devices → Include song history/)).toBeVisible()
+  await expect(devices.getByRole('switch')).toHaveCount(0)
   await expect(page.getByRole('switch', { name: /Play Here/ })).toHaveCount(0)
   for (const width of [800, 1000, 1440]) {
     await page.setViewportSize({ width, height: 850 })
@@ -456,6 +461,7 @@ test('pairing grants the same account playback control and unpair revokes it', a
   }
   await revoke.click()
   await expect(revoke).toHaveCount(0)
+  await expect(devices).toHaveCount(0)
   await expect(page.getByText('iPhone unpaired.')).toBeVisible()
   expect(
     (await recordedCalls(page))
@@ -522,14 +528,61 @@ test('A targeted retry recovers a failed device lookup without reloading or star
   expect(calls.some((c) => /^(start_tailscale_serve|begin_companion_pairing)$/.test(c.command))).toBe(false)
 })
 
-test('sharing song rankings is a separate per-device opt-in and leaves playback paired', async ({ page }) => {
+test('phone-managed song history updates live without desktop writes or re-pairing', async ({ page }) => {
+  await mockDesktop(page, {
+    playbackPhone: true,
+    serveUrl: 'https://music.example.test:8443',
+    phoneManagedHistory: true,
+    rankingSync: true,
+  })
+  await page.goto('/remote/')
+  const devices = page.getByRole('region', { name: 'Paired devices' })
+  const shared = devices.getByText('Connected · Daily totals and song history')
+  await expect(shared).toBeVisible()
+  await expect(devices.getByRole('switch')).toHaveCount(0)
+  await setPhoneHistory(page, false)
+  await expect(devices.getByText('Connected · Daily totals only')).toBeVisible()
+  await setPhoneHistory(page, true)
+  await expect(shared).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Unpair iPhone' })).toBeEnabled()
+  const actions = (await recordedCalls(page)).map((c) => c.command)
+  expect(actions).not.toContain('set_companion_rankings')
+  expect(actions).not.toContain('revoke_companion')
+  expect(actions).not.toContain('begin_companion_pairing')
+})
+
+test('a newly paired iPhone leaves an earlier phone and its permission untouched', async ({ page }) => {
+  await mockDesktop(page, { playbackPhone: true, serveUrl: 'https://music.example.test:8443' })
+  await page.goto('/remote/')
+  const devices = page.getByRole('region', { name: 'Paired devices' })
+  const toggle = devices.getByRole('switch', { name: 'Share rankings with iPhone' })
+  await expect(toggle).not.toBeChecked()
+  await page.getByRole('button', { name: 'Add device' }).click()
+  await expect(page.getByRole('img', { name: /Scan to pair/ })).toBeVisible()
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new CustomEvent('fixture-pair', {
+        detail: { id: 'second', name: 'New phone', rankingsManagedByPhone: true, rankingsEnabled: true },
+      })
+    )
+  )
+  await expect(devices.getByText('Connected · Daily totals and song history')).toBeVisible()
+  await expect(devices.getByRole('switch')).toHaveCount(1)
+  await expect(toggle).not.toBeChecked()
+  await devices.getByRole('button', { name: 'Unpair New phone' }).click()
+  await expect(devices.getByText('New phone')).toHaveCount(0)
+  await expect(toggle).not.toBeChecked()
+  expect((await recordedCalls(page)).some((c) => c.command === 'set_companion_rankings')).toBe(false)
+})
+
+test('earlier pairings keep separate desktop permission without losing playback', async ({ page }) => {
   await mockDesktop(page, { playbackPhone: true })
   await page.goto('/remote/')
   const toggle = page.getByRole('switch', { name: 'Share rankings with iPhone' })
   await expect(toggle).not.toBeChecked()
   await toggle.click()
   await expect(toggle).toBeChecked()
-  await expect(page.getByText(/Turn on Share rankings/)).toBeVisible()
+  await expect(page.getByText(/Playback devices → Include song history/)).toBeVisible()
   await toggle.press('Space')
   await expect(toggle).not.toBeChecked()
   await expect(page.getByRole('button', { name: 'Unpair iPhone' })).toBeEnabled()

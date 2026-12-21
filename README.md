@@ -24,7 +24,9 @@ Use the devices button beside volume to change the output. A paired iPhone can s
 
 Select all Jellyfin libraries and open **Listen → All devices** to see up to 365 days of listening time. Choose a week, month, or year, then select a device to filter the chart. Use the arrow keys to explore days and **Escape** to return. Local files have a separate breakdown and stay on this computer.
 
-To combine rankings, turn on **Share rankings** for the phone in **Settings → Playback devices**. On iPhone, open **Music → Home → For you → Listening**, tap the sync status beside the total, and enable **Share rankings**. This shares daily Jellyfin item IDs, play counts, and listening time among participating devices on the same account. Turn it off on either device to remove the phone’s shared rankings on sync. Unpairing also removes the phone’s daily totals from this computer.
+Daily Jellyfin listening totals sync automatically. When pairing, choose **Include song history** on iPhone to combine rankings. This shares daily Jellyfin item IDs, play counts, and listening time among participating devices on the same account. To change your choice on iPhone, tap your profile → **Playback devices → Include song history**. Turning it off removes the phone’s shared song details on the next sync. Unpairing also removes its daily totals from this computer.
+
+Earlier pairings keep their existing permissions. If you see **Share rankings** on the computer, both apps still need permission. You can unpair and pair again with both apps updated to manage song history from iPhone alone.
 
 Each device streams from Jellyfin. Add local files to your Jellyfin library to play them across devices. The previous browser player and its offline downloads are no longer served.
 

@@ -8,6 +8,7 @@ import type { SmartPlaylistDefinition, SmartPlaylistQuery } from '../../src/serv
 type RecordedCall = { command: string; args: Record<string, unknown>; bytes: number; started: number; done?: number }
 type FixtureWindow = Window & {
   setPairedListening: (enabled: boolean) => void
+  setPhoneHistory: (enabled: boolean) => void
   emitFixtureEvent: (event: string, payload: unknown) => void
   jukeboxCalls: RecordedCall[]
   finishRouteCheck?: () => void
@@ -32,6 +33,7 @@ type DesktopFixtureOptions = {
   failOpenLogs?: boolean
   playbackPhone?: boolean
   pairedListening?: boolean
+  phoneManagedHistory?: boolean
   rankingSync?: boolean
   firstDeviceStatus?: 'pending' | 'failed'
   failServe?: boolean
@@ -381,7 +383,13 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
     })
     let serving = false
     let pairingId: string | null = null
-    const phone = { id: 'phone', name: 'iPhone', connected: true, rankingsEnabled: !!options.rankingSync }
+    const phone = {
+      id: 'phone',
+      name: 'iPhone',
+      connected: true,
+      rankingsEnabled: !!options.rankingSync,
+      rankingsManagedByPhone: !!options.phoneManagedHistory,
+    }
     let devices = options.playbackPhone ? [phone] : []
     let phoneSelected = false
     let phonePaused = false
@@ -924,6 +932,7 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
                       {
                         deviceId: 'b'.repeat(32),
                         syncedAt: Date.now() - 30000,
+                        managedByPhone: !!options.phoneManagedHistory,
                         enabled: !!rankingSync,
                         shared: !!rankingSync,
                         partial: false,
@@ -1551,9 +1560,10 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
             pairingId = 'invite'
             window.addEventListener(
               'fixture-pair',
-              () => {
+              (event) => {
                 if (!pairingId) return
-                devices = [phone]
+                const paired = { ...phone, ...(event as CustomEvent<Partial<typeof phone>>).detail }
+                devices = [...devices, paired]
                 pairingId = null
                 emitFixtureEvent('companion://devices', '')
               },
@@ -1665,6 +1675,12 @@ export async function mockDesktop(page: Page, options: DesktopFixtureOptions = {
         options.pairedListening = enabled
         emitFixtureEvent('companion://listening', '')
       },
+      setPhoneHistory: (enabled: boolean) => {
+        options.rankingSync = enabled
+        devices = devices.map((d) => (d.rankingsManagedByPhone ? { ...d, rankingsEnabled: enabled } : d))
+        emitFixtureEvent('companion://devices', '')
+        emitFixtureEvent('companion://listening', '')
+      },
       emitFixtureEvent,
       jukeboxCalls: calls,
       expireJellyfinOnNextRead: () => {
@@ -1691,6 +1707,10 @@ export function publishCatalog(page: Page) {
 
 export function setPairedListening(page: Page, enabled: boolean) {
   return page.evaluate((enabled) => (window as FixtureWindow).setPairedListening(enabled), enabled)
+}
+
+export function setPhoneHistory(page: Page, enabled: boolean) {
+  return page.evaluate((enabled) => (window as FixtureWindow).setPhoneHistory(enabled), enabled)
 }
 
 export function recordedCalls(page: Page) {
