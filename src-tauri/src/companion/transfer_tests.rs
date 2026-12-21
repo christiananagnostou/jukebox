@@ -12,6 +12,9 @@ use serde_json::{json, Value};
 use tauri::async_runtime::block_on;
 use tower::ServiceExt;
 
+#[path = "listening_tests.rs"]
+mod listening_tests;
+
 fn contract() -> Value {
     serde_json::from_str(include_str!("companion-transfer.json")).unwrap()
 }
@@ -112,7 +115,7 @@ async fn call(
     let response = s.router().oneshot(request).await.unwrap();
     let status = response.status();
     assert_eq!(response.headers()["cache-control"], "no-store");
-    let body = to_bytes(response.into_body(), 16384).await.unwrap();
+    let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 fn devices_contract() -> Value {
@@ -411,6 +414,34 @@ fn incoming_transfer_requires_exact_bounded_identifiers_and_a_working_renderer()
     })
 }
 
+async fn seed_listening(state: &Companion) -> String {
+    let pool = state.library.pool();
+    let account = state.jellyfin.transfer_account().await.unwrap();
+    for (source, ms) in [
+        (format!("{}a1", account.source_prefix()), 100000),
+        (format!("{}b2", account.source_prefix()), 25000),
+        ("local".to_owned(), 130000),
+        (format!("jf_{}_a1", "0".repeat(32)), 400000),
+    ] {
+        sqlx::query(
+            "INSERT INTO play_history(
+            track_id,catalog_source_id,title_snapshot,artist_snapshot,album_snapshot,
+            source_kind,ended_at,listened_ms,open_slot)
+            VALUES (?1,?2,'Private title','','','context',datetime('now'),?3,NULL)",
+        )
+        .bind(format!("{source}_00"))
+        .bind(source)
+        .bind(ms)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query_scalar("SELECT date('now','localtime')")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+}
+
 #[test]
 #[ignore = "opt-in synthetic server for the native iOS transfer contract"]
 fn serve_synthetic_transfers() {
@@ -418,6 +449,7 @@ fn serve_synthetic_transfers() {
     let path = std::path::PathBuf::from(std::env::var_os("JUKEBOX_COMPANION_HANDSHAKE").unwrap());
     block_on(async {
         let (mut state, player) = fixture().await;
+        seed_listening(&state).await;
         if let Some(path) = std::env::var_os("JUKEBOX_STOCK_TEST") {
             state.jellyfin =
                 crate::jellyfin::integration_tests::stock_pair_test(std::path::Path::new(&path))

@@ -14,6 +14,20 @@ pub(crate) struct TransferAccount {
 }
 
 impl TransferAccount {
+    pub(crate) fn listening_id(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let id = Sha256::digest(format!(
+            "listening:{}:{}",
+            self.session.account_key(),
+            self.session.device_id
+        ));
+        hex::encode(&id[..16])
+    }
+
+    pub(crate) fn source_prefix(&self) -> String {
+        self.session.source_id("")
+    }
+
     pub async fn send_pair_challenge(&self, id: &str, invite: &str, nonce: &str) -> Option<()> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "PascalCase")]
@@ -105,28 +119,38 @@ impl TransferAccount {
     }
 }
 
-impl JellyfinState {
-    pub(crate) async fn transfer_account(&self) -> Option<TransferAccount> {
-        let session = self.connection.read().await.session.clone()?;
-        let super::AccountIdentity::Verified(account) = &session.identity else {
+impl Session {
+    pub(super) fn transfer_account(&self) -> Option<TransferAccount> {
+        let super::AccountIdentity::Verified(account) = &self.identity else {
             return None;
         };
         // Per-device authorization is checked against the binding by Companion.
-        let grant = session.cancel.clone();
+        let grant = self.cancel.clone();
         if grant.is_cancelled() {
             return None;
         }
         // Restoring this sign-in keeps the grant. Reconnecting, even as the
         // same user, issues a new namespace and requires fresh phone consent.
         use sha2::{Digest, Sha256};
-        let binding = Sha256::digest(format!("devices:{}:{}", account.key, session.namespace));
+        let binding = Sha256::digest(format!("devices:{}:{}", account.key, self.namespace));
         Some(TransferAccount {
             key: hex::encode(&binding[..16]),
             server_id: account.server_id.replace('-', "").to_ascii_lowercase(),
-            user_id: session.user.replace('-', "").to_ascii_lowercase(),
+            user_id: self.user.replace('-', "").to_ascii_lowercase(),
             grant,
-            session,
+            session: self.clone(),
         })
+    }
+}
+
+impl JellyfinState {
+    pub(crate) async fn transfer_account(&self) -> Option<TransferAccount> {
+        self.connection
+            .read()
+            .await
+            .session
+            .as_ref()?
+            .transfer_account()
     }
 
     pub(crate) async fn shared_track(

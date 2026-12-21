@@ -56,6 +56,8 @@ struct Leader {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Overview {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) devices: Vec<crate::companion::listening::ListeningDevice>,
     days: Vec<Day>,
     hours: Vec<i64>,
     previous_ms: i64,

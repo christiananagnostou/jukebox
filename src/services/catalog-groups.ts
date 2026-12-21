@@ -53,7 +53,7 @@ export type GroupItem = GroupArtist | GroupAlbum | GroupTrack
 
 export type ListenQuery =
   | { kind: 'overview'; start: number; end: number; previousStart: number; previousEnd: number }
-  | { kind: 'day'; date: number; through: number }
+  | { kind: 'day'; date: number; through: number; sourceKind?: MusicSource['kind'] }
 
 export interface ListeningDay {
   date: number
@@ -70,7 +70,15 @@ export interface ListeningLeader {
   plays: number
 }
 
+export interface ListeningDevice {
+  deviceId: string
+  name: string
+  kind: 'desktop' | 'phone'
+  days: { date: string; listenedMs: number }[]
+}
+
 export interface ListeningOverview {
+  devices?: ListeningDevice[]
   days: ListeningDay[]
   hours: number[]
   previousMs: number

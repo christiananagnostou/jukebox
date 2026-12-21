@@ -1,6 +1,15 @@
 import { describe, it, expect } from 'vitest'
 
-import { activity, calendarDay, dayKey, listeningRange, listeningTime, shiftPeriod, timeChange } from './listening'
+import {
+  activity,
+  calendarDay,
+  dayKey,
+  listeningRange,
+  listeningSummary,
+  listeningTime,
+  shiftPeriod,
+  timeChange,
+} from './listening'
 
 describe('listening history calendar', () => {
   it.each([
@@ -37,7 +46,7 @@ describe('listening history calendar', () => {
       plays: 2,
       through: i + 1,
       localMs: 10000,
-      jellyfinMs: i * 60000,
+      remoteMs: i * 60000,
     }))
     const week = activity(listeningRange('Week', 20240228, 20240303), days)
     expect(week.bars.map((b) => b.plays)).toEqual([0, 0, 2, 2, 2, 0, 2])
@@ -61,5 +70,117 @@ describe('listening history calendar', () => {
     expect(timeChange(60000, 100000)).toBe('-40%')
     expect(listeningTime(10000)).toBe('<1 min')
     expect(listeningTime(3660000)).toBe('1 hr 1 min')
+  })
+})
+
+describe('listening by device', () => {
+  const today = 20261218
+  const range = listeningRange('Month', today, today)
+  const overview = {
+    leaders: [],
+    hours: [],
+    tracks: 1,
+    artists: 1,
+    previousMs: 540000,
+    days: [{ date: 20261207, localMs: 240000, jellyfinMs: 125000, plays: 3, through: 4 }],
+    devices: [
+      {
+        deviceId: 'mac',
+        name: 'Mac',
+        kind: 'desktop' as const,
+        days: [
+          { date: '2026-11-07', listenedMs: 100000 },
+          { date: '2026-12-07', listenedMs: 125000 },
+        ],
+      },
+      {
+        deviceId: 'phone-aaa1',
+        name: 'iPhone',
+        kind: 'phone' as const,
+        days: [
+          { date: '2026-11-08', listenedMs: 5000 },
+          { date: '2026-11-19', listenedMs: 80000 },
+          { date: '2026-12-07', listenedMs: 85000 },
+          { date: '2026-12-19', listenedMs: 150000 },
+        ],
+      },
+    ],
+  }
+
+  it('matches the paired client and counts the local Jellyfin renderer exactly once', () => {
+    const combined = listeningSummary(range, today, overview)
+    expect(combined).toMatchObject({
+      total: 210000,
+      local: 125000,
+      remote: 85000,
+      count: 1,
+      localFiles: 240000,
+      comparison: '+100%',
+    })
+    expect(combined.devices.map((d) => d.total)).toEqual([125000, 85000])
+    expect(combined.bars[6]).toMatchObject({ ms: 210000, localMs: 125000, remoteMs: 85000 })
+    expect(listeningSummary(range, today, overview, 'mac')).toMatchObject({
+      total: 365000,
+      remote: 0,
+      includeFiles: true,
+    })
+    expect(listeningSummary(range, today, overview, 'phone-aaa1')).toMatchObject({
+      total: 85000,
+      local: 0,
+      phoneOnly: true,
+    })
+    expect(listeningSummary(range, today, overview, 'revoked')).toEqual(combined)
+    expect(listeningSummary(range, today, { ...overview, devices: undefined }, 'phone-aaa1')).toMatchObject({
+      total: 365000,
+      devices: [],
+    })
+    expect(overview.days).toEqual([{ date: 20261207, localMs: 240000, jellyfinMs: 125000, plays: 3, through: 4 }])
+  })
+
+  it('separates identically named phones, merges calendar days and omits incomplete comparisons', () => {
+    const input = {
+      ...overview,
+      devices: [
+        ...overview.devices,
+        {
+          deviceId: 'phone-aaa2',
+          name: 'iPhone',
+          kind: 'phone' as const,
+          days: [
+            { date: '2026-12-06', listenedMs: 1000 },
+            { date: '2026-12-07', listenedMs: 5000 },
+          ],
+        },
+      ],
+    }
+    const year = listeningSummary(listeningRange('Year', today, today), today, input)
+    expect(year.devices.map((d) => d.name)).toEqual(['Mac', 'iPhone · aaa1', 'iPhone · aaa2'])
+    expect(year.comparison).toBe('')
+    expect(year.bars[11].ms).toBe(216000)
+    expect(year.devices.map((d) => d.buckets[20261201])).toEqual([125000, 85000, 6000])
+    expect(year.streak).toBe(2)
+    expect(listeningSummary(range, today, input, 'phone-aaa2')).toMatchObject({ total: 6000, count: 2 })
+    expect(listeningSummary(range, today, { ...input, days: [] }, 'phone-aaa1')).toMatchObject({ total: 85000 })
+  })
+
+  it('sums every device exactly once across all cutoffs, including leap years and time changes', () => {
+    for (const date of [20240229, 20260308, 20261101, 20270101]) {
+      const devices = overview.devices.map((d, i) => ({
+        ...d,
+        days: Array.from({ length: 365 }, (_, k) => {
+          const key = String(dayKey(calendarDay(date, -k)))
+          return { date: key.slice(0, 4) + '-' + key.slice(4, 6) + '-' + key.slice(6), listenedMs: (k + 1) * (i + 1) }
+        }),
+      }))
+      for (const period of ['Week', 'Month', 'Year'] as const) {
+        const span = listeningRange(period, date, date)
+        const summary = listeningSummary(span, date, { ...overview, days: [], devices })
+        const count = summary.count
+        expect(summary.total).toBe((3 * count * (count + 1)) / 2)
+        expect(summary.total).toBe(summary.devices.reduce((total, d) => total + d.total, 0))
+        expect(summary.total).toBe(summary.bars.reduce((total, b) => total + b.ms, 0))
+        expect(summary.streak).toBe(count)
+      }
+    }
   })
 })

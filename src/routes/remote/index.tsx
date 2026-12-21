@@ -155,7 +155,8 @@ export default component$(() => {
                     Jukebox for iPhone
                   </h2>
                   <p>
-                    Control playback with the same Jellyfin account on both devices. Local files stay on this computer.
+                    Use the same Jellyfin account to control playback and share daily listening time. Local files stay
+                    on this computer.
                   </p>
                   {!online && <p>Pairing turns on private connections through Tailscale.</p>}
                 </div>

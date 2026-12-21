@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+pub(crate) mod listening;
 mod now_playing;
 mod pairing;
 pub(crate) mod transfer;
@@ -234,6 +235,7 @@ impl Companion {
         }
         self.devices.clear(Some(id)).await;
         self.changed();
+        self.listening_changed();
         self.transfers.invalidate(Some(id)).await;
         Ok(())
     }
@@ -269,6 +271,7 @@ impl Companion {
             .route("/api/v1/pair", post(pair).delete(unpair))
             .route("/api/v1/playback", get(playback))
             .layer(DefaultBodyLimit::max(1024))
+            .merge(listening::routes())
             .merge(transfer::routes())
             .merge(transfer::devices::routes())
             .layer(axum::middleware::map_response(

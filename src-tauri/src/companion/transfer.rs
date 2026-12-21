@@ -312,7 +312,13 @@ impl Companion {
             .ok_or(STALE)
     }
 
-    async fn authorized_account(
+    pub(super) fn listening_changed(&self) {
+        if let Some(emit) = &self.transfers.notify {
+            emit("companion://listening", "");
+        }
+    }
+
+    pub(super) async fn authorized_account(
         &self,
         headers: &HeaderMap,
     ) -> Result<(DeviceGrant, TransferAccount)> {

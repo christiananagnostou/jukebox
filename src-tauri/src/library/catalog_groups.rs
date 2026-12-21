@@ -809,7 +809,18 @@ impl LibraryState {
             }
         };
         let (ordered, overview) = if let Some(request) = &query.listen {
-            let (rows, overview) = request.read(&mut connection, &index.index, &query).await?;
+            let (rows, mut overview) = request.read(&mut connection, &index.index, &query).await?;
+            if let Some(summary) = &mut overview {
+                if let Some(account) = access
+                    .as_ref()
+                    .and_then(GroupCatalogAccess::listening_account)
+                {
+                    summary.devices =
+                        crate::companion::listening::devices(&mut connection, &account)
+                            .await
+                            .map_err(|_| LibraryError::database())?;
+                }
+            }
             (
                 Arc::new(OrderedCatalog {
                     rows,

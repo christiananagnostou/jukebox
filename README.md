@@ -22,6 +22,8 @@ Sign in to the same Jellyfin account in both apps and connect both devices to th
 
 Use the devices button beside volume to change the output. A paired iPhone can see and control Jellyfin playback, including changing the queue. Keep both apps open when switching devices. Turn off **Allow connections** to go offline and keep your devices paired. Select **+** to pair another iPhone or **Unpair** to revoke access.
 
+Once your phone syncs, **Listen → All devices** shows daily Jellyfin listening time for the last 365 days. Select all Jellyfin libraries to see the combined chart. Select this computer to include local files. Track history and rankings stay on each device. Unpairing removes that phone’s totals from this computer.
+
 Each device streams from Jellyfin. Add local files to your Jellyfin library to play them across devices. The previous browser player and its offline downloads are no longer served.
 
 ## Build from source
